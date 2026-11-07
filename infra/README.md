@@ -31,7 +31,7 @@
 ## 1. הכנת השרת
 
 ```bash
-git clone https://github.com/gnpashi/Fishbowl.git
+git clone https://github.com/gnpashi/fishbowl.git
 cd Fishbowl/infra
 sudo ./host-setup.sh
 ```
@@ -66,7 +66,7 @@ free -m                       # ~2.5GB זיכרון + 2GB swap
 
 בתוך ה-VM:
 ```bash
-git clone https://github.com/gnpashi/Fishbowl.git
+git clone https://github.com/gnpashi/fishbowl.git
 cd Fishbowl
 ./infra/verify-isolation.sh <IP-של-הנתב> <IP-של-השרת-ברשת-הביתית>
 # לדוגמה: ./infra/verify-isolation.sh 192.168.1.1 192.168.1.20

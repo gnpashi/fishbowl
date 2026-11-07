@@ -1,0 +1,26 @@
+# Fishbowl — Agent Lab
+
+Platform for controlled experiments with AI agents. Spec: `SPEC.md` (Hebrew). Build plan: `PLAN.md` (Hebrew). Follow the stages in PLAN.md in order; do not start a stage before the previous stage's DoD passes.
+
+## Non-negotiable principles
+1. All enforcement (budget, network, permissions, resources) lives outside the agent. Never rely on an agent to comply.
+2. Every action is recorded as an event in the append-only `events` table. No UPDATE or DELETE on events.
+3. No provider API keys, `docker.sock` or host paths inside an agent container.
+4. Every UI capability is a call to the Admin API; the UI has no private backend paths.
+5. The Admin API and the Agent Gateway are separate services. Agents can reach the gateway only, never the Admin API.
+
+## Layout
+- `lab/admin/` — Admin API (FastAPI, bound to 127.0.0.1 of the lab VM)
+- `lab/gateway/` — Agent Gateway (FastAPI; the agents' only reachable endpoint)
+- `infra/` — host and VM setup scripts; run by the user on the home server, never by the lab
+- `tests/unit`, later `tests/integration` (Docker) and `tests/escape` (sandbox escape tests)
+
+## Commands
+- `uv sync` — install
+- `uv run pytest` — tests
+- `uv run ruff check . && uv run ruff format --check .` — lint
+- `docker compose up -d --build` — run the stack (inside the lab VM)
+
+## Rules for changes
+- Any change to the runner, gateway, networks or `infra/` → run `pytest -m escape` (from stage 3 on).
+- Hardware is small (lab VM: 3 vCPU, 2.5GB RAM). No Postgres, Redis or other heavy services.

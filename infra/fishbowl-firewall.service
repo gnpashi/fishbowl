@@ -1,0 +1,16 @@
+[Unit]
+Description=Fishbowl firewall: isolates the lab VM from the home network and the host
+# Load before libvirt, so the VM never runs without the rules. If loading fails,
+# libvirtd does not start (fail closed).
+After=nftables.service
+Before=libvirtd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/fishbowl/host-nftables.conf
+ExecStop=/usr/sbin/nft delete table inet fishbowl
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=libvirtd.service

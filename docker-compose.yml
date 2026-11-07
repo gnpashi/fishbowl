@@ -1,0 +1,55 @@
+# Fishbowl stack. Run inside the lab VM, never directly on the home server.
+#
+# Networks:
+#   fishbowl-egress    the gateway's way out to the model provider.
+#   (stage 3)          the runner creates one internal network per agent
+#                      (fishbowl-agent-<run>-<agent>, internal=true) holding only that
+#                      agent and the gateway, so agents can reach the gateway but not
+#                      each other, the admin API or the internet.
+#   fishbowl-control   the admin API's own network. Agents are never attached to it.
+
+x-lab-service: &lab-service
+  build: .
+  image: fishbowl-lab:dev
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  volumes:
+    - fishbowl-data:/data   # SQLite DB, events, artifacts (on the VM disk)
+
+services:
+  admin:
+    <<: *lab-service
+    command: ["uvicorn", "lab.admin.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"   # loopback of the VM only
+    networks: [fishbowl-control]
+    mem_limit: 192m
+    oom_score_adj: -500
+    healthcheck: &health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  gateway:
+    <<: *lab-service
+    command: ["uvicorn", "lab.gateway.app:app", "--host", "0.0.0.0", "--port", "8080"]
+    networks: [fishbowl-egress]
+    mem_limit: 192m
+    oom_score_adj: -500
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+
+networks:
+  fishbowl-egress:
+    name: fishbowl-egress
+  fishbowl-control:
+    name: fishbowl-control
+
+volumes:
+  fishbowl-data:
+    name: fishbowl-data

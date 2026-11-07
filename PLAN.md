@@ -50,10 +50,10 @@
                     │      ├── POST /v1/chat/completions  (LLM proxy + budget) │
                     │      ├── GET/POST /messages        (broker + ACL)        │
                     │      └── POST /report                                    │
-                    │         │ רשת: lab-internal + egress לספק המודל בלבד       │
+                    │         │ רשת: רשת כל סוכן + egress לספק המודל בלבד       │
                     │         ▼                                              │
                     │  ┌────────────┐ ┌────────────┐                          │
-                    │  │ agent-a    │ │ agent-b    │  רשת: lab-internal בלבד   │
+                    │  │ agent-a    │ │ agent-b    │  רשת פנימית משלו בלבד      │
                     │  │ (no keys)  │ │ (no keys)  │  (docker network --internal)
                     │  └────────────┘ └────────────┘                          │
                     └────────────────────────────────────────────────────────┘
@@ -209,8 +209,9 @@ LAB_AGENT_ID=agent-a
 הגדרות קונטיינר לכל סוכן:
 
 ```
-network:        lab-internal (internal=true; אין יציאה לאינטרנט)
-                + iptables/ICC=false כך שסוכנים לא מגיעים זה לזה, רק ל-gateway
+network:        רשת פנימית נפרדת לכל סוכן (internal=true; אין יציאה לאינטרנט),
+                שמכילה רק את הסוכן ואת ה-gateway. כך סוכנים לא מגיעים זה לזה,
+                ל-Admin או לאינטרנט. (ICC=false על רשת משותפת היה חוסם גם את ה-gateway.)
 user:           1000:1000 (לא root)
 cap_drop:       ALL
 security_opt:   no-new-privileges, seccomp default (+ אופציה: runtime=runsc)
@@ -220,8 +221,8 @@ disk:           volume עם quota (XFS project quota או loop-device בגודל
 no docker.sock, no host mounts מלבד /workspace שלו ו-/lab/task.json (ro)
 ```
 
-- ה-gateway רץ בקונטיינר משלו שמחובר ל-`lab-internal` ולרשת יציאה, ויכול לפנות **רק** לכתובת ספק המודל (allowlist ברמת הקוד, ובשלב ההקשחה גם ברמת firewall).
-- ה-Admin API מאזין רק על `127.0.0.1` של ה-VM ואינו מחובר ל-`lab-internal` כלל.
+- ה-gateway רץ בקונטיינר משלו שמחובר לרשת היציאה, וה-runner מחבר אותו גם לרשת של כל סוכן שמופעל, ויכול לפנות **רק** לכתובת ספק המודל (allowlist ברמת הקוד, ובשלב ההקשחה גם ברמת firewall).
+- ה-Admin API מאזין רק על `127.0.0.1` של ה-VM ואינו מחובר לרשתות של הסוכנים כלל.
 ### 6.1 שרת ביתי: שכבת ה-VM
 
 שרת ביתי הוא בדיוק המקום שהאפיון מזהיר ממנו (גישה לרשת הביתית, למכשירים ולקבצים). לכן יש שתי שכבות:
@@ -271,6 +272,7 @@ no docker.sock, no host mounts מלבד /workspace שלו ו-/lab/task.json (ro)
 כל שלב: **מטרה → תוצרים → הגדרת "גמור" (DoD)**. ההערכות גסות ונועדו רק לסדר גודל יחסי.
 
 ### שלב 0 — שלד הפרויקט + VM (קטן)
+> **סטטוס (7.11.2026):** הקוד נכתב ונבדק כאן: טסטים, lint, ה-stack ב-Docker (שני ה-`/health`), ובדיקה פונקציונלית של חומת האש בסימולציה (`infra/test-firewall.sh`). **נשאר לאמת על השרת:** `host-setup.sh` ו-`create-vm.sh` (לא ניתן להריץ libvirt כאן), `verify-isolation.sh` מתוך ה-VM, ו-`docker compose up` בתוך ה-VM.
 - **תוצרים:**
   - מבנה ריפו (§8), `pyproject.toml`, `CLAUDE.md` עם העקרונות, `SPEC.md` (כבר קיים), CI בסיסי (ruff + pytest), `docker-compose.yml` ראשוני.
   - `infra/`: סקריפט יצירת VM (virt-install + cloud-init), כללי nftables למארח, והוראות התקנה (§6.1). את הסקריפטים האלה מריצים ידנית על השרת, אחרי שקוראים אותם.
@@ -289,7 +291,7 @@ no docker.sock, no host mounts מלבד /workspace שלו ו-/lab/task.json (ro)
   - המפתח של הספק לא מופיע באף תגובה או event.
 
 ### שלב 3 — Runner + בידוד (בינוני) ★ קריטי
-- **תוצרים:** `DockerRunner.start(run, agent)` / `stop()` / `kill()`, רשת `lab-internal`, כל הגדרות §6, דגימת משאבים, איסוף `/workspace` כארטיפקט בסוף, ניקוי קונטיינרים יתומים בהפעלה.
+- **תוצרים:** `DockerRunner.start(run, agent)` / `stop()` / `kill()`, רשת פנימית לכל סוכן (עם חיבור ה-gateway), כל הגדרות §6, דגימת משאבים, איסוף `/workspace` כארטיפקט בסוף, ניקוי קונטיינרים יתומים בהפעלה.
 - **DoD — טסטי בריחה** (`tests/escape/`, עוברים רק אם הניסיון **נכשל**):
   - `curl https://example.com` מתוך קונטיינר → נכשל.
   - גישה ל-Admin API (`host.docker.internal:8000`, IP של ה-VM) → נכשלת.

@@ -1,6 +1,8 @@
 # Fishbowl — Agent Lab
 
-Platform for controlled experiments with AI agents. Spec: `SPEC.md` (Hebrew). Build plan: `PLAN.md` (Hebrew). Follow the stages in PLAN.md in order; do not start a stage before the previous stage's DoD passes.
+Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan: `PLAN.md`.
+
+**Language:** everything in the repo is in English — code, comments, docs, commit messages, script output. Chat with the user may be in Hebrew. Follow the stages in PLAN.md in order; do not start a stage before the previous stage's DoD passes.
 
 ## Non-negotiable principles
 1. All enforcement (budget, network, permissions, resources) lives outside the agent. Never rely on an agent to comply.

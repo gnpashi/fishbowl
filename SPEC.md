@@ -1,282 +1,284 @@
-# Agent Lab — סיכום שיחת אפיון ראשונית
+# Agent Lab — Initial Specification Conversation Summary
 
-**תאריך:** 7 בנובמבר 2026  
-**סטטוס:** רעיון ותכנון ראשוני, לפני מימוש
+**Date:** November 7, 2026
+**Status:** Idea and initial planning, before implementation
 
-## החזון
+> Translated from the Hebrew original (v3). The content is unchanged.
 
-לבנות **מעבדה לניסויים בסוכני AI**: מערכת נוחה שמאפשרת ליצור כמה סוכנים, להגדיר להם מטרות ופרומפטים, לחלק אותם לקבוצות תקשורת, להריץ אותם בסביבות מבודדות, לבחון את התוצאות ולהשוות ביניהן. בעתיד אפשר יהיה לחקור באמצעותה אבולוציה, שיתוף פעולה ותרבות של סוכנים — ואולי לפרסם אותה ככלי פתוח לאחר ניסויים ראשונים.
+## The vision
 
-המטרה אינה רק מערכת שמפעילה סוכנים למשימות שימושיות, אלא **כלי ניסויי** שמאפשר לשאול שאלות על התנהגותם ולבחון אותן באופן חוזר ומדיד.
+Build an **AI agent experimentation lab**: a convenient system for creating several agents, giving them goals and prompts, dividing them into communication groups, running them in isolated environments, examining the results and comparing them. In the future it could be used to study evolution, cooperation and culture among agents — and perhaps be released as an open tool after the first experiments.
 
-## החלטות וכיוונים שעלו
+The goal is not just a system that runs agents on useful tasks, but an **experimental tool** for asking questions about their behavior and testing them in a repeatable, measurable way.
 
-- להתחיל קטן, אבל לתכנן ארכיטקטורה שאפשר להרחיב בהמשך.
-- לבנות **Web UI פשוט ונוח**, ולחשוף את אותן יכולות גם דרך **API**.
-- הליבה שמנהלת ניסויים תהיה תוכנה דטרמיניסטית יחסית, **ללא תלות בסוכן AI מנהל**.
-- בעתיד ניתן להוסיף **סוכן-חוקר** שיתכנן ניסויים, יפעיל אותם דרך ה-API, ינתח תוצאות ויציע המשך — בכפוף לאישור ולהגבלות.
-- לתמוך בסוכן מינימלי מובנה, ובהמשך בסוכנים חיצוניים באמצעות מתאמים (למשל Bober, Hermes, PicoClaw ו-OpenClaw). אלו יעדי תאימות, לא יכולות שכבר מומשו.
-- לא לבנות מראש מערכת אבולוציה שלמה: ראשית לבנות מנוע ניסויים גמיש; מנגנון הדורות והברירה יוכל להיבנות מעליו.
+## Decisions and directions that came up
 
-## תהליך העבודה הרצוי ב-Web UI
+- Start small, but design an architecture that can be extended later.
+- Build a **simple, convenient Web UI**, and expose the same capabilities through an **API**.
+- The core that manages experiments will be relatively deterministic software, **with no dependence on a managing AI agent**.
+- Later, a **researcher agent** could be added that designs experiments, runs them through the API, analyzes results and proposes next steps — subject to approval and limits.
+- Support a minimal built-in agent, and later external agents through adapters (e.g. Bober, Hermes, PicoClaw and OpenClaw). These are compatibility goals, not capabilities already implemented.
+- Do not build a full evolution system up front: first build a flexible experiment engine; generations and selection can be built on top of it.
 
-1. **יצירת סוכן:** שם, סוג/מימוש, מודל, פרומפט מערכת, מטרה, תקציב ומשאבים.
-2. **יצירת סוכנים נוספים:** לכל סוכן הגדרות עצמאיות, ואפשרות לשמור תבניות לשימוש חוזר.
-3. **הגדרת תקשורת:** קבוצות או ערוצים; למשל שני סוכנים שיכולים לדבר ביניהם וסוכן שלישי מבודד. ההפרדה נאכפת במערכת, לא רק בהנחיה מילולית.
-4. **הגדרת ניסוי:** יעדים אישיים וקבוצתיים, משך, תנאי עצירה, משאבים ותקציב כולל.
-5. **הגדרת הערכה:** אילו מבחנים ייערכו, מי בוחן את מי, אילו ציונים או מדדים נרשמים, ומהו משקלן של הערכות סוכנים לעומת בדיקות חיצוניות.
-6. **הרצה ומעקב:** צפייה בפעולות, הודעות, עלויות, התקדמות, שגיאות וסטטוס; עצירה או השהיה של סוכן או ניסוי.
-7. **תוצאות:** השוואה בין סוכנים וניסויים, ציר זמן, לוגים, מדדים ודוח מסכם.
+## Desired workflow in the Web UI
 
-## הסוכן המינימלי המובנה
+1. **Create an agent:** name, type/implementation, model, system prompt, goal, budget and resources.
+2. **Create more agents:** independent settings for each, and the option to save templates for reuse.
+3. **Define communication:** groups or channels; for example, two agents that can talk to each other and a third isolated agent. Separation is enforced by the system, not only by verbal instruction.
+4. **Define an experiment:** individual and group goals, duration, stop conditions, resources and total budget.
+5. **Define evaluation:** which tests will run, who evaluates whom, which scores or metrics are recorded, and how agent evaluations are weighted against external tests.
+6. **Run and monitor:** watch actions, messages, costs, progress, errors and status; stop or pause an agent or an experiment.
+7. **Results:** comparison between agents and experiments, timeline, logs, metrics and a summary report.
 
-הכוונה לסוכן Python קטן ופשוט, בלי המורכבות של מערכות סוכנים גדולות:
+## The minimal built-in agent
 
-- לולאת **מודל → פעולה → תוצאה → מודל**.
-- הגדרות זהות, מודל, פרומפט, מטרה ותקציב.
-- כלי מרכזי אחד: **Bash**, שבאמצעותו ניתן לעבוד עם קבצים, להריץ תוכנות ולכתוב קוד בתוך הסביבה המבודדת.
-- מנגנון הודעות דרך שירות התקשורת של המעבדה, כדי לאפשר קבוצות והרשאות.
-- זיכרון/היסטוריית פעולות בסיסיים ודיווח פעילות למנהל הניסוי.
-- בגרסה הראשונה אין הכרח לאפשר שינוי של מנוע הסוכן עצמו; שינוי עצמי הוא סוג ניסוי שניתן להפעיל בהמשך.
+The intent is a small, simple Python agent, without the complexity of large agent systems:
 
-**הבחנה חשובה:** Bash מאפשר יכולות רבות *בתוך הסביבה שהוקצתה*, אך אינו אמור להקנות הרשאות לשרת המארח או לסוכנים אחרים.
+- A **model → action → result → model** loop.
+- Settings for identity, model, prompt, goal and budget.
+- One main tool: **Bash**, through which it can work with files, run programs and write code inside the isolated environment.
+- A messaging mechanism through the lab's communication service, to enable groups and permissions.
+- Basic memory/action history and activity reporting to the experiment manager.
+- The first version need not allow modifying the agent engine itself; self-modification is a type of experiment that can be enabled later.
 
-## ארכיטקטורה מוצעת
+**Important distinction:** Bash enables many capabilities *within the allocated environment*, but must not grant permissions on the host server or over other agents.
 
-- **Backend/API:** מנהל ניסויים, סוכנים, תקציבים, הודעות, הרשאות, מדדים ותוצאות.
-- **Web UI:** הגדרה והפעלה של ניסויים וצפייה בזמן אמת.
-- **Runner/Orchestrator:** יוצר סביבת הרצה נפרדת לכל סוכן, מפעיל ועוצר אותה ואוסף אירועים.
-- **Sandbox:** קונטיינרים או בידוד חזק יותר לפי מודל האיום. להרצת קוד חופשי ולא מהימן, כדאי לשקול VM מבודדת בנוסף לקונטיינרים; Docker לבדו אינו גבול אבטחה מושלם.
-- **Model API gateway:** שומר מפתחות מחוץ לסביבות הסוכנים, מודד שימוש ואוכף מכסות והגבלות.
-- **Message broker:** מעביר הודעות לפי קבוצות והרשאות, ומתעד מי דיבר עם מי.
-- **Storage:** הגדרות ניסוי, אירועים, לוגים, ארטיפקטים, תוצאות, גרסאות וקשרים בין דורות. SQLite עשוי להספיק להתחלה.
-- **Evaluation engine:** מבחנים אוטומטיים והערכות סוכנים, עם אפשרות להסתיר זהויות לצמצום הטיה.
-- **Adapters:** ממשק אחיד לסוכן המובנה ולמימושים חיצוניים.
+## Proposed architecture
 
-עיקרון תכנון: כל פעולה מרכזית בממשק זמינה גם דרך API, כדי שבעתיד חוקר AI יוכל להשתמש בה ללא גישת ניהול ישירה לשרת.
+- **Backend/API:** manages experiments, agents, budgets, messages, permissions, metrics and results.
+- **Web UI:** defining and running experiments and watching them in real time.
+- **Runner/Orchestrator:** creates a separate runtime environment per agent, starts and stops it, and collects events.
+- **Sandbox:** containers or stronger isolation depending on the threat model. For running free, untrusted code, consider an isolated VM in addition to containers; Docker alone is not a perfect security boundary.
+- **Model API gateway:** keeps keys outside agent environments, meters usage and enforces quotas and limits.
+- **Message broker:** routes messages according to groups and permissions, and records who talked to whom.
+- **Storage:** experiment definitions, events, logs, artifacts, results, versions and relations between generations. SQLite may be enough to start.
+- **Evaluation engine:** automatic tests and agent evaluations, with the option to hide identities to reduce bias.
+- **Adapters:** a uniform interface for the built-in agent and external implementations.
 
-## ניסויים שעלו בשיחה
+Design principle: every major action in the UI is also available through the API, so that in the future an AI researcher can use it without direct admin access to the server.
 
-### 1. סוכן חופשי למשך 24 שעות
+## Experiments that came up in the conversation
 
-עותק של Bober בסביבה מבודדת מקבל הנחיה פתוחה: לבחור מטרות, לחקור, ליצור כלים, לשנות את הקוד שלו ולתעד מה עשה. דובר על התחלה עם **DeepSeek Flash** ותקציב ניסוי של כ-**$5**, עם אכיפה חיצונית. המטרה היא לראות מה הוא בוחר לעשות, לא להבטיח שיפור.
+### 1. A free agent for 24 hours
 
-### 2. אבולוציה של סוכנים
+A copy of Bober in an isolated environment gets an open-ended instruction: choose goals, explore, create tools, modify its own code and document what it did. The discussion was to start with **DeepSeek Flash** and an experiment budget of about **$5**, with external enforcement. The goal is to see what it chooses to do, not to guarantee improvement.
 
-כמה עותקים מתחילים מאותו בסיס, מקבלים זמן ומשאבים לשפר את עצמם, ולאחר מכן נבחנים. סוכנים-שופטים יכולים להעריך באופן עיוור, אבל ההכרעה צריכה להסתמך גם על **מבחנים חיצוניים אובייקטיביים**: הצלחה במשימות חדשות, אמינות, עלות, זמן וכדומה. גרסאות נבחרות ממשיכות לדור הבא.
+### 2. Agent evolution
 
-### 3. תרבות וירושה
+Several copies start from the same base, get time and resources to improve themselves, and are then tested. Judge agents can evaluate blindly, but the decision must also rely on **objective external tests**: success on new tasks, reliability, cost, time and so on. Selected versions continue to the next generation.
 
-כל דור משאיר ידע לדור הבא: מסמכים, קוד, כללים או סיכומים. אפשר להגביל את הידע המועבר (למשל 1,000 מילים) ולבחון מה נשמר, משתנה או נעלם לאורך דורות.
+### 3. Culture and inheritance
 
-### 4. תקשורת לעומת בידוד
+Each generation leaves knowledge to the next: documents, code, rules or summaries. The transferred knowledge can be limited (e.g. 1,000 words) to examine what is kept, changed or lost across generations.
 
-השוואה בין סוכנים שעובדים לבד לבין סוכנים שמשתפים מידע, כאשר שאר התנאים דומים. בוחנים אם התקשורת משפרת תוצאות או רק מגדילה עלויות.
+### 4. Communication vs. isolation
 
-### 5. התפתחות מוסדות ושפה
+Compare agents working alone with agents that share information, with other conditions similar. Examine whether communication improves results or only increases costs.
 
-לתת לסוכנים משאבים משותפים ולראות אם הם מפתחים כללי חלוקה, חלוקת תפקידים, מוסכמות וקיצורים. ניתן להוסיף משברים או סוכנים חדשים ולבדוק כיצד ההתנהגות משתנה.
+### 5. Emergence of institutions and language
 
-### 6. העברת סיפורים בין דורות
+Give agents shared resources and see whether they develop allocation rules, role division, conventions and shorthand. Crises or new agents can be added to see how behavior changes.
 
-דור ראשון מקבל מידע על אירוע; כל דור מעביר לדור הבא רק את גרסתו. בסוף משווים למקור ובודקים עיוותים, השמטות ודפוסים חוזרים.
+### 6. Passing stories between generations
 
-## מה הופך את זה למעבדה ולא רק להפעלת בוטים?
+The first generation receives information about an event; each generation passes only its own version to the next. At the end, compare with the original and look for distortions, omissions and recurring patterns.
 
-- יכולת **לשכפל ניסוי** ולשנות משתנה אחד.
-- שמירת תנאים: מודל וגרסה, פרומפט, כלים, זמן, תקציב, הגדרות תקשורת וגרסת קוד.
-- **מבחנים שלא נשלטים בידי המתחרים**; הערכות עמיתים הן נתון נוסף, לא הוכחה לביצועים.
-- השוואה בין קבוצות, מדדים ולוגים, כולל תוצאות שליליות.
-- רצוי להריץ כמה חזרות ולהביא בחשבון אקראיות ועלויות.
-- אפשרות לייצא נתונים ודוח שניתן לשחזר ממנו את הניסוי.
+## What makes this a lab and not just running bots?
 
-## אבטחה ובקרה
+- The ability to **clone an experiment** and change one variable.
+- Preserving conditions: model and version, prompt, tools, time, budget, communication settings and code version.
+- **Tests not controlled by the competitors**; peer evaluations are an additional data point, not proof of performance.
+- Comparison between groups, metrics and logs, including negative results.
+- Ideally run several repetitions and account for randomness and costs.
+- The ability to export data and a report from which the experiment can be reproduced.
 
-מאחר שהסוכנים עשויים להריץ Bash ולהוריד קוד:
+## Security and control
 
-- להריץ עותקים ולא את ההתקנות המקוריות.
-- להגביל גישה לרשת הביתית, למערכת המארחת, למפתחות ולשירותים אחרים.
-- להגדיר גישה מבוקרת לאינטרנט ולמאגרי חבילות; פרוקסי לבדו אינו מבטיח גלישה לקריאה בלבד.
-- לאכוף מגבלות CPU, RAM, דיסק, תהליכים, זמן ועלות **מחוץ לסוכן**.
-- לשמור לוגים וגיבויים מחוץ לסביבתו הכתיבה.
-- לאפשר עצירה חיצונית, שחזור גרסאות וטיפול בלולאות קריסה.
-- להתחיל בהרצה קצרה ומבוקרת ולוודא שהבידוד עובד לפני ניסוי אוטונומי ארוך.
+Since agents may run Bash and download code:
 
-## תוכנות קיימות שהוזכרו לבדיקה
+- Run copies, not the original installations.
+- Restrict access to the home network, the host system, keys and other services.
+- Define controlled access to the internet and package repositories; a proxy alone does not guarantee read-only browsing.
+- Enforce CPU, RAM, disk, process, time and cost limits **outside the agent**.
+- Keep logs and backups outside the agent's writable environment.
+- Allow external stopping, version rollback and handling of crash loops.
+- Start with a short, controlled run and verify that isolation works before a long autonomous experiment.
 
-- **AutoGen Studio** — דוגמה לממשק הגדרת סוכנים וזרימות עבודה; יש לבדוק את סטטוס התחזוקה והחלופות העדכניות.
-- **MageLab** — הוזכר ככלי אפשרי לניהול סוכנים; יש לאמת את זהות הפרויקט ואת היכולות שלו לפני הסתמכות.
-- **Swarmlab** — הוזכר בהקשר של סימולציות וניסויי ריבוי סוכנים; נדרש אימות פרטים.
-- **GlossoGen** — הוזכר בהקשר של תקשורת ותרבות סוכנים; נדרש אימות פרטים.
+## Existing software mentioned for review
 
-**הערה:** שמות ותיאורי הכלים עלו בשיחה, אך לא אומתו במסגרת הכנת הסיכום. אין להתייחס אליהם כסקירת שוק מבוססת.
+- **AutoGen Studio** — an example of a UI for defining agents and workflows; check its maintenance status and current alternatives.
+- **MageLab** — mentioned as a possible tool for managing agents; verify the project's identity and capabilities before relying on it.
+- **Swarmlab** — mentioned in the context of simulations and multi-agent experiments; details need verification.
+- **GlossoGen** — mentioned in the context of agent communication and culture; details need verification.
 
-## MVP — גרסה ראשונה מומלצת
+**Note:** the names and descriptions of the tools came up in the conversation but were not verified while preparing the summary. Do not treat them as an established market survey.
 
-1. Web UI ו-API ליצירת ניסוי וסוכנים.
-2. סוכן Python מינימלי עם Bash והרצת מודל.
-3. סביבת הרצה מבודדת לכל סוכן.
-4. קבוצות תקשורת עם אכיפת הרשאות.
-5. הגדרת פרומפט, מטרה, מודל, זמן ותקציב לכל סוכן.
-6. מבחן חיצוני פשוט ומסך השוואת תוצאות.
-7. לוג פעילות, הודעות, עלויות וסטטוס בזמן אמת.
-8. כפתורי Start / Pause / Stop, ומנגנון עצירה חיצוני.
+## MVP — recommended first version
 
-**ניסוי פתיחה אפשרי:** שלושה סוכנים, שניים בקבוצת תקשורת ואחד מבודד; כולם מקבלים משימה דומה ונבחנים באותם מבחנים. לאחר מכן אפשר לשכפל את הניסוי ולשנות רק את מבנה התקשורת.
+1. Web UI and API for creating an experiment and agents.
+2. A minimal Python agent with Bash and model calls.
+3. An isolated runtime environment per agent.
+4. Communication groups with permission enforcement.
+5. Prompt, goal, model, time and budget settings per agent.
+6. A simple external test and a results comparison screen.
+7. Real-time activity log, messages, costs and status.
+8. Start / Pause / Stop buttons, and an external stop mechanism.
 
-## פיתוח עתידי
+**Possible opening experiment:** three agents, two in a communication group and one isolated; all get a similar task and are tested with the same tests. Then the experiment can be cloned, changing only the communication structure.
 
-- מתאמים ל-Bober, Hermes, PicoClaw ו-OpenClaw.
-- ספריית תבניות סוכנים וניסויים.
-- דורות, ירושה, מוטציות, ברירה ועצי משפחה.
-- גרף תקשורת וציר זמן אינטראקטיבי.
-- סוכן-חוקר שמציע, מריץ ומנתח ניסויים באמצעות API מוגבל.
-- דוחות מחקר אוטומטיים וייצוא נתונים.
-- פרסום ככלי קוד פתוח, אם יתברר שהוא שימושי.
+## Future development
 
-## שאלות פתוחות לתכנון עם Claude Code
+- Adapters for Bober, Hermes, PicoClaw and OpenClaw.
+- A library of agent and experiment templates.
+- Generations, inheritance, mutations, selection and family trees.
+- A communication graph and interactive timeline.
+- A researcher agent that proposes, runs and analyzes experiments through a restricted API.
+- Automatic research reports and data export.
+- Release as an open-source tool, if it proves useful.
 
-- מהו חוזה ה-API המשותף לסוגי הסוכנים השונים?
-- האם ה-MVP יריץ Docker בתוך VM ייעודית, או מנגנון בידוד אחר?
-- איך מגדירים מבחן חיצוני שניתן לשחזר?
-- איך מייצגים קבוצות תקשורת והרשאות באופן גמיש?
-- מהו מודל האירועים והנתונים שיאפשר השוואת ניסויים ודורות?
-- איך מונעים חריגות תקציב כשעלות הקריאות אינה ידועה בזמן אמת?
-- מה ההיקף המינימלי של הממשק שיאפשר להתחיל לערוך ניסויים במהירות?
+## Open questions for planning with Claude Code
 
-## המלצות למימוש (משוב לאחר הסיכום)
+- What is the shared API contract for the different agent types?
+- Will the MVP run Docker inside a dedicated VM, or another isolation mechanism?
+- How do we define a reproducible external test?
+- How do we represent communication groups and permissions flexibly?
+- What event and data model will enable comparing experiments and generations?
+- How do we prevent budget overruns when the cost of calls is not known in real time?
+- What is the minimal UI scope that lets us start running experiments quickly?
 
-**הסיכון המרכזי הוא ההיקף.** גם ה-MVP שלמעלה הוא פרויקט גדול, ו-Claude Code נוטה לבנות הכול לרוחב ובצורה רדודה אם מקבל את כל הדרישות בבת אחת. ההמלצות הבאות נועדו לצמצם ולחדד.
+## Implementation recommendations (feedback after the summary)
 
-### 1. ה-MVP האמיתי: ניסוי ה-24 שעות
+**The main risk is scope.** Even the MVP above is a large project, and Claude Code tends to build everything broad and shallow when given all the requirements at once. The following recommendations aim to narrow and sharpen.
 
-להתחיל מסוכן אחד בקונטיינר אחד, gateway שאוכף תקציב, לוג אירועים וכפתור עצירה. ניסוי זה בודק את החלקים הקריטיים — בידוד, תקציב ולוגים — לפני שבונים קבוצות, הערכה וממשק מלא.
+### 1. The real MVP: the 24-hour experiment
 
-### 2. מודל האירועים קודם לכול
+Start with one agent in one container, a gateway that enforces the budget, an event log and a stop button. This experiment tests the critical parts — isolation, budget and logs — before building groups, evaluation and a full UI.
 
-טבלת `events` אחת שרק מוסיפים לה (append-only):
+### 2. The event model first
+
+A single `events` table that is only appended to (append-only):
 
 ```
 ts | experiment_id | run_id | agent_id | type | payload (JSON)
 ```
 
-הלוג החי, העלויות, ציר הזמן, ההשוואות והשחזור נגזרים כולם ממנה. אם היא נכונה, ה-UI הוא בעיקר תצוגה מעליה.
+The live log, costs, timeline, comparisons and reproduction are all derived from it. If it is right, the UI is mostly a view on top of it.
 
-### 3. חוזה סוכן מינימלי (תשובה לשאלת חוזה ה-API)
+### 3. Minimal agent contract (answering the API contract question)
 
-הסוכן מתקשר עם המעבדה **רק** דרך HTTP:
+The agent communicates with the lab **only** over HTTP:
 
-- `POST /llm` — פרוקסי תואם OpenAI; המפתחות נשארים מחוץ לקונטיינר.
-- `GET/POST /messages` — שליחה וקבלה של הודעות; השרת אוכף את הקבוצות וההרשאות.
-- `POST /report` — דיווח התקדמות, סטטוס וארטיפקטים.
+- `POST /llm` — an OpenAI-compatible proxy; the keys stay outside the container.
+- `GET/POST /messages` — sending and receiving messages; the server enforces groups and permissions.
+- `POST /report` — reporting progress, status and artifacts.
 
-לקונטיינר אין רשת מלבד הכתובת הזו. כך ההרשאות נאכפות בשרת, ומתאם לסוכן חיצוני (Bober, Hermes וכו') הוא בעיקר הפניה של `base_url`.
+The container has no network other than this address. So permissions are enforced on the server, and an adapter for an external agent (Bober, Hermes, etc.) is mainly a `base_url` redirect.
 
-### 4. אכיפת תקציב (תשובה לשאלת חריגות התקציב)
+### 4. Budget enforcement (answering the budget overrun question)
 
-- לפני כל קריאה, ה-gateway **שומר** את העלות המקסימלית האפשרית (לפי `max_tokens` ותמחור המודל).
-- אחרי שהקריאה חוזרת, הוא מעדכן לעלות האמיתית ומשחרר את ההפרש.
-- כשאין מספיק יתרה, הקריאה נדחית.
+- Before every call, the gateway **reserves** the maximum possible cost (from `max_tokens` and the model's pricing).
+- After the call returns, it updates to the actual cost and releases the difference.
+- When the balance is insufficient, the call is rejected.
 
-כך אין חריגה גם כשהעלות אינה ידועה מראש.
+This way there is no overrun even when the cost is not known in advance.
 
-### 5. בידוד (תשובה לשאלת מנגנון הבידוד)
+### 5. Isolation (answering the isolation mechanism question)
 
-- Docker על **VM ייעודית**, לא על המחשב הביתי.
-- `--network none` או רשת פנימית שמגיעה רק ל-API של המעבדה.
-- הגבלות CPU, זיכרון, דיסק ומספר תהליכים (`--cpus`, `--memory`, `--pids-limit`).
-- משתמש שאינו root ומערכת קבצים בהרשאות מינימליות.
+- Docker on a **dedicated VM**, not on the home computer.
+- `--network none` or an internal network that reaches only the lab's API.
+- CPU, memory, disk and process-count limits (`--cpus`, `--memory`, `--pids-limit`).
+- A non-root user and a filesystem with minimal permissions.
 
-### 6. הערכה וחזרות
+### 6. Evaluation and repetitions
 
-- להתחיל במשימות עם **בדיקה אוטומטית נסתרת**, למשל משימות קוד עם טסטים שהסוכן לא רואה.
-- הרצה אחת של שלושה סוכנים לא מוכיחה דבר על תקשורת לעומת בידוד. צריך חזרות, ולכן לבנות מההתחלה **הרצת אותו ניסוי N פעמים** עם seed ותיעוד מלא של התנאים.
+- Start with tasks that have **hidden automatic checks**, e.g. coding tasks with tests the agent cannot see.
+- One run of three agents proves nothing about communication vs. isolation. Repetitions are needed, so build in from the start **running the same experiment N times** with a seed and full documentation of conditions.
 
-### 7. Stack מוצע
+### 7. Proposed stack
 
-- Backend: FastAPI + SQLite + Docker SDK ל-Python.
-- UI: מינימלי (HTMX או React קטן); בשלב הראשון לקריאה בלבד.
-- בלי message broker נפרד בהתחלה: ה-API עצמו משמש broker.
+- Backend: FastAPI + SQLite + Docker SDK for Python.
+- UI: minimal (HTMX or a small React app); read-only at first.
+- No separate message broker at first: the API itself serves as the broker.
 
-### 8. עבודה עם Claude Code
+### 8. Working with Claude Code
 
-- לשמור את המסמך הזה בריפו כ-`SPEC.md`.
-- לכתוב `CLAUDE.md` קצר עם העקרונות הבלתי מתפשרים:
-  - כל האכיפה (תקציב, רשת, הרשאות) חיצונית לסוכן.
-  - כל פעולה נרשמת כ-event.
-  - אין מפתחות API בתוך קונטיינרים.
-  - כל יכולת ב-UI זמינה גם ב-API.
-- לבנות בשלבים, כשכל שלב עובד מקצה לקצה לפני שעוברים לבא:
-  1. Model gateway עם אכיפת תקציב
-  2. Runner לקונטיינרים
-  3. סוכן Python מינימלי
-  4. טבלת events ולוגים
-  5. UI לקריאה בלבד
-  6. קבוצות תקשורת
-  7. מנוע הערכה
-- **טסטים של בריחה:** סוכן שמנסה לגשת לאינטרנט, לחרוג מהתקציב או לשלוח הודעה לסוכן מבודד. הטסט עובר רק אם הניסיון נכשל.
+- Keep this document in the repo as `SPEC.md`.
+- Write a short `CLAUDE.md` with the non-negotiable principles:
+  - All enforcement (budget, network, permissions) is external to the agent.
+  - Every action is recorded as an event.
+  - No API keys inside containers.
+  - Every UI capability is also available through the API.
+- Build in stages, each working end to end before moving to the next:
+  1. Model gateway with budget enforcement
+  2. Container runner
+  3. Minimal Python agent
+  4. Events table and logs
+  5. Read-only UI
+  6. Communication groups
+  7. Evaluation engine
+- **Escape tests:** an agent that tries to reach the internet, exceed the budget or send a message to an isolated agent. The test passes only if the attempt fails.
 
-### 9. כלים קיימים
+### 9. Existing tools
 
-לאמת את MageLab, Swarmlab ו-GlossoGen (וחלופות עדכניות) לפני שמסתמכים עליהם או מחליטים לבנות מאפס.
-
----
-
-**משפט מסכם:** Agent Lab היא פלטפורמה לניסויים מבוקרים בסוכני AI — מתחילים ביצירה, תקשורת והערכה של כמה סוכנים דרך Web UI ו-API, ובהמשך חוקרים אבולוציה, תרבות וסוכנים שמעצבים ניסויים על סוכנים אחרים.
+Verify MageLab, Swarmlab and GlossoGen (and current alternatives) before relying on them or deciding to build from scratch.
 
 ---
 
-# תוספות ל-v3 — מסקנות מקריאה ביקורתית (7 בנובמבר 2026)
+**Summary sentence:** Agent Lab is a platform for controlled experiments with AI agents — starting with creating, connecting and evaluating several agents through a Web UI and API, and later studying evolution, culture, and agents that design experiments on other agents.
 
-> **הערת גרסה:** כל תוכן v2 שמעל נשמר ללא שינוי. הסעיפים הבאים הם תוספות בלבד: הבחנות רעיוניות, המלצות וסייגים שעלו בקריאה הביקורתית. הם אינם החלטות שכבר התקבלו ואינם תוצאות ניסוי.
+---
 
-## 1. הגדרת הזהות של Agent Lab
+# v3 additions — conclusions from a critical reading (November 7, 2026)
 
-ההבחנה המוצעת היא בין מערכת Multi-Agent שמטרתה לבצע משימות ביעילות, לבין **סביבת ניסויים בהתנהגות סוכנים**. שאלת המחקר אינה רק "איך סוכנים מצליחים במשימה?" אלא גם "מה קורה כשנותנים להם סביבה, משאבים, חופש פעולה ויכולת לתקשר?". בידול זה הוא השערת מוצר ומחקר, ולא טענה מאומתת לגבי היעדר כלים דומים בשוק.
+> **Version note:** all v2 content above is kept unchanged. The following sections are additions only: conceptual distinctions, recommendations and caveats that came up in the critical reading. They are not decisions already made and not experiment results.
 
-## 2. ניסוי פתוח לפני אבולוציה
+## 1. Defining Agent Lab's identity
 
-מוצע לשקול ניסוי שבו כמה סוכנים מקבלים סביבת Linux, תקציב, מגבלות בטיחות ואפשרות לתקשר, אך לא יעד ביצועי מוגדר היטב. בוחנים אם הם בוחרים מטרות, יוצרים כלים, מחלקים תפקידים, או נכנסים ללולאות לא מועילות. גם תוצאה שלילית היא נתון.
+The proposed distinction is between a multi-agent system whose purpose is to perform tasks efficiently, and an **environment for experiments in agent behavior**. The research question is not only "how do agents succeed at a task?" but also "what happens when agents are given an environment, resources, freedom of action and the ability to communicate?". This differentiation is a product and research hypothesis, not a verified claim that no similar tools exist on the market.
 
-**סייג פרשני:** הופעת שפה משותפת, כללים או חלוקת עבודה אינה מוכיחה בפני עצמה היווצרות תרבות או מוסדות; ייתכן שמדובר בשחזור דפוסים שנלמדו באימון. נדרשים תנאי ביקורת וניתוח זהיר.
+## 2. An open experiment before evolution
 
-## 3. צמצום נוסף של גרסת הפתיחה
+Consider an experiment where several agents get a Linux environment, a budget, safety limits and the ability to communicate, but no well-defined performance goal. Examine whether they choose goals, create tools, divide roles, or fall into unproductive loops. A negative result is also data.
 
-למרות רשימת ה-MVP הרחבה ב-v2, אפשר להתחיל בזרימה אחת מקצה לקצה: Web UI מינימלי להפעלה/עצירה וצפייה; מנהל ניסוי ב-FastAPI; סוכן Python אחד בסביבה מבודדת; ורישום אירועים ב-SQLite. קודם מוכיחים שאפשר להפעיל סוכן, לתעד מה עשה, לאכוף מגבלות ולעצור אותו מבחוץ; רק לאחר מכן מוסיפים סוכנים ותקשורת. זהו תעדוף מוצע, לא שינוי של רשימת הדרישות המקורית.
+**Interpretive caveat:** the appearance of a shared language, rules or division of labor does not by itself prove the formation of culture or institutions; it may be reproduction of patterns learned in training. Control conditions and careful analysis are needed.
 
-## 4. שני סייגים טכניים לתכנון
+## 3. Further narrowing the opening version
 
-- **HTTP ובידוד:** הגבלת הסוכן לגישה ל-API של המעבדה אינה מספיקה לבדה להבטחת בידוד. יש להפריד בין נקודת הכניסה המוגבלת של הסוכן לבין שירותי הניהול הפנימיים, ולבדוק הרשאות, נתיבי גישה ומקרי כשל. התאמת Hermes או Bober עשויה לדרוש יותר מהחלפת `base_url`, למשל התאמת כלים, הודעות ומחזור החיים.
-- **תקציב:** שריון עלות לפני קריאת מודל הוא כיוון נכון, אך הבטחה לאי-חריגה תלויה גם במגבלות טוקנים אמינות, תמחור עדכני, מקביליות, ניסיונות חוזרים ומרווח ביטחון. יש לבדוק זאת בפועל.
-- **גבול אבטחה:** בהרצת קוד לא מהימן, יש לשקול VM מבודדת כגבול אבטחה מרכזי, ולא להסתמך על Docker לבדו.
+Despite the broad MVP list in v2, one could start with a single end-to-end flow: a minimal Web UI for start/stop and viewing; an experiment manager in FastAPI; one Python agent in an isolated environment; and event logging in SQLite. First prove that you can run an agent, record what it did, enforce limits and stop it from outside; only then add agents and communication. This is a suggested prioritization, not a change to the original requirements list.
 
-## 5. שכבת תצפית התנהגותית, מעבר למדדי הצלחה
+## 4. Two technical caveats for planning
 
-מומלץ לשמור אירועים גולמיים באופן שאינו תלוי בפרשנות, ולאפשר ניתוח איכותני בדיעבד. שאלות לדוגמה: מי יזם תקשורת, מי הציע מטרה ומי אימץ אותה, האם סוכן שינה עמדה בעקבות אחר, האם נוצרו כללים שלא הוגדרו, והאם טעויות חזרו על עצמן. חלק מהשאלות ניתנות למדידה אוטומטית; אחרות דורשות קריאת תמלילים או ניתוח נפרד. חשוב להפריד בין **תצפית** לבין **פרשנות**.
+- **HTTP and isolation:** restricting the agent to the lab's API is not enough on its own to guarantee isolation. Separate the agent's restricted entry point from internal management services, and check permissions, access paths and failure cases. Adapting Hermes or Bober may take more than swapping `base_url`, e.g. adapting tools, messages and lifecycle.
+- **Budget:** reserving cost before a model call is the right direction, but a no-overrun guarantee also depends on reliable token limits, current pricing, concurrency, retries and a safety margin. This should be tested in practice.
+- **Security boundary:** when running untrusted code, consider an isolated VM as the main security boundary, and do not rely on Docker alone.
 
-## 6. קבוצות ביקורת לניסויי שיתוף פעולה
+## 5. A behavioral observation layer, beyond success metrics
 
-הצעה לניסוי השוואתי:
+Store raw events in a way that does not depend on interpretation, and allow qualitative analysis after the fact. Example questions: who initiated communication, who proposed a goal and who adopted it, whether an agent changed position because of another, whether rules emerged that were not defined, and whether mistakes repeated. Some questions can be measured automatically; others require reading transcripts or separate analysis. It is important to separate **observation** from **interpretation**.
 
-| קבוצה | תנאים |
+## 6. Control groups for cooperation experiments
+
+A proposed comparative experiment:
+
+| Group | Conditions |
 |---|---|
-| A | שלושה סוכנים שיכולים לתקשר |
-| B | שלושה סוכנים מבודדים |
-| C | סוכן אחד עם אותו תקציב כולל |
+| A | Three agents that can communicate |
+| B | Three isolated agents |
+| C | One agent with the same total budget |
 
-יש להשוות באותן משימות או סביבות, לתעד תנאים, לבצע כמה חזרות ולהשוות הצלחה, עלות וזמן. יש להבחין בין יתרון הנובע מתקשורת לבין יתרון הנובע מתקציב או ממספר סוכנים. תוצאה בניסוי יחיד אינה מספיקה להכללה, והשפעת התקשורת עשויה להשתנות לפי סוג המשימה.
+Compare on the same tasks or environments, document conditions, run several repetitions and compare success, cost and time. Distinguish an advantage that comes from communication from one that comes from budget or number of agents. A result from a single experiment is not enough to generalize, and the effect of communication may vary by task type.
 
-## 7. שני מצבי ניסוי על אותה תשתית
+## 7. Two experiment modes on the same infrastructure
 
-- **ניסויים מכוונים:** משימה מוגדרת, מדדים ברורים וקבוצות השוואה; למשל בדיקה אם תקשורת משפרת פתרון בעיות.
-- **ניסויים פתוחים:** סביבה, משאבים וחוקים בסיסיים ללא תוצאה מוכתבת; למשל בדיקה אם מתפתחת חלוקת עבודה.
+- **Directed experiments:** a defined task, clear metrics and comparison groups; e.g. testing whether communication improves problem solving.
+- **Open experiments:** an environment, resources and basic rules with no dictated outcome; e.g. testing whether a division of labor emerges.
 
-אלה שני סוגי מחקר שונים, אך אפשר לתמוך בשניהם באמצעות אותו מנוע ניסויים. הראשון קל יותר להערכה כמותית; השני מתאים יותר לתצפית על התנהגות בלתי צפויה.
+These are two different kinds of research, but both can be supported by the same experiment engine. The first is easier to evaluate quantitatively; the second is better suited to observing unexpected behavior.
 
-## 8. לדחות את מנגנון האבולוציה עד שתהיה תשתית ניסויית אמינה
+## 8. Defer the evolution mechanism until there is reliable experimental infrastructure
 
-לפני בניית דורות וברירה צריך להחליט מה עובר בתורשה — קוד, פרומפט, זיכרון, כלים או אסטרטגיות — ולהגדיר הצלחה באופן שאינו מעודד ניצול של מנגנון הניקוד. מומלץ לדחות את המימוש עד שיהיו בידוד, תיעוד, שחזור והערכה שעובדים היטב.
+Before building generations and selection, decide what is inherited — code, prompt, memory, tools or strategies — and define success in a way that does not encourage gaming the scoring mechanism. Defer implementation until isolation, documentation, reproduction and evaluation work well.
 
-## 9. שאלת מיקוד פתוחה
+## 9. An open focus question
 
-האם היעד הראשי הוא **כלי להשוואת ביצועים של סוכני AI**, או **עולם ניסויי קטן שבו סוכנים פועלים, מתקשרים ועשויים להפתיע**? אפשר לתכנן תשתית משותפת, אבל התשובה תשפיע על סדר הפיתוח, סוגי המדדים והניסויים הראשונים. ההתרשמות מהקריאה היא שהכיוון השני הוא המאפיין הרעיוני המובחן יותר; זו המלצה לדיון ולא הכרעה.
+Is the main goal a **tool for comparing AI agent performance**, or a **small experimental world where agents act, communicate and may surprise us**? A shared infrastructure can be designed, but the answer will affect the development order, the kinds of metrics and the first experiments. The impression from the reading is that the second direction is the more distinctive concept; this is a recommendation for discussion, not a decision.

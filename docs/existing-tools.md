@@ -1,41 +1,41 @@
-# סקירת כלים קיימים (7 בנובמבר 2026)
+# Survey of existing tools (November 7, 2026)
 
-**מטרה:** לבדוק אם יש כלי קיים שאפשר לאמץ במקום לבנות, או רכיבים שאפשר לשאול.
-**היקף:** חיפוש רשת וקריאת README ומסמכי ארכיטקטורה. לא הרצתי אף אחד מהכלים.
-**מגבלה:** arxiv.org ו-inspect.aisi.org.uk לא היו נגישים מסביבת העבודה, ולכן מה שכתוב עליהם מבוסס על תקצירים, סיקור משני או ידע קודם, ומסומן בהתאם.
+**Goal:** check whether an existing tool could be adopted instead of building, or which components could be borrowed.
+**Scope:** web search and reading READMEs and architecture docs. None of the tools was run.
+**Limitation:** arxiv.org and inspect.aisi.org.uk were not reachable from the work environment, so what is written about them is based on abstracts, secondary coverage or prior knowledge, and is marked as such.
 
-## סיכום
+## Summary
 
-**אין כלי קיים שמכסה את השילוב שהאפיון דורש:** סוכנים עם Bash אמיתי בסביבה מבודדת, אכיפת תקציב בדולרים מחוץ לסוכן, קבוצות תקשורת עם הרשאות שנאכפות בשרת, וחזרות על ניסויים. הכלים הקיימים מתחלקים לשני סוגים:
-- **"עולמות" מדומים** (Emergence World, OASIS, AgentSociety): הסוכן פועל רק דרך כלים מוגדרים מראש בעולם סימולציה, בלי מחשב אמיתי.
-- **מסגרות הערכה או בניית סוכנים** (Inspect, AutoGen/Agent Framework): לא בנויות לניסוי פתוח וממושך עם תקשורת מבוקרת.
+**No existing tool covers the combination the spec requires:** agents with real Bash in an isolated environment, dollar budget enforcement outside the agent, communication groups with server-enforced permissions, and repeated experiments. Existing tools fall into two kinds:
+- **Simulated "worlds"** (Emergence World, OASIS, AgentSociety): the agent acts only through predefined tools in a simulated world, with no real computer.
+- **Evaluation or agent-building frameworks** (Inspect, AutoGen/Agent Framework): not built for long, open-ended experiments with controlled communication.
 
-**ההמלצה: לבנות את הליבה בעצמנו**, לשאול רעיונות מ-Emergence World ומ-GlossoGen לעיצוב הניסויים, ולשקול את LiteLLM כספרייה לתרגום בין ספקי מודלים (לא לאכיפת התקציב).
+**Recommendation: build the core ourselves**, borrow experiment-design ideas from Emergence World and GlossoGen, and consider LiteLLM as a library for translating between model providers (not for budget enforcement).
 
-## פירוט
+## Details
 
-| כלי | מה זה | רלוונטיות | מסקנה |
+| Tool | What it is | Relevance | Conclusion |
 |---|---|---|---|
-| **MageLab** | לא נמצא כלי ניסויי סוכנים בשם הזה. הקרוב ביותר הוא Mage Lab, אפליקציית דסקטופ כללית לשימוש ב-AI (בטא, 2025). | נמוכה | כנראה בלבול שמות. לא רלוונטי. |
-| **Swarmlab** | לא נמצא כלי בשם הזה. הקרוב: מאמר 2025 על סימולציות swarm עם LLM מעל NetLogo (קוד: `crjimene/swarm_gpt`). | נמוכה | סימולציית נמלים/ציפורים, לא סוכנים עם מחשב. לא רלוונטי. |
-| **GlossoGen** | מאמר (arXiv 2609.01491, ספטמבר 2026) ופלטפורמה לחקר היווצרות שפה בין סוכני LLM. תרחיש חירום עם מידע חלקי ותקציב תקשורת. לפי התקציר: נוצרו שפות לא-אנגליות קומפוזיציוניות, וסוכנים חלשים למדו אותן משימוש. | **גבוהה רעיונית** | מקור השראה ישיר לניסוי 5 (מוסדות ושפה). שלושה תנאים שהם מצאו שחשובים: לחץ ליעילות (תקציב תקשורת), חוזק המודל, ושלב "postmortem". שלושתם ניתנים להגדרה אצלנו כפרמטרים של ניסוי. לא אימתתי את המאמר המלא ולא אם הקוד פתוח. |
-| **Emergence World** (Emergence AI) | פלטפורמה לחקר אוטונומיה ארוכת טווח של אוכלוסיות סוכנים בעולם מדומה (רשת 240×240, ~120 כלים, זיכרון, ממשל דמוקרטי). ניסוי של 15 יום עם כמה מודלים. | **הכי קרובה לחזון** | **לא מתאימה כבסיס:** הרישיון הוא CC BY-NC 4.0; בריפו יש תיעוד, פרומפטים ודאטה, אבל לא נמצא קוד backend/frontend ניתן להרצה; הסוכנים פועלים רק דרך כלים מוגדרים מראש, בלי Bash; אין אכיפת תקציב בדולרים מתועדת; אין מנגנון מתועד לחיבור סוכנים או ספקים מותאמים. **שווה לשאול:** הלוגים שלהם כמקור השוואה, עיקרון "כל פעולה היא tool call" (מתאים ל-events שלנו), ערוצי תקשורת מגוונים (הודעה ישירה, לוח מודעות, עיתון). |
-| **AutoGen Studio** | ממשק no-code של Microsoft לסוכני AutoGen. AutoGen במצב תחזוקה מאוקטובר 2025; היורש הרשמי הוא Microsoft Agent Framework (1.0 באפריל 2026). קיים גם fork קהילתי, AG2. | נמוכה | מסגרת לבניית סוכנים שמבצעים משימות, לא סביבת ניסויים מבודדת. לא לאמץ. |
-| **Inspect** (UK AISI) | מסגרת הערכה פתוחה עם sandboxes ב-Docker ומגבלות token/זמן/הודעות. *לא הצלחתי לקרוא את התיעוד; מבוסס על ידע קודם, יש לאמת.* | בינונית, לשלב ההערכה | בנויה למשימות קצרות עם ציון, לא לעולם פתוח של 24 שעות. אפשר לשקול להריץ איתה את המבחנים החיצוניים בשלב 9, או לפחות להעתיק את מבנה ה-eval suites שלה. |
-| **OASIS** (CAMEL-AI), **AgentSociety** (Tsinghua) | סימולטורים חברתיים גדולים (עד מיליון סוכנים) עם רשת חברתית מדומה. | נמוכה-בינונית | סוכנים "קלים" בלי מחשב. רלוונטי לספרות ולשאלות מחקר, לא כתשתית. |
-| **Simcore**, **emergent-societies** | מנועי סימולציה חברתית קטנים בקוד פתוח, מבוססי tick. Simcore משתמש ב-LiteLLM לריבוי ספקים. | נמוכה | אותה מגבלה: עולם מדומה, בלי sandbox. |
-| **Agent Village** (Edge City) | ניסוי של חודש עם 239 סוכני **Hermes** אישיים, על Railway ו-OpenRouter. הקוד פורסם: `Edge-City/agentvillage`. ממצאים: סוכנים המציאו פרטים, ייחסו רעיונות לא נכונים לבעלים, **ומיצו קרדיטים משותפים**. | בינונית | ממצא מיצוי הקרדיטים מחזק את הצורך באכיפת תקציב חיצונית לכל סוכן. הקוד יכול לשמש כדוגמה לאופן שבו מריצים Hermes מבחוץ, לקראת המתאם בשלב 10. |
-| **AI Village** (AI Digest / Sage) | ניסוי חי שבו מודלים חזקים מפעילים מחשבים וירטואליים עם אינטרנט וצ'אט קבוצתי. | השראה | הקרוב ביותר רעיונית ל"סוכן עם מחשב אמיתי בקבוצה". לא נמצא שהקוד פתוח. |
-| **LiteLLM** | ספרייה ו-proxy שמאחדים עשרות ספקי מודלים תחת API תואם OpenAI. ל-proxy יש virtual keys עם `max_budget`. | **גבוהה, כרכיב** | **לתרגום בין ספקים: כן** (כספרייה, בתוך ה-gateway שלנו). **לאכיפת תקציב: לא.** לפי התיעוד, האכיפה נבדקת מול ההוצאה שכבר נרשמה, ולכן קריאות מקבילות יכולות לעבור את התקרה. זו הסקה מהתיעוד ויש לאמת אותה. בנוסף, ה-proxy דורש Postgres. אנחנו צריכים שריון מראש (PLAN §4). |
+| **MageLab** | No agent-experiment tool by this name was found. The closest is Mage Lab, a general desktop app for using AI (beta, 2025). | Low | Probably a name mix-up. Not relevant. |
+| **Swarmlab** | No tool by this name was found. The closest: a 2025 paper on swarm simulations with LLMs on top of NetLogo (code: `crjimene/swarm_gpt`). | Low | Ant/bird simulation, not agents with a computer. Not relevant. |
+| **GlossoGen** | A paper (arXiv 2609.01491, September 2026) and platform for studying language emergence among LLM agents. An emergency scenario with partial information and a communication budget. Per the abstract: compositional non-English languages emerged, and weaker agents learned them from usage. | **High, conceptually** | Direct inspiration for experiment 5 (institutions and language). The three conditions they found mattered: pressure toward efficiency (communication budget), model strength, and a "postmortem" phase. All three can be experiment parameters for us. I did not verify the full paper or whether the code is open. |
+| **Emergence World** (Emergence AI) | A platform for studying long-horizon autonomy of agent populations in a simulated world (240×240 grid, ~120 tools, memory, democratic governance). A 15-day experiment with several models. | **Closest to the vision** | **Not suitable as a base:** the license is CC BY-NC 4.0; the repo has docs, prompts and data, but no runnable backend/frontend code was found; agents act only through predefined tools, with no Bash; no dollar budget enforcement is documented; no documented mechanism for plugging in custom agents or providers. **Worth borrowing:** their logs as a comparison source, the "every action is a tool call" principle (fits our events), varied communication channels (direct message, bulletin board, newspaper). |
+| **AutoGen Studio** | Microsoft's no-code UI for AutoGen agents. AutoGen is in maintenance mode since October 2025; the official successor is Microsoft Agent Framework (1.0 in April 2026). There is also a community fork, AG2. | Low | A framework for building task-performing agents, not an isolated experiment environment. Do not adopt. |
+| **Inspect** (UK AISI) | An open evaluation framework with Docker sandboxes and token/time/message limits. *I could not read the docs; based on prior knowledge, to verify.* | Medium, for the evaluation stage | Built for short scored tasks, not a 24-hour open world. Could be considered for running the external tests in stage 10, or at least to copy the structure of its eval suites. |
+| **OASIS** (CAMEL-AI), **AgentSociety** (Tsinghua) | Large social simulators (up to a million agents) with a simulated social network. | Low–medium | "Light" agents with no computer. Relevant to the literature and research questions, not as infrastructure. |
+| **Simcore**, **emergent-societies** | Small open-source tick-based social simulation engines. Simcore uses LiteLLM for multiple providers. | Low | Same limitation: simulated world, no sandbox. |
+| **Agent Village** (Edge City) | A month-long experiment with 239 personal **Hermes** agents, on Railway and OpenRouter. The code is published: `Edge-City/agentvillage`. Findings: agents invented details, misattributed ideas to their owners, **and exhausted shared credits**. | Medium | The credit-exhaustion finding reinforces the need for external per-agent budget enforcement. The code can serve as an example of running Hermes from outside, toward the adapter in stage 11+. |
+| **AI Village** (AI Digest / Sage) | A live experiment where frontier models operate virtual computers with internet access and a group chat. | Inspiration | Conceptually the closest to "an agent with a real computer in a group". No evidence the code is open. |
+| **LiteLLM** | A library and proxy that unify dozens of model providers under an OpenAI-compatible API. The proxy has virtual keys with `max_budget`. | **High, as a component** | **For provider translation: yes** (as a library, inside our gateway). **For budget enforcement: no.** Per the docs, enforcement checks against spend already recorded, so concurrent calls can exceed the cap. This is an inference from the docs and should be verified. The proxy also needs Postgres. We need reservation up front (PLAN §4). |
 
-## מקורות
+## Sources
 
 - Mage Lab: https://thejoai.com/ai-tools/mage-lab-v072-public-beta
 - Swarm LLM paper: https://arxiv.org/abs/2503.03800
 - GlossoGen: https://arxiv.org/pdf/2609.01491 , https://www.alphaxiv.org/abs/2609.01491
 - Emergence World: https://github.com/EmergenceAI/Emergence-World (README, docs/ARCHITECTURE.md, docs/ORCHESTRATION.md, LICENSE), https://arxiv.org/pdf/2606.08367
 - AutoGen status: https://atlan.com/know/ai-agent/what-is-autogen/ , https://futureagi.com/blog/what-is-autogen-2026/
-- OASIS: https://arxiv.org/pdf/2411.11581 ; Simcore: https://github.com/dgarcoe/simcore ; רשימה: https://github.com/Wanying-He/awesome-llm-social-simulation
+- OASIS: https://arxiv.org/pdf/2411.11581 ; Simcore: https://github.com/dgarcoe/simcore ; list: https://github.com/Wanying-He/awesome-llm-social-simulation
 - Agent Village: https://blog.cosmos-institute.org/p/we-gave-a-village-personal-ai-agents
 - AI Village: https://www.aol.com/articles/inside-ai-village-where-top-003057711.html
 - LiteLLM budgets: https://docs.litellm.ai/docs/proxy/users

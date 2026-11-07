@@ -2,10 +2,10 @@
 
 A lab for controlled experiments with AI agents: create agents, split them into communication groups, run them in isolated environments, and observe what they do.
 
-- **Spec:** [`SPEC.md`](SPEC.md) (Hebrew)
-- **Build plan:** [`PLAN.md`](PLAN.md) (Hebrew)
-- **Server and VM setup:** [`infra/README.md`](infra/README.md) (Hebrew)
-- **Survey of existing tools:** [`docs/existing-tools.md`](docs/existing-tools.md) (Hebrew)
+- **Spec:** [`SPEC.md`](SPEC.md)
+- **Build plan:** [`PLAN.md`](PLAN.md)
+- **Server and VM setup:** [`infra/README.md`](infra/README.md)
+- **Survey of existing tools:** [`docs/existing-tools.md`](docs/existing-tools.md)
 
 **Status:** Stage 0 (skeleton + VM infrastructure). No agents, working gateway or enforcement yet. Do not run agent code until the stage 3 escape tests pass.
 

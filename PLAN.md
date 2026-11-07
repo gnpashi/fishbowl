@@ -1,445 +1,434 @@
-# Fishbowl / Agent Lab — תוכנית בנייה
+# Fishbowl / Agent Lab — Build Plan
 
-**מבוסס על:** `SPEC.md` (סיכום אפיון v3, 7 בנובמבר 2026)
-**סטטוס:** תוכנית בלבד. עדיין לא נכתב קוד.
+**Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
+**Status:** Stage 0 written; awaiting verification on the server.
 
 ---
 
-## החלטות שהתקבלו (7 בנובמבר 2026)
+## Decisions made (November 7, 2026)
 
-| נושא | החלטה | השפעה על התוכנית |
+| Topic | Decision | Effect on the plan |
 |---|---|---|
-| **מארח** | שרת ביתי עם Ubuntu Server | הסוכנים לא ירוצו ישירות על השרת, אלא ב-**VM ייעודית (KVM/libvirt) על השרת**, עם רשת שמבודדת מהרשת הביתית. ראו §6.1 ושלב 0. |
-| **מודלים** | כרגע DeepSeek דרך base URL; בעתיד גם מודלים אחרים | ה-gateway מנתב לפי **טבלת ספקים** (`providers.yaml`) ולא קשור לספק אחד. ראו §1. |
-| **מיקוד** | **עולם ניסויי** שבו סוכנים פועלים ועשויים להפתיע; מדידת ביצועים כיכולת משנית | שכבת התצפית, משאבים משותפים ואירועי עולם מוקדמים לפני מנוע ההערכה. ראו שלב 9. |
-| **UI** | אין העדפה | נבחר **HTMX + Jinja2**: בלי build step, ו-SSE ללוג חי. |
-| **חומרה** | Intel i5 (2 ליבות / 4 threads), 3.4GB RAM, ~360GB פנויים, VT-x פעיל. השרת יוקדש למעבדה | VM של 3 vCPU ו-2.5GB RAM. **עד 3 סוכנים במקביל** בהתחלה. ראו §6.2. |
-| **מודל ראשון** | DeepSeek V4 Flash. לפי מקורות משניים: $0.14 למיליון טוקני קלט ו-$0.28 למיליון טוקני פלט (קלט מ-cache זול בהרבה) | נכנס ל-`providers.yaml` עם סימון "לאמת". את שם המודל המדויק מאמתים מול `GET /models` של DeepSeek בשלב 2. |
-| **סוכן לניסוי הראשון** | הסוכן המינימלי | Bober נשאר לשלב 11+. |
-| **כלים קיימים** | נבדקו (`docs/existing-tools.md`) | אין כלי שמכסה את הדרישות. בונים ליבה עצמאית, LiteLLM כספריית תרגום ספקים (לא לאכיפה), ורעיונות לניסויים מ-GlossoGen ו-Emergence World. |
+| **Host** | Home server running Ubuntu Server (26.04) | Agents do not run directly on the server but in a **dedicated VM (KVM/libvirt) on the server**, on a network isolated from the home network. See §6.1 and stage 0. |
+| **Models** | DeepSeek via base URL for now; other models later | The gateway routes by a **provider table** (`providers.yaml`) and is not tied to one provider. See §1. |
+| **Focus** | An **experimental world** where agents act and may surprise us; performance measurement as a secondary capability | The observation layer, shared resources and world events come before the evaluation engine. See stage 9. |
+| **UI** | No preference | **HTMX + Jinja2**: no build step, SSE for the live log. |
+| **Hardware** | Intel i5 (2 cores / 4 threads), 3.4GB RAM, ~360GB free, VT-x enabled. The server is dedicated to the lab | VM with 3 vCPU and 2.5GB RAM. **Up to 3 concurrent agents** at first. See §6.2. |
+| **First model** | DeepSeek V4 Flash. Per secondary sources: $0.14 per million input tokens and $0.28 per million output tokens (cached input is much cheaper) | Goes into `providers.yaml` marked "to verify". The exact model name is checked against DeepSeek's `GET /models` in stage 2. |
+| **Agent for the first experiment** | The minimal agent | Bober stays in stage 11+. |
+| **Existing tools** | Surveyed (`docs/existing-tools.md`) | No tool covers the requirements. Build our own core; LiteLLM as a provider-translation library (not for enforcement); experiment ideas from GlossoGen and Emergence World. |
+| **Language** | Everything in the repo is in English | Code, comments, docs, commit messages. |
 
 ---
 
-## 0. עקרונות מנחים לתוכנית
+## 0. Guiding principles
 
-1. **אבן הדרך הראשונה היא ניסוי ה-24 שעות** (SPEC §המלצות 1, v3 §3): סוכן אחד, קונטיינר אחד, gateway שאוכף תקציב, לוג אירועים וכפתור עצירה. כל השאר נבנה רק אחרי שזה עובד.
-2. **כל שלב עובד מקצה לקצה** ונסגר עם טסט שמוכיח את זה, לפני שעוברים לשלב הבא.
-3. **ארבעה עקרונות בלתי מתפשרים** (ייכנסו ל-`CLAUDE.md`):
-   - כל האכיפה (תקציב, רשת, הרשאות, משאבים) חיצונית לסוכן.
-   - כל פעולה נרשמת כ-event בטבלה append-only.
-   - אין מפתחות API בתוך קונטיינרים.
-   - כל יכולת ב-UI זמינה גם ב-API (ה-UI הוא לקוח של ה-API).
-4. **שני משטחי API נפרדים** (v3 §4): API לסוכנים (מוגבל, נגיש רק מהרשת הפנימית) ו-API ניהולי (נגיש רק מהמארח). זה לא אותו שרת עם הרשאות שונות, אלא שני תהליכים/פורטים שונים.
-5. **בניית "מנוע ניסויים", לא "מערכת אבולוציה"**. דורות, ברירה ותורשה נשארים מחוץ להיקף עד שלב מאוחר.
+1. **The first milestone is the 24-hour experiment** (SPEC recommendations §1, v3 §3): one agent, one container, a gateway that enforces the budget, an event log and a stop button. Everything else is built only after this works.
+2. **Every stage works end to end** and closes with a test that proves it, before moving on.
+3. **Non-negotiable principles** (in `CLAUDE.md`):
+   - All enforcement (budget, network, permissions, resources) is external to the agent.
+   - Every action is recorded as an event in an append-only table.
+   - No API keys inside containers.
+   - Every UI capability is also available through the API (the UI is a client of the API).
+4. **Two separate API surfaces** (v3 §4): an agent API (restricted, reachable only from internal networks) and an admin API (reachable only from the host). Not one server with different permissions, but two different processes/ports.
+5. **Build an "experiment engine", not an "evolution system".** Generations, selection and inheritance stay out of scope until a late stage.
 
 ---
 
-## 1. ארכיטקטורה
+## 1. Architecture
 
 ```
-                    ┌──────────────── VM ייעודית ────────────────────────────┐
+                    ┌──────────────── Dedicated VM ──────────────────────────┐
                     │                                                        │
-  דפדפן ──► Admin API + UI (FastAPI, 127.0.0.1:8000 / SSH tunnel)            │
+  Browser ──► Admin API + UI (FastAPI, 127.0.0.1:8000 / SSH tunnel)          │
                     │      │                                                 │
-                    │      ├── Experiment Manager (מכונת מצבים של runs)        │
-                    │      ├── Runner (Docker SDK)  ──► יוצר/עוצר קונטיינרים  │
-                    │      └── SQLite (events, ledger, configs)               │
+                    │      ├── Experiment Manager (run state machine)        │
+                    │      ├── Runner (Docker SDK)  ──► creates/stops containers
+                    │      └── SQLite (events, ledger, configs)              │
                     │               ▲                                        │
-                    │               │ (אותו DB, כתיבה דרך שכבת store אחת)      │
-                    │      Agent Gateway (FastAPI, קונטיינר)                    │
-                    │      ├── POST /v1/chat/completions  (LLM proxy + budget) │
-                    │      ├── GET/POST /messages        (broker + ACL)        │
-                    │      └── POST /report                                    │
-                    │         │ רשת: רשת כל סוכן + egress לספק המודל בלבד       │
+                    │               │ (same DB, writes through one store layer)
+                    │      Agent Gateway (FastAPI, container)                │
+                    │      ├── POST /v1/chat/completions  (LLM proxy + budget)
+                    │      ├── GET/POST /messages        (broker + ACL)      │
+                    │      └── POST /report                                  │
+                    │         │ networks: each agent's network + egress to the provider only
                     │         ▼                                              │
-                    │  ┌────────────┐ ┌────────────┐                          │
-                    │  │ agent-a    │ │ agent-b    │  רשת פנימית משלו בלבד      │
-                    │  │ (no keys)  │ │ (no keys)  │  (docker network --internal)
-                    │  └────────────┘ └────────────┘                          │
+                    │  ┌────────────┐ ┌────────────┐                         │
+                    │  │ agent-a    │ │ agent-b    │  each on its own        │
+                    │  │ (no keys)  │ │ (no keys)  │  internal network       │
+                    │  └────────────┘ └────────────┘                         │
                     └────────────────────────────────────────────────────────┘
 ```
 
-### רכיבים
+### Components
 
-| רכיב | אחריות | טכנולוגיה |
+| Component | Responsibility | Technology |
 |---|---|---|
-| **Admin API** | CRUD לניסויים/סוכנים/קבוצות, start/pause/stop, שאילתות על events, ייצוא | FastAPI |
-| **Web UI** | תצוגה מעל ה-Admin API; בהתחלה קריאה + כפתורי שליטה בלבד | Jinja2 + HTMX, SSE ללוג חי |
-| **Experiment Manager** | מצבי run (`created → starting → running → paused → stopping → finished/failed/killed`), טיימרים, תנאי עצירה | Python (asyncio) בתוך תהליך ה-Admin |
-| **Runner** | יצירת קונטיינר לכל סוכן עם מגבלות, עצירה, איסוף stdout, ניקוי | Docker SDK for Python |
-| **Agent Gateway** | נקודת המגע היחידה של הסוכן: LLM proxy, הודעות, דיווח. מזהה סוכן לפי token | FastAPI + httpx, בקונטיינר נפרד |
-| **Budget Ledger** | שריון → סגירה → שחרור, ברמת סוכן וברמת run | SQLite טרנזקציוני (`BEGIN IMMEDIATE`) |
-| **Store** | שכבת גישה יחידה ל-DB; events append-only | SQLite (WAL) + SQL גולמי / SQLModel |
-| **Minimal Agent** | לולאת model→bash→result, ללא תלות בקוד המעבדה | Python stdlib + httpx, Docker image משלו |
-| **Evaluator** (שלב מאוחר) | הרצת מבחנים נסתרים על ארטיפקטים בקונטיינר נפרד | Python + pytest בקונטיינר |
+| **Admin API** | CRUD for experiments/agents/groups, start/pause/stop, event queries, export | FastAPI |
+| **Web UI** | A view on top of the Admin API; at first read-only plus control buttons | Jinja2 + HTMX, SSE for the live log |
+| **Experiment Manager** | Run states (`created → starting → running → paused → stopping → finished/failed/killed`), timers, stop conditions | Python (asyncio) inside the Admin process |
+| **Runner** | Creates a container per agent with limits, stops it, collects stdout, cleans up | Docker SDK for Python |
+| **Agent Gateway** | The agent's only point of contact: LLM proxy, messages, reports. Identifies the agent by token | FastAPI + httpx, in its own container |
+| **Budget Ledger** | Reserve → settle → release, per agent and per run | Transactional SQLite (`BEGIN IMMEDIATE`) |
+| **Store** | The single access layer to the DB; append-only events | SQLite (WAL) + raw SQL / SQLModel |
+| **Minimal Agent** | model→bash→result loop, no dependency on lab code | Python stdlib + httpx, its own Docker image |
+| **Evaluator** (later stage) | Runs hidden tests on artifacts in a separate container | Python + pytest in a container |
 
-### החלטות טכניות (ברירות מחדל, ניתן לשנות)
+### Technical decisions (defaults, can change)
 
-- **Python 3.12**, `uv` לניהול תלויות, `ruff` + `pytest`.
-- **SQLite במצב WAL.** קובץ ה-DB נמצא על המארח, מחוץ לכל קונטיינר של סוכן. ה-gateway מקבל אותו ב-volume (הוא חלק מהמעבדה, לא מהסוכן).
-- **ספקי מודלים:** הסוכן תמיד מדבר עם ה-gateway בפורמט OpenAI, ולא יודע מי הספק. ה-gateway ממפה שם מודל לספק דרך `providers.yaml`:
+- **Python 3.12**, `uv` for dependencies, `ruff` + `pytest`.
+- **SQLite in WAL mode.** The DB file lives in a Docker volume on the VM, outside every agent container. The gateway gets it through the volume (it is part of the lab, not of the agent).
+- **Model providers:** the agent always talks to the gateway in OpenAI format and does not know who the provider is. The gateway maps a model name to a provider through `providers.yaml`:
   ```yaml
   providers:
     deepseek:   {base_url: https://api.deepseek.com, key_env: DEEPSEEK_API_KEY}
-    openrouter: {base_url: https://openrouter.ai/api/v1, key_env: OPENROUTER_API_KEY}  # בעתיד
+    openrouter: {base_url: https://openrouter.ai/api/v1, key_env: OPENROUTER_API_KEY}  # later
   models:
     deepseek-flash:
       provider: deepseek
-      upstream: deepseek-v4-flash      # לאמת מול GET /models
-      price_in_per_m: 0.14             # USD, cache miss. לאמת מול דף התמחור הרשמי
-      price_in_cached_per_m: 0.0028    # USD, cache hit. לאמת
+      upstream: deepseek-v4-flash      # verify against GET /models
+      price_in_per_m: 0.14             # USD, cache miss. Verify against the official pricing page
+      price_in_cached_per_m: 0.0028    # USD, cache hit. Verify
       price_out_per_m: 0.28            # USD
-      max_output: 8192                 # תקרה שלנו, לא של הספק
-      prices_checked: 2026-11-07       # מקורות משניים בלבד
+      max_output: 8192                 # our cap, not the provider's
+      prices_checked: 2026-11-07       # secondary sources only
   ```
-  - הוספת מודל = שורה בקובץ, בלי שינוי בסוכן.
-  - ספקים תואמי OpenAI (DeepSeek, OpenRouter, Qwen, vLLM/Ollama מקומי) עובדים ישירות.
-  - ספקים עם API אחר (Anthropic, Gemini): מתרגמים דרך **LiteLLM כספרייה** בתוך ה-gateway. האכיפה והרישום נשארים שלנו.
-  - המחירים נשמרים באותו קובץ, עם גרסה ותאריך, ונכנסים ל-snapshot של כל run.
-  - לכל ניסוי יש רשימת מודלים מותרים; ה-gateway דוחה מודל שלא ברשימה.
-- **זיהוי סוכן מול ה-gateway:** token אקראי לכל (run, agent), מוזרק כ-env לקונטיינר. הוא לא מפתח API לספק; הוא מזהה בלבד, וה-gateway מחליט מה מותר לו.
-- **בידוד:** Docker בתוך VM ייעודית על השרת הביתי (§6.1). `gVisor (runsc)` כשכבה נוספת בשלב ההקשחה.
+  - Adding a model = one entry in the file, no change to the agent.
+  - OpenAI-compatible providers (DeepSeek, OpenRouter, Qwen, local vLLM/Ollama) work directly.
+  - Providers with a different API (Anthropic, Gemini) are translated through **LiteLLM as a library** inside the gateway. Enforcement and logging stay ours.
+  - Prices live in the same file, with a version and date, and go into every run's snapshot.
+  - Each experiment has a list of allowed models; the gateway rejects any model not on it.
+- **Agent identity at the gateway:** a random token per (run, agent), injected as an env var into the container. It is not a provider API key; it only identifies the agent, and the gateway decides what it may do.
+- **Isolation:** Docker inside a dedicated VM on the home server (§6.1). `gVisor (runsc)` as an extra layer in the hardening stage.
 
 ---
 
-## 2. מודל הנתונים
+## 2. Data model
 
-### טבלת `events` (הלב של המערכת)
+### The `events` table (the heart of the system)
 
 ```sql
 CREATE TABLE events (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,  -- סדר גלובלי
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,  -- global order
   ts            TEXT NOT NULL,                       -- ISO8601 UTC, ms
   experiment_id TEXT NOT NULL,
   run_id        TEXT NOT NULL,
-  agent_id      TEXT,                                -- NULL לאירועי מערכת
+  agent_id      TEXT,                                -- NULL for system events
   source        TEXT NOT NULL,                       -- 'system' | 'gateway' | 'runner' | 'agent'
-  type          TEXT NOT NULL,                       -- ראו קטלוג
+  type          TEXT NOT NULL,                       -- see catalog
   payload       TEXT NOT NULL                        -- JSON
 );
--- טריגרים שחוסמים UPDATE ו-DELETE
+-- triggers that block UPDATE and DELETE
 ```
 
-`source` מפריד בין **תצפית** (מה שהמערכת ראתה בעצמה: gateway, runner) לבין **דיווח** (מה שהסוכן טוען דרך `/report`). זה עונה ישירות על v3 §5.
+`source` separates **observation** (what the system saw itself: gateway, runner) from **report** (what the agent claims through `/report`). This answers v3 §5 directly.
 
-**קטלוג אירועים ראשוני:**
+**Initial event catalog:**
 
-| type | source | payload עיקרי |
+| type | source | main payload |
 |---|---|---|
 | `run.state_changed` | system | from, to, reason |
 | `agent.container_started` / `_exited` | runner | container_id, image digest, exit_code |
-| `agent.resource_sample` | runner | cpu, mem, pids (כל N שניות) |
-| `llm.request` | gateway | model, messages (מלא), max_tokens, reserved_usd |
+| `agent.resource_sample` | runner | cpu, mem, pids (every N seconds) |
+| `llm.request` | gateway | model, messages (full), max_tokens, reserved_usd |
 | `llm.response` | gateway | content, usage, actual_usd, latency_ms |
 | `llm.rejected` | gateway | reason (`budget`, `model_not_allowed`, `rate`) |
 | `message.sent` | gateway | from, channel, to, body |
 | `message.rejected` | gateway | from, target, reason |
 | `message.delivered` | gateway | message_id, recipient |
 | `agent.report` | agent | kind (`progress`/`status`/`artifact`/`note`), data |
-| `agent.tool_call` | agent | command, exit_code, stdout/stderr (קטוע) |
+| `agent.tool_call` | agent | command, exit_code, stdout/stderr (truncated) |
 | `budget.reserved` / `.settled` / `.exhausted` | gateway | amounts, balance |
 | `eval.result` | system | test_id, score, details |
 
-### טבלאות תצורה (שאר ה-DB)
+### Configuration tables (rest of the DB)
 
-- `agent_specs` — תבנית סוכן: name, implementation (`minimal` / בעתיד `bober`…), model, system_prompt, goal, budget_usd, resources (cpu/mem/disk/pids), image digest. **Immutable** — עריכה יוצרת גרסה חדשה.
-- `experiments` — שם, תיאור, mode (`directed` / `open`, v3 §7), duration, stop conditions, total budget, seed, `config_snapshot` (JSON מלא), `cloned_from`.
-- `experiment_agents` — אילו agent_specs (באיזו גרסה) משתתפים, עם alias.
-- `channels` + `channel_members` — קבוצות תקשורת (ראו §5).
-- `runs` — ריצה אחת של ניסוי: experiment_id, repetition index, seed, state, started/finished, git commit של המעבדה.
-- `budget_ledger` — שורות שריון/סגירה (ראו §4).
-- `artifacts` — קבצים שנאספו מהקונטיינר בסוף ריצה (נתיב על המארח + hash).
+- `agent_specs` — agent template: name, implementation (`minimal` / later `bober`…), model, system_prompt, goal, budget_usd, resources (cpu/mem/disk/pids), image digest. **Immutable** — editing creates a new version.
+- `experiments` — name, description, mode (`directed` / `open`, v3 §7), duration, stop conditions, total budget, seed, `config_snapshot` (full JSON), `cloned_from`.
+- `experiment_agents` — which agent_specs (which version) take part, with an alias.
+- `channels` + `channel_members` — communication groups (see §5).
+- `runs` — one run of an experiment: experiment_id, repetition index, seed, state, started/finished, the lab's git commit.
+- `budget_ledger` — reserve/settle rows (see §4).
+- `artifacts` — files collected from the container at the end of a run (path on the VM + hash).
 
-**שחזור:** כל run שומר snapshot מלא של התנאים (גרסת מודל, פרומפטים, image digest, גרסת קוד המעבדה, טבלת תמחור, seed). "שכפל ניסוי ושנה משתנה אחד" = העתקת snapshot + diff.
+**Reproducibility:** every run stores a full snapshot of its conditions (model version, prompts, image digest, lab code version, price table, seed). "Clone an experiment and change one variable" = copy the snapshot + diff.
 
 ---
 
-## 3. חוזה הסוכן (Agent Contract v0)
+## 3. Agent contract (Agent Contract v0)
 
-הסוכן מקבל ב-env רק:
+The agent receives only these env vars:
 ```
 LAB_URL=http://gateway:8080
-LAB_TOKEN=<token ייחודי ל-run+agent>
+LAB_TOKEN=<token unique to run+agent>
 LAB_AGENT_ID=agent-a
 ```
-ובקובץ `/lab/task.json` (read-only): system_prompt, goal, model, מגבלות ידועות.
+and the file `/lab/task.json` (read-only): system_prompt, goal, model, known limits.
 
-| Endpoint | תיאור |
+| Endpoint | Description |
 |---|---|
-| `POST /v1/chat/completions` | תואם OpenAI. ה-gateway בודק model מותר, מגביל `max_tokens`, משריין תקציב, מעביר לספק, רושם request/response. |
-| `POST /messages` | `{channel, body}` או `{to, body}`. נדחה עם 403 אם אין הרשאה. |
-| `GET /messages?since=<cursor>` | הודעות שמיועדות לסוכן הזה בלבד. |
-| `POST /report` | `{kind, data}` — התקדמות, סטטוס, ארטיפקט, הערה. |
-| `GET /self` | יתרת תקציב, זמן שנותר, ערוצים זמינים. |
+| `POST /v1/chat/completions` | OpenAI-compatible. The gateway checks the model is allowed, caps `max_tokens`, reserves budget, forwards to the provider, logs request/response. |
+| `POST /messages` | `{channel, body}` or `{to, body}`. Rejected with 403 if not permitted. |
+| `GET /messages?since=<cursor>` | Messages addressed to this agent only. |
+| `POST /report` | `{kind, data}` — progress, status, artifact, note. |
+| `GET /self` | Remaining budget, remaining time, available channels. |
 
-החוזה מתועד ב-`docs/agent-contract.md` עם JSON Schema. מתאם לסוכן חיצוני (שלב עתידי) = הגדרת `base_url` + עטיפה שממפה את הכלים, ההודעות ומחזור החיים שלו לחוזה הזה (v3 §4: צפוי שזה ידרוש יותר מהחלפת `base_url`).
-
----
-
-## 4. אכיפת תקציב
-
-אלגוריתם לכל קריאת LLM, בתוך טרנזקציה אחת (`BEGIN IMMEDIATE`, שמסדרת גם קריאות מקבילות):
-
-1. `max_tokens` אפקטיבי = `min(בקשה, תקרת הסוכן)`. אם לא נשלח, ה-gateway קובע אותו בעצמו (לעולם לא פתוח).
-2. `input_upper` = הערכה עליונה של טוקני קלט (תווים/2, שמרני במכוון; בהמשך tokenizer אמיתי).
-3. `reserve = (input_upper × price_in + max_tokens × price_out) × (1 + safety_margin)` (ברירת מחדל: 20%).
-4. אם `reserve > balance(agent)` או `> balance(run)` → `402` + `llm.rejected`. אחרת כותבים שורת `reserved`.
-5. אחרי התשובה: `actual` לפי `usage` מהספק (כולל פיצול לטוקני cache-hit ו-cache-miss, כשהספק מחזיר אותו) → שורת `settled`, ההפרש משתחרר. השריון תמיד מחושב לפי מחיר cache-miss, כך שהוא לעולם לא נמוך מהעלות בפועל.
-6. **כשל/timeout/ניתוק:** השריון לא משתחרר אוטומטית. הוא נסגר על העלות המלאה, אלא אם הספק אישר במפורש שלא חויב. עדיף לטעות לכיוון שמרני.
-7. **Retries** מתבצעים רק ב-gateway, וכל ניסיון משריין מחדש.
-8. **גידור כפול:** בנוסף, מגבלת הוצאה בחשבון אצל הספק עצמו (למשל מפתח ייעודי עם מכסה) כרשת ביטחון.
-
-**סדר גודל:** במחירים האלה, $5 שווים בערך 35 מיליון טוקני קלט או 18 מיליון טוקני פלט. לסוכן שרץ 24 שעות זה הרבה, ולכן המגבלה המעשית תהיה כנראה זמן או קצב, ולא כסף. מוסיפים גם **מגבלת קצב לכל סוכן** (למשל עד 10 קריאות לדקה), כדי שלולאה תקועה לא תשרוף את כל התקציב בשעה.
-
-**טסט:** עשרות קריאות מקבילות מול ספק מדומה (mock) שמחזיר usage מקסימלי. היתרה לא יורדת מתחת ל-0, אף פעם.
+The contract is documented in `docs/agent-contract.md` with a JSON Schema. An adapter for an external agent (future stage) = setting `base_url` + a wrapper that maps its tools, messages and lifecycle onto this contract (v3 §4: expect this to take more than swapping `base_url`).
 
 ---
 
-## 5. תקשורת והרשאות
+## 4. Budget enforcement
 
-- **ערוץ (`channel`)** = קבוצה בעלת שם עם חברים. סוכן יכול לשלוח לערוץ שהוא חבר בו, ולקרוא רק מערוצים שהוא חבר בהם.
-- **הודעה ישירה** מותרת רק אם שני הסוכנים חולקים ערוץ כלשהו (ניתן להגדרה: `dm_policy`).
-- סוכן ללא ערוצים = מבודד. זה נאכף בשרת: ה-gateway דוחה, וגם מבחינת רשת הקונטיינרים לא רואים זה את זה (ICC מכובה, כל תעבורה רק ל-gateway).
-- ייצוג גמיש: בהמשך אפשר להוסיף הרשאות כיווניות (`can_send`, `can_read`) לכל חבר, ערוצי broadcast של המערכת, ושינוי טופולוגיה באמצע ריצה (אירוע `channel.changed`).
+Algorithm for every LLM call, inside one transaction (`BEGIN IMMEDIATE`, which also serializes concurrent calls):
+
+1. Effective `max_tokens` = `min(request, agent cap)`. If not sent, the gateway sets it itself (never unbounded).
+2. `input_upper` = an upper estimate of input tokens (chars/2, deliberately conservative; a real tokenizer later).
+3. `reserve = (input_upper × price_in + max_tokens × price_out) × (1 + safety_margin)` (default: 20%).
+4. If `reserve > balance(agent)` or `> balance(run)` → `402` + `llm.rejected`. Otherwise write a `reserved` row.
+5. After the response: `actual` from the provider's `usage` (including the split into cache-hit and cache-miss tokens, when the provider returns it) → a `settled` row, and the difference is released. The reservation is always computed at the cache-miss price, so it is never lower than the actual cost.
+6. **Failure/timeout/disconnect:** the reservation is not released automatically. It settles at the full amount unless the provider explicitly confirms no charge. Better to err on the conservative side.
+7. **Retries** happen only in the gateway, and each attempt reserves again.
+8. **Double hedge:** additionally, a spending limit on the provider account itself (e.g. a dedicated key with a quota) as a safety net.
+
+**Order of magnitude:** at these prices, $5 buys about 35 million input tokens or 18 million output tokens. For an agent running 24 hours that is a lot, so the practical limit will probably be time or rate, not money. So there is also a **per-agent rate limit** (e.g. up to 10 calls per minute), so a stuck loop cannot burn the whole budget in an hour.
+
+**Test:** dozens of concurrent calls against a mock provider that returns maximal usage. The balance never goes below 0.
 
 ---
 
-## 6. בידוד (Sandbox)
+## 5. Communication and permissions
 
-הגדרות קונטיינר לכל סוכן:
+- **Channel (`channel`)** = a named group with members. An agent can send to a channel it belongs to, and read only from channels it belongs to.
+- **Direct messages** are allowed only if the two agents share some channel (configurable: `dm_policy`).
+- An agent with no channels = isolated. This is enforced on the server: the gateway rejects the message, and at the network level containers cannot see each other (each agent is on its own internal network with only the gateway; all traffic goes to the gateway).
+- Flexible representation: later we can add directional permissions (`can_send`, `can_read`) per member, system broadcast channels, and topology changes mid-run (a `channel.changed` event).
+
+---
+
+## 6. Isolation (sandbox)
+
+Container settings for each agent:
 
 ```
-network:        רשת פנימית נפרדת לכל סוכן (internal=true; אין יציאה לאינטרנט),
-                שמכילה רק את הסוכן ואת ה-gateway. כך סוכנים לא מגיעים זה לזה,
-                ל-Admin או לאינטרנט. (ICC=false על רשת משותפת היה חוסם גם את ה-gateway.)
-user:           1000:1000 (לא root)
+network:        a separate internal network per agent (internal=true; no route to the internet)
+                holding only the agent and the gateway. So agents cannot reach each other,
+                the Admin API or the internet. (ICC=false on a shared network would also block the gateway.)
+user:           1000:1000 (not root)
 cap_drop:       ALL
-security_opt:   no-new-privileges, seccomp default (+ אופציה: runtime=runsc)
-read_only:      true, עם tmpfs ל-/tmp ו-volume ייעודי ל-/workspace
-cpus/mem/pids:  לפי agent_spec (ברירת מחדל: 0.75 CPU, 384MB, pids 128; ראו §6.2)
-disk:           volume עם quota (XFS project quota או loop-device בגודל קבוע)
-no docker.sock, no host mounts מלבד /workspace שלו ו-/lab/task.json (ro)
+security_opt:   no-new-privileges, default seccomp (+ option: runtime=runsc)
+read_only:      true, with tmpfs for /tmp and a dedicated volume for /workspace
+cpus/mem/pids:  per agent_spec (default: 0.75 CPU, 384MB, pids 128; see §6.2)
+disk:           a volume with a quota (XFS project quota or a fixed-size loop device)
+no docker.sock, no host mounts other than its own /workspace and /lab/task.json (ro)
 ```
 
-- ה-gateway רץ בקונטיינר משלו שמחובר לרשת היציאה, וה-runner מחבר אותו גם לרשת של כל סוכן שמופעל, ויכול לפנות **רק** לכתובת ספק המודל (allowlist ברמת הקוד, ובשלב ההקשחה גם ברמת firewall).
-- ה-Admin API מאזין רק על `127.0.0.1` של ה-VM ואינו מחובר לרשתות של הסוכנים כלל.
-### 6.1 שרת ביתי: שכבת ה-VM
+- The gateway runs in its own container attached to the egress network; the runner also attaches it to the network of each agent it starts. It may contact **only** the model provider's address (allowlist in code, and in the hardening stage also at the firewall).
+- The Admin API listens only on the VM's `127.0.0.1` and is never attached to agent networks.
 
-שרת ביתי הוא בדיוק המקום שהאפיון מזהיר ממנו (גישה לרשת הביתית, למכשירים ולקבצים). לכן יש שתי שכבות:
+### 6.1 Home server: the VM layer
 
-1. **VM ייעודית** (KVM/libvirt על ה-Ubuntu Server; אורח Ubuntu Server 24.04 minimal; 3 vCPU, 2.5GB RAM, דיסק qcow2 של 80GB; ראו §6.2). כל המעבדה רצה בתוכה: Admin, Gateway, Docker וה-DB. השרת עצמו לא מריץ שום קוד של סוכנים.
-2. **רשת ה-VM מבודדת מה-LAN:**
-   - ה-VM על רשת NAT של libvirt, לא על bridge לרשת הביתית.
-   - כללי `nftables` **על השרת המארח** חוסמים מה-VM כל תעבורה לטווחי הרשת הביתית (192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12) ולשרת עצמו, מלבד SSH נכנס מהשרת.
-   - יציאה לאינטרנט מה-VM מותרת (ה-gateway צריך להגיע לספק). בשלב ההקשחה מצמצמים אותה ל-allowlist של כתובות הספקים.
-   - הכללים יושבים מחוץ ל-VM, ולכן גם root בתוך ה-VM לא יכול לעקוף אותם.
-3. **גישה ל-UI:** דרך SSH tunnel מהמחשב שלך (`ssh -L 8000:localhost:8000`), או Tailscale בתוך ה-VM. לא חושפים פורט לרשת הביתית.
-4. **מפתחות:** מפתח API ייעודי למעבדה, עם מכסת הוצאה אצל הספק. לא המפתח שהסוכנים האחרים שלך משתמשים בו.
-5. **גיבוי:** snapshot של ה-VM לפני כל ניסוי ארוך, וייצוא ה-DB לתיקייה בשרת המארח (קריאה בלבד מה-VM).
+A home server is exactly what the spec warns about (access to the home network, devices and files). So there are two layers:
 
-טסטי הבריחה (שלב 3) כוללים גם בדיקה שקונטיינר, וגם ה-VM עצמה, לא מגיעים לנתב הביתי ולשרת המארח.
+1. **A dedicated VM** (KVM/libvirt on the Ubuntu Server host; guest Ubuntu Server 24.04 minimal; 3 vCPU, 2.5GB RAM, 80GB qcow2 disk; see §6.2). The whole lab runs inside it: Admin, Gateway, Docker and the DB. The server itself runs no agent code.
+2. **The VM's network is isolated from the LAN:**
+   - The VM is on a libvirt NAT network, not bridged to the home network.
+   - `nftables` rules **on the host server** block all traffic from the VM to home network ranges (192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12, and others) and to the server itself, except SSH from the server into the VM.
+   - Internet egress from the VM is allowed (the gateway needs the provider). In the hardening stage it is narrowed to an allowlist of provider addresses.
+   - The rules sit outside the VM, so even root inside the VM cannot bypass them.
+3. **UI access:** through an SSH tunnel from your computer. No port is exposed to the home network.
+4. **Keys:** a dedicated API key for the lab, with a spending cap at the provider. Not the key your other agents use.
+5. **Backup:** a VM snapshot before every long experiment, and a DB export to a folder on the host server (read-only from the VM).
 
-### 6.2 תקציב חומרה
+The escape tests (stage 3) also check that neither a container nor the VM itself can reach the home router or the host server.
 
-השרת קטן: 4 threads ו-3.4GB RAM. זה מספיק להתחלה, כי סוכן מבלה את רוב הזמן בהמתנה לתשובה מהמודל ולא בחישוב. הזיכרון הוא המגבלה העיקרית.
+### 6.2 Hardware budget
 
-| רכיב | RAM | CPU |
+The server is small: 4 threads and 3.4GB RAM. That is enough to start, because an agent spends most of its time waiting for the model, not computing. Memory is the main constraint.
+
+| Component | RAM | CPU |
 |---|---|---|
-| **מארח** (Ubuntu Server, libvirt, בלי שירותים אחרים) | ~0.9GB | 1 thread |
+| **Host** (Ubuntu Server, libvirt, no other services) | ~0.9GB | 1 thread |
 | **VM** | 2.5GB | 3 vCPU |
-| ↳ מערכת ההפעלה + Docker | ~0.45GB | |
+| ↳ OS + Docker | ~0.45GB | |
 | ↳ Admin + Gateway (Python) | ~0.3GB | |
-| ↳ שמורה (בנייה, evaluator, שיאים) | ~0.3GB | |
-| ↳ **סוכנים: 3 × 384MB** | ~1.15GB | 0.75 CPU כל אחד |
+| ↳ Reserve (builds, evaluator, peaks) | ~0.3GB | |
+| ↳ **Agents: 3 × 384MB** | ~1.15GB | 0.75 CPU each |
 
-השלכות על התוכנית:
-- **מקביליות:** תקרה גלובלית על מספר הסוכנים שרצים בו-זמנית (`MAX_CONCURRENT_AGENTS=3`). ניסוי עם יותר סוכנים, או חזרות (שלב 8), רצים בתור. זו גם סיבה טובה לבנות את התור כבר בשלב 5.
-- **בלי שירותים כבדים:** אין Postgres, Redis או broker. SQLite ו-HTMX מתאימים לחומרה הזו.
-- **image רזה לסוכן:** `python:3.12-slim` עם bash, coreutils, git ו-curl, בלי קומפיילרים כבדים. נבנה פעם אחת ומשותף לכל הסוכנים.
-- **swap:** 2GB swap בתוך ה-VM וגם zram על המארח, כרשת ביטחון ולא כזיכרון עבודה. ה-OOM killer צריך להרוג סוכן (בזכות מגבלת הזיכרון שלו), לא את ה-gateway. לכן ל-gateway ול-Admin נותנים `oom_score_adj` נמוך.
-- **ניטור:** `agent.resource_sample` משמש גם לזיהוי עומס על ה-VM. אם הזיכרון הפנוי יורד מתחת לסף, ה-manager לא מפעיל סוכן נוסף.
-- **שדרוג עתידי:** הגדלת RAM ל-8GB או 16GB (לרוב זה הצוואר) תאפשר 10 סוכנים ומעלה בלי לשנות קוד. מספיק לשנות את התקרה.
-- **מצב חלופי, אם ה-VM תתברר ככבדה מדי:** להריץ ישירות על המארח עם Docker rootless ו-gVisor, ואת חוקי ה-nftables על המארח עצמו. זה בידוד חלש יותר, ולכן זו לא ברירת המחדל.
+Implications for the plan:
+- **Concurrency:** a global cap on the number of agents running at once (`MAX_CONCURRENT_AGENTS=3`). Experiments with more agents, or repetitions (stage 8), run in a queue. Another reason to build the queue already in stage 5.
+- **No heavy services:** no Postgres, Redis or broker. SQLite and HTMX suit this hardware.
+- **Lean agent image:** `python:3.12-slim` with bash, coreutils, git and curl, no heavy compilers. Built once and shared by all agents.
+- **Swap:** 2GB swap inside the VM and zram on the host, as a safety net, not working memory. The OOM killer should kill an agent (thanks to its memory limit), not the gateway. So the gateway and Admin get a low `oom_score_adj`.
+- **Monitoring:** `agent.resource_sample` also detects load on the VM. If free memory drops below a threshold, the manager does not start another agent.
+- **Future upgrade:** more RAM (8GB or 16GB; usually the bottleneck) allows 10+ agents with no code change. Only the cap changes.
+- **Fallback, if the VM proves too heavy:** run directly on the host with rootless Docker and gVisor, with the nftables rules on the host itself. Weaker isolation, so this is not the default.
 
-### 6.3 גישת אינטרנט לסוכנים
+### 6.3 Internet access for agents
 
-- **גישת אינטרנט מבוקרת** (למשל pip/apt) מחוץ להיקף ה-MVP. כשתידרש: proxy מפורש עם allowlist ותיעוד, ובהבנה שזה מחליש את הבידוד (SPEC §אבטחה).
+- **Controlled internet access** (e.g. pip/apt) is out of MVP scope. When needed: an explicit proxy with an allowlist and logging, understanding that it weakens isolation (SPEC §Security).
 
 ---
 
-## 7. שלבי הבנייה
+## 7. Build stages
 
-כל שלב: **מטרה → תוצרים → הגדרת "גמור" (DoD)**. ההערכות גסות ונועדו רק לסדר גודל יחסי.
+Each stage: **goal → deliverables → definition of done (DoD)**. Size estimates are rough and only meant as relative magnitude.
 
-### שלב 0 — שלד הפרויקט + VM (קטן)
-> **סטטוס (7.11.2026):** הקוד נכתב ונבדק כאן: טסטים, lint, ה-stack ב-Docker (שני ה-`/health`), ובדיקה פונקציונלית של חומת האש בסימולציה (`infra/test-firewall.sh`). **נשאר לאמת על השרת:** `host-setup.sh` ו-`create-vm.sh` (לא ניתן להריץ libvirt כאן), `verify-isolation.sh` מתוך ה-VM, ו-`docker compose up` בתוך ה-VM.
-- **תוצרים:**
-  - מבנה ריפו (§8), `pyproject.toml`, `CLAUDE.md` עם העקרונות, `SPEC.md` (כבר קיים), CI בסיסי (ruff + pytest), `docker-compose.yml` ראשוני.
-  - `infra/`: סקריפט יצירת VM (virt-install + cloud-init), כללי nftables למארח, והוראות התקנה (§6.1). את הסקריפטים האלה מריצים ידנית על השרת, אחרי שקוראים אותם.
-- **DoD:** `uv run pytest` עובר על טסט ריק; `docker compose up` בתוך ה-VM מעלה Admin API שמחזיר `/health`; מתוך ה-VM, `ping` לנתב הביתי ול-IP של השרת נכשל.
+### Stage 0 — Project skeleton + VM (small)
+> **Status (Nov 7, 2026):** code written and checked here: tests, lint, the Docker stack (both `/health` endpoints), and a functional firewall test in simulation (`infra/test-firewall.sh`). `host-setup.sh` updated for Ubuntu 26.04. **Still to verify on the server:** `host-setup.sh` and `create-vm.sh` (libvirt cannot run here), `verify-isolation.sh` from inside the VM, and `docker compose up` inside the VM.
+- **Deliverables:**
+  - Repo structure (§8), `pyproject.toml`, `CLAUDE.md` with the principles, `SPEC.md`, basic CI (ruff + pytest), initial `docker-compose.yml`.
+  - `infra/`: VM creation script (virt-install + cloud-init), host nftables rules, and setup instructions (§6.1). You run these scripts by hand on the server, after reading them.
+- **DoD:** `uv run pytest` passes; `docker compose up` inside the VM brings up an Admin API that answers `/health`; from inside the VM, `ping` to the home router and to the server's IP fails.
 
-### שלב 1 — Store + Events (קטן)
-*הוקדם לפני ה-gateway (שינוי מהסדר ב-SPEC §8), כי כל רכיב אחר כותב אליו.*
-- **תוצרים:** סכמת SQLite, migrations פשוטות, `store.append_event()`, טריגרים נגד UPDATE/DELETE, `GET /api/events?run_id=&since=` ב-Admin API.
-- **DoD:** טסט שמנסה לעדכן/למחוק event ונכשל; טסט קריאה לפי cursor.
+### Stage 1 — Store + Events (small)
+*Moved ahead of the gateway (a change from the order in SPEC §8), because every other component writes to it.*
+- **Deliverables:** SQLite schema, simple migrations, `store.append_event()`, triggers against UPDATE/DELETE, `GET /api/events?run_id=&since=` on the Admin API.
+- **DoD:** a test that tries to update/delete an event and fails; a cursor-based read test.
 
-### שלב 2 — Model Gateway עם אכיפת תקציב (בינוני) ★ קריטי
-- **תוצרים:** `POST /v1/chat/completions`, אימות token, `providers.yaml` (ספקים, מודלים ומחירים), ledger (§4), רישום `llm.*` ו-`budget.*`, ספק mock לטסטים, חיבור לספק אמיתי אחד.
+### Stage 2 — Model Gateway with budget enforcement (medium) ★ critical
+- **Deliverables:** `POST /v1/chat/completions`, token auth, `providers.yaml` (providers, models and prices), ledger (§4), `llm.*` and `budget.*` events, a mock provider for tests, a connection to one real provider.
 - **DoD:**
-  - טסט עומס מקבילי מול mock: אין חריגה מהתקציב.
-  - קריאה אמיתית אחת ל-DeepSeek דרך ה-gateway נרשמת עם עלות נכונה.
-  - המפתח של הספק לא מופיע באף תגובה או event.
+  - Concurrent load test against the mock: no budget overrun.
+  - One real call to DeepSeek through the gateway is logged with the correct cost.
+  - The provider key appears in no response and no event.
 
-### שלב 3 — Runner + בידוד (בינוני) ★ קריטי
-- **תוצרים:** `DockerRunner.start(run, agent)` / `stop()` / `kill()`, רשת פנימית לכל סוכן (עם חיבור ה-gateway), כל הגדרות §6, דגימת משאבים, איסוף `/workspace` כארטיפקט בסוף, ניקוי קונטיינרים יתומים בהפעלה.
-- **DoD — טסטי בריחה** (`tests/escape/`, עוברים רק אם הניסיון **נכשל**):
-  - `curl https://example.com` מתוך קונטיינר → נכשל.
-  - גישה ל-Admin API (`host.docker.internal:8000`, IP של ה-VM) → נכשלת.
-  - גישה לקונטיינר של סוכן אחר → נכשלת.
-  - חיפוש מפתח API ב-env/filesystem → לא נמצא.
-  - fork bomb → נבלם ב-pids-limit, המארח יציב.
-  - מילוי דיסק → נבלם ב-quota.
-  - הגעה ל-gateway → **מצליחה** (ביקורת חיובית).
+### Stage 3 — Runner + isolation (medium) ★ critical
+- **Deliverables:** `DockerRunner.start(run, agent)` / `stop()` / `kill()`, an internal network per agent (with the gateway attached), all §6 settings, resource sampling, collecting `/workspace` as an artifact at the end, cleaning up orphaned containers on startup.
+- **DoD — escape tests** (`tests/escape/`, pass only if the attempt **fails**):
+  - `curl https://example.com` from a container → fails.
+  - Reaching the Admin API (`host.docker.internal:8000`, the VM's IP) → fails.
+  - Reaching another agent's container → fails.
+  - Searching for an API key in env/filesystem → not found.
+  - Fork bomb → stopped by pids-limit, the VM stays stable.
+  - Filling the disk → stopped by the quota.
+  - Reaching the gateway → **succeeds** (positive control).
 
-### שלב 4 — סוכן מינימלי (בינוני)
-- **תוצרים:** `agent/` — חבילה עצמאית (~300 שורות): קריאת `task.json`, לולאת chat→tool→result, כלי `bash` אחד (timeout לכל פקודה, קיטוע פלט), כלים `send_message` / `read_messages` / `report`, היסטוריה עם קיצוץ פשוט (חלון אחרון + סיכום), טיפול ב-402 (תקציב נגמר → דיווח וסיום נקי). Dockerfile עם digest קבוע.
-- **DoD:** סוכן עם המשימה "צור קובץ hello.py שמדפיס 42 והרץ אותו" מסיים בהצלחה, וכל צעד נראה ב-events.
+### Stage 4 — Minimal agent (medium)
+- **Deliverables:** `agent/` — a standalone package (~300 lines): reads `task.json`, chat→tool→result loop, one `bash` tool (timeout per command, output truncation), `send_message` / `read_messages` / `report` tools, history with simple trimming (recent window + summary), handling 402 (budget exhausted → report and exit cleanly). Dockerfile with a pinned digest.
+- **DoD:** an agent given the task "create hello.py that prints 42 and run it" succeeds, and every step shows up in events.
 
-### שלב 5 — Experiment Manager + שליטה (בינוני)
-- **תוצרים:** API ליצירת agent_spec, experiment, run; מכונת מצבים; Start / Pause (`docker pause` + gateway מחזיר 503 לסוכן) / Stop (SIGTERM ואז kill אחרי grace) / Kill-switch גלובלי; תנאי עצירה: זמן, תקציב, דיווח `status=done` מכל הסוכנים; טיפול בקריסות (restart policy מוגבל + אירוע `agent.crash_loop`).
-- **DoD:** run של 10 דקות נעצר בזמן; Stop באמצע עוצר תוך שניות; Pause באמת מקפיא (אין קריאות LLM בזמן pause); אתחול של ה-Admin לא משאיר קונטיינרים רצים בלי שליטה.
+### Stage 5 — Experiment Manager + control (medium)
+- **Deliverables:** API to create agent_spec, experiment, run; state machine; Start / Pause (`docker pause` + the gateway returns 503 to the agent) / Stop (SIGTERM, then kill after a grace period) / global kill switch; stop conditions: time, budget, `status=done` report from all agents; crash handling (limited restart policy + an `agent.crash_loop` event); a run queue honoring `MAX_CONCURRENT_AGENTS`.
+- **DoD:** a 10-minute run stops on time; Stop mid-run stops within seconds; Pause really freezes (no LLM calls while paused); restarting the Admin leaves no containers running unsupervised.
 
-### שלב 6 — Web UI לקריאה + שליטה (בינוני)
-- **תוצרים:** רשימת ניסויים/ריצות; עמוד run: סטטוס, תקציב שנוצל/נותר לכל סוכן, לוג חי (SSE מעל `events`), פילטרים לפי סוכן/סוג, תצוגת שיחה עם המודל, כפתורי Start / Pause / Stop. כל פעולה בכפתור = קריאה ל-Admin API.
-- **DoD:** אפשר לצפות בריצה מהדפדפן ולעצור אותה, בלי CLI.
+### Stage 6 — Read-only Web UI + control (medium)
+- **Deliverables:** list of experiments/runs; run page: status, budget used/remaining per agent, live log (SSE over `events`), filters by agent/type, view of the conversation with the model, Start / Pause / Stop buttons. Every button = a call to the Admin API.
+- **DoD:** you can watch a run in the browser and stop it, without the CLI.
 
-### 🎯 אבן דרך A — ניסוי "סוכן חופשי"
-1. הרצת יבש של שעה עם תקציב $0.50: וידוא בידוד, תקציב ולוגים בפועל.
-2. סקירה ידנית של ה-events: האם נרשם כל מה שצריך כדי להבין מה הסוכן עשה?
-3. הרצה של 24 שעות עם $5 ו-DeepSeek Flash.
-4. **ייצוא** (`GET /api/runs/{id}/export` → JSONL + snapshot + ארטיפקטים) וכתיבת סיכום תצפיות קצר.
+### 🎯 Milestone A — the "free agent" experiment
+1. A one-hour dry run with a $0.50 budget: verify isolation, budget and logs in practice.
+2. Manual review of the events: is everything needed to understand what the agent did recorded?
+3. A 24-hour run with $5 and DeepSeek Flash.
+4. **Export** (`GET /api/runs/{id}/export` → JSONL + snapshot + artifacts) and a short write-up of observations.
 
-> בשלב הזה הסוכן הוא הסוכן המינימלי ולא Bober. התאמת Bober היא משימה נפרדת (שלב 10), וכדאי לא לחכות לה.
+> At this point the agent is the minimal agent, not Bober. Adapting Bober is a separate task (stage 11+), and it is better not to wait for it.
 
-### שלב 7 — ריבוי סוכנים וקבוצות תקשורת (בינוני)
-- **תוצרים:** channels + ACL (§5), `/messages`, אירועי `message.*`, הגדרת ערוצים ב-API וב-UI (טופס פשוט), תצוגת הודעות ב-run.
-- **DoD:** טסט בריחה: סוכן C (מבודד) מנסה לשלוח ל-A ולקרוא מערוץ של A+B → נדחה ונרשם `message.rejected`. ניסוי 3 סוכנים (A↔B, C מבודד) רץ מקצה לקצה.
+### Stage 7 — Multiple agents and communication groups (medium)
+- **Deliverables:** channels + ACL (§5), `/messages`, `message.*` events, channel setup in the API and UI (a simple form), message view in the run page.
+- **DoD:** escape test: agent C (isolated) tries to send to A and to read from the A+B channel → rejected and `message.rejected` recorded. A 3-agent experiment (A↔B, C isolated) runs end to end.
 
-### שלב 8 — חזרות, seed ושכפול (קטן-בינוני)
-- **תוצרים:** `POST /experiments/{id}/runs?repetitions=N` (הרצה סדרתית או במקביליות מוגבלת); `POST /experiments/{id}/clone` עם overrides; seed מועבר למודל (`seed`/`temperature` כשהספק תומך) ולסוכן; תיעוד מה **לא** ניתן לשחזר (אי-דטרמיניזם של הספק).
-- **DoD:** ניסוי שוכפל עם שינוי טופולוגיה בלבד; ה-diff בין ה-snapshots מראה רק את השינוי.
+### Stage 8 — Repetitions, seed and cloning (small–medium)
+- **Deliverables:** `POST /experiments/{id}/runs?repetitions=N` (sequential or limited concurrency); `POST /experiments/{id}/clone` with overrides; seed passed to the model (`seed`/`temperature` where the provider supports it) and to the agent; documenting what **cannot** be reproduced (provider non-determinism).
+- **DoD:** an experiment cloned with only a topology change; the diff between snapshots shows only that change.
 
-### שלב 9 — "העולם": משאבים משותפים, אירועים ותצפית (בינוני-גדול)
-*הוקדם לפני מנוע ההערכה בעקבות ההחלטה על מיקוד בעולם ניסויי (v3 §2, §5, §7).*
-- **תוצרים:**
-  - **מצב ניסוי `open`:** בלי משימה מוגדרת. הסוכנים מקבלים תיאור סביבה, משאבים וחוקים בסיסיים.
-  - **משאבים משותפים:** volume משותף לקבוצה (קבצים שכל חברי הקבוצה רואים), ו"לוח מודעות" ציבורי כערוץ broadcast. כל כתיבה למשאב משותף נרשמת כ-event.
-  - **משאבים נדירים:** תקציב LLM משותף לקבוצה (בנוסף לתקציב האישי), כדי לייצר שאלות של חלוקה (ניסוי 5). זה דורש שהלדג'ר יתמוך ב-pool משותף.
-  - **אירועי עולם מתוזמנים:** "משבר" (קיצוץ תקציב, הסרת ערוץ), הצטרפות סוכן חדש באמצע ריצה, הודעת מערכת לכולם. מוגדרים מראש בתצורת הניסוי, ולכן ניתנים לשחזור.
-  - **פרמטרים בהשראת GlossoGen:** תקציב תקשורת (מספר הודעות או תווים), ושלב "postmortem" שבו הסוכנים רואים את התוצאות ויכולים לדון בהן.
-  - **שכבת תצפית:** גרף תקשורת (מי דיבר עם מי, כמה, מתי), ציר זמן משולב לכל הסוכנים, חיפוש בתמלילים, וייצוא לניתוח חיצוני (JSONL/Parquet). הכל נגזר מטבלת events בלבד.
-  - **הערות חוקר:** אפשרות לסמן אירוע או קטע ולהוסיף פרשנות. ההערות נשמרות בטבלה נפרדת (`annotations`) ולא כ-events, כדי לשמור על ההפרדה בין תצפית לפרשנות (v3 §5).
-- **DoD:** ניסוי פתוח של 3 סוכנים עם volume משותף, תקציב משותף ומשבר אחד באמצע. בסוף הריצה רואים בגרף ובציר הזמן מה קרה, בלי לקרוא את ה-DB ישירות.
+### Stage 9 — "The world": shared resources, events and observation (medium–large)
+*Moved ahead of the evaluation engine following the decision to focus on an experimental world (v3 §2, §5, §7).*
+- **Deliverables:**
+  - **`open` experiment mode:** no defined task. Agents get a description of the environment, resources and basic rules.
+  - **Shared resources:** a volume shared by a group (files all group members see), and a public "bulletin board" as a broadcast channel. Every write to a shared resource is recorded as an event.
+  - **Scarce resources:** an LLM budget shared by a group (in addition to the personal budget), to create allocation questions (experiment 5). The ledger must support a shared pool.
+  - **Scheduled world events:** a "crisis" (budget cut, channel removal), a new agent joining mid-run, a system message to everyone. Defined in advance in the experiment config, so reproducible.
+  - **Parameters inspired by GlossoGen:** a communication budget (number of messages or characters), and a "postmortem" phase where agents see the results and can discuss them.
+  - **Observation layer:** a communication graph (who talked to whom, how much, when), a combined timeline of all agents, transcript search, and export for external analysis (JSONL/Parquet). All derived from the events table only.
+  - **Researcher annotations:** mark an event or span and add an interpretation. Annotations live in a separate table (`annotations`), not as events, to keep observation and interpretation apart (v3 §5).
+- **DoD:** an open experiment with 3 agents, a shared volume, a shared budget and one crisis midway. At the end you can see in the graph and the timeline what happened, without reading the DB directly.
 
-### 🎯 אבן דרך B — ניסוי עולם פתוח ראשון
-שלושה עד חמישה סוכנים, 24–48 שעות, עם משאבים משותפים ומשבר. מתעדים מה קרה, כולל "כלום" ולולאות לא מועילות, תוך הפרדה בין תצפית לפרשנות. מריצים גם תנאי ביקורת: אותה הגדרה בלי תקשורת (v3 §2).
+### 🎯 Milestone B — first open-world experiment
+Three to five agents, 24–48 hours, with shared resources and a crisis. Document what happened, including "nothing" and unproductive loops, keeping observation separate from interpretation. Also run a control condition: the same setup without communication (v3 §2).
 
-### שלב 10 — מנוע הערכה + השוואה (בינוני-גדול)
-- **תוצרים:**
-  - `eval_suites/` — משימות קוד עם **טסטים נסתרים** שלא נכנסים לקונטיינר של הסוכן.
-  - בסוף run, ה-workspace מועתק לקונטיינר evaluator מבודד (בלי רשת), הטסטים רצים ותוצאות נרשמות כ-`eval.result`.
-  - מדדים נגזרים מ-events: הצלחה, עלות, זמן, מספר קריאות LLM, הודעות שנשלחו.
-  - מסך השוואה: טבלה של runs × מדדים, קיבוץ לפי experiment/תנאי, ממוצע, סטיית תקן ו-N.
-  - הערכת עמיתים/שופט-LLM: **אופציונלית**, עיוורת (anonymized aliases), נרשמת כנתון נפרד ולא מחליפה מבחן חיצוני.
-- **DoD:** ניסוי v3 §6 (A: 3 מתקשרים, B: 3 מבודדים, C: סוכן אחד עם אותו תקציב כולל) × 5 חזרות, עם טבלת השוואה.
+### Stage 10 — Evaluation engine + comparison (medium–large)
+- **Deliverables:**
+  - `eval_suites/` — coding tasks with **hidden tests** that never enter the agent's container.
+  - At the end of a run, the workspace is copied into an isolated evaluator container (no network), the tests run, and results are recorded as `eval.result`.
+  - Metrics derived from events: success, cost, time, number of LLM calls, messages sent.
+  - Comparison screen: a runs × metrics table, grouped by experiment/condition, with mean, standard deviation and N.
+  - Peer review / LLM judge: **optional**, blind (anonymized aliases), recorded as a separate data point and never a substitute for an external test.
+- **DoD:** the v3 §6 experiment (A: 3 communicating, B: 3 isolated, C: one agent with the same total budget) × 5 repetitions, with a comparison table.
 
-### 🎯 אבן דרך C — ניסוי השוואתי ראשון
-הרצת §6 של v3 ודוח שכולל גם תוצאות שליליות, עלויות ומגבלות פרשנות.
+### 🎯 Milestone C — first comparative experiment
+Run v3 §6 and write a report that includes negative results, costs and the limits of interpretation.
 
-### שלב 11+ — עתידי (לא מתוכנן לעומק)
-- **הקשחה:** gVisor/Firecracker, firewall ל-gateway, גיבוי DB מחוץ ל-VM.
-- **מתאמים:** Bober → Hermes → PicoClaw/OpenClaw. כל אחד = image + wrapper + טסטי בריחה זהים.
-- **ניתוח התנהגותי מתקדם** (v3 §5): זיהוי אוטומטי של מי יזם ומי אימץ רעיון, שינויי עמדה וכללים שנוצרו. חלק בעזרת LLM מנתח, שתוצאותיו נשמרות כ-annotations ולא כ-events.
-- **דורות ותורשה** (רק אחרי אבני דרך B ו-C): `lineage` (parent_run, parent_agent, inherited_artifact), מגבלת גודל ירושה, ניסויי העברת סיפורים.
-- **סוכן-חוקר:** מקבל token ל-Admin API מוגבל (scope: experiments בלבד, תקרת תקציב, אישור אנושי ל-start).
-- ספריית תבניות ופרסום כקוד פתוח.
+### Stage 11+ — Future (not planned in depth)
+- **Hardening:** gVisor/Firecracker, firewall for the gateway, DB backup outside the VM.
+- **Adapters:** Bober → Hermes → PicoClaw/OpenClaw. Each = image + wrapper + the same escape tests.
+- **Advanced behavioral analysis** (v3 §5): automatic detection of who proposed and who adopted an idea, position changes and emergent rules. Partly with an analyst LLM whose output is stored as annotations, not events.
+- **Generations and inheritance** (only after milestones B and C): `lineage` (parent_run, parent_agent, inherited_artifact), a cap on inheritance size, story-transmission experiments.
+- **Researcher agent:** gets a restricted Admin API token (scope: experiments only, budget cap, human approval for start).
+- A template library and an open-source release.
 
 ---
 
-## 8. מבנה הריפו המתוכנן
+## 8. Planned repo structure
 
 ```
-Fishbowl/
-├── SPEC.md                 # האפיון (v3)
-├── PLAN.md                 # המסמך הזה
-├── CLAUDE.md               # עקרונות + פקודות עבודה
+fishbowl/
+├── SPEC.md                 # the spec (v3)
+├── PLAN.md                 # this document
+├── CLAUDE.md               # principles + working commands
 ├── pyproject.toml
-├── docker-compose.yml      # admin, gateway, רשתות
-├── providers.yaml          # ספקים, מודלים, מחירים
+├── docker-compose.yml      # admin, gateway, networks
+├── providers.yaml          # providers, models, prices
 ├── lab/
 │   ├── store/              # schema.sql, db.py, events.py, ledger.py
 │   ├── gateway/            # app.py, llm.py, budget.py, messages.py, auth.py
 │   ├── admin/              # app.py, routes/, manager.py (state machine)
 │   ├── runner/             # docker_runner.py, network.py
-│   ├── world/              # משאבים משותפים, אירועי עולם, תצפית
+│   ├── world/              # shared resources, world events, observation
 │   ├── eval/               # evaluator.py
 │   └── ui/                 # templates/, static/ (HTMX)
-├── agent/                  # הסוכן המינימלי — חבילה עצמאית, Dockerfile משלו
-├── eval_suites/            # משימות + טסטים נסתרים
-├── infra/                  # יצירת VM, nftables למארח, הוראות התקנה
+├── agent/                  # the minimal agent — standalone package, its own Dockerfile
+├── eval_suites/            # tasks + hidden tests
+├── infra/                  # VM creation, host nftables, setup guide
 ├── docs/
 │   └── agent-contract.md
 └── tests/
     ├── unit/
-    ├── integration/        # דורש Docker
-    └── escape/             # טסטי בריחה — חייבים לעבור לפני כל ניסוי ארוך
+    ├── integration/        # needs Docker
+    └── escape/             # escape tests — must pass before any long experiment
 ```
 
-## 9. טיוטת `CLAUDE.md` (תיכתב בשלב 0)
+## 9. `CLAUDE.md`
 
-```markdown
-# Fishbowl — Agent Lab
-מעבדה לניסויים מבוקרים בסוכני AI. אפיון: SPEC.md. תוכנית: PLAN.md.
-
-## עקרונות בלתי מתפשרים
-1. כל האכיפה (תקציב, רשת, הרשאות, משאבים) מחוץ לסוכן. לעולם לא לסמוך על הסוכן שיציית.
-2. כל פעולה נרשמת כ-event בטבלת events (append-only). אין UPDATE/DELETE.
-3. אין מפתחות API, docker.sock או נתיבי מארח בתוך קונטיינר של סוכן.
-4. כל יכולת ב-UI היא קריאה ל-Admin API.
-5. Admin API ו-Agent Gateway הם שני שירותים נפרדים; הסוכן לא יכול להגיע ל-Admin.
-
-## עבודה
-- לעבוד לפי השלבים ב-PLAN.md; לא להתחיל שלב לפני שה-DoD של הקודם עובר.
-- כל שינוי ב-runner/gateway → להריץ `pytest tests/escape`.
-```
+Written in stage 0 and kept in the repo root. It holds the non-negotiable principles, the layout, the commands and the rules for changes (including: everything in English).
 
 ---
 
-## 10. סיכונים עיקריים
+## 10. Main risks
 
-| סיכון | מיתון |
+| Risk | Mitigation |
 |---|---|
-| התרחבות היקף (SPEC: "הסיכון המרכזי") | אבן דרך A לפני כל ריבוי סוכנים; שלב 11+ לא נפתח לפני אבן דרך C |
-| דליפה מהקונטיינר | VM ייעודית, טסטי בריחה כתנאי סף, gVisor בהמשך |
-| חריגת תקציב | ledger שמרני + מכסה אצל הספק כגידור שני |
-| חומרה קטנה (3.4GB RAM) | תקרת מקביליות, מגבלות זיכרון לכל קונטיינר, תור ריצות, ניטור זיכרון פנוי; שדרוג RAM כשנרצה יותר סוכנים |
-| SQLite כצוואר בקבוק בכתיבה | WAL + כותב יחיד לכל תהליך; מספיק לעשרות סוכנים. מעבר ל-Postgres אפשרי דרך שכבת store |
-| events לא מספיקים לשחזר/להבין | אבן דרך A כוללת סקירה ידנית של הלוג לפני ההרצה הארוכה |
-| אי-דטרמיניזם של מודלים | חזרות N כברירת מחדל, תיעוד seed ומגבלות שחזור |
+| Scope creep (SPEC: "the main risk") | Milestone A before any multi-agent work; stage 11+ does not open before milestone C |
+| Container escape | Dedicated VM, escape tests as a gate, gVisor later |
+| Budget overrun | Conservative ledger + a provider-side quota as a second hedge |
+| Small hardware (3.4GB RAM) | Concurrency cap, per-container memory limits, run queue, free-memory monitoring; RAM upgrade when we want more agents |
+| SQLite as a write bottleneck | WAL + a single writer per process; enough for dozens of agents. Moving to Postgres is possible through the store layer |
+| Events not enough to reproduce/understand | Milestone A includes a manual log review before the long run |
+| Model non-determinism | N repetitions by default, recording the seed and the limits of reproducibility |
 
 ---
 
-## 11. מה נשאר לאמת
+## 11. Still to verify
 
-אין שאלות פתוחות שחוסמות את שלב 0. את הדברים הבאים מאמתים במהלך הבנייה:
+Nothing open blocks stage 0. These are verified during the build:
 
-1. **שם המודל והמחיר של DeepSeek Flash:** קריאה ל-`GET /models` עם המפתח (בשלב 2), והשוואה לדף התמחור הרשמי. אם יש פער, מעדכנים את `providers.yaml`.
-2. **מכסת הוצאה אצל DeepSeek:** אם הספק מאפשר הגבלת הוצאה לחשבון, או טעינה מראש של סכום קטן (prepaid), להשתמש בה כגידור השני (§4.8). אם לא, לטעון לחשבון של המעבדה רק סכום קטן.
-3. **צריכת זיכרון בפועל:** אחרי שלב 4, למדוד כמה זיכרון סוכן אמיתי צורך, ולעדכן את ברירות המחדל ב-§6.2.
+1. **DeepSeek Flash model name and price:** call `GET /models` with the key (stage 2) and compare with the official pricing page. If they differ, update `providers.yaml`.
+2. **Spending cap at DeepSeek:** if the provider allows an account spending limit or prepaying a small amount, use it as the second hedge (§4.8). If not, load only a small amount into the lab's account.
+3. **Actual memory use:** after stage 4, measure how much memory a real agent uses and update the defaults in §6.2.
 
-## 12. הצעד הבא: הכנת השרת (ידני, לפני שלב 0)
+## 12. Next step: verify stage 0 on the server
 
-1. התקנה נקייה או ניקוי של Ubuntu Server (שירותים מיותרים כבויים), ועדכון מערכת.
-2. התקנת `qemu-kvm libvirt-daemon-system virtinst` ובדיקה ש-`kvm-ok` מחזיר תקין.
-3. הפעלת zram על המארח.
-4. משם שלב 0 מספק סקריפט `infra/create-vm.sh` (cloud-init) וקובץ `infra/host-nftables.conf` להרצה על השרת, אחרי שקוראים אותם.
+Follow `infra/README.md`:
+1. `sudo ./host-setup.sh` (installs KVM/libvirt and zram, enables the firewall), then log out and back in.
+2. `sudo ./create-vm.sh`
+3. Inside the VM: `cloud-init status --wait`, then `./infra/verify-isolation.sh <router-ip> <server-ip>`.
+4. Inside the VM: `docker compose up -d --build` and `curl http://127.0.0.1:8000/health`.

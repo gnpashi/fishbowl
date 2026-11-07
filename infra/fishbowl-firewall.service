@@ -1,9 +1,10 @@
 [Unit]
 Description=Fishbowl firewall: isolates the lab VM from the home network and the host
 # Load before libvirt, so the VM never runs without the rules. If loading fails,
-# libvirtd does not start (fail closed).
+# libvirt does not start (fail closed). Covers both the monolithic daemon (libvirtd)
+# and the modular daemons (virtqemud runs VMs, virtnetworkd runs the NAT network).
 After=nftables.service
-Before=libvirtd.service
+Before=libvirtd.service virtqemud.service virtnetworkd.service
 
 [Service]
 Type=oneshot
@@ -13,4 +14,4 @@ ExecStop=/usr/sbin/nft delete table inet fishbowl
 
 [Install]
 WantedBy=multi-user.target
-RequiredBy=libvirtd.service
+RequiredBy=libvirtd.service virtqemud.service virtnetworkd.service

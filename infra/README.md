@@ -26,14 +26,37 @@ You run these scripts **by hand on the server**. Read them before running them; 
 ## Before you start
 
 - Ubuntu Server (24.04 or newer), up to date, with previous services turned off.
+- Read access to the repo from the server. The repo is private and GitHub does not accept passwords for git, so add a read-only **deploy key** (step 0).
 - An SSH key on the server for the user running the scripts. If there is none: `ssh-keygen -t ed25519`. You will use it to log in to the VM.
 - The IP addresses of the **home router** and of the **server on the home network** (`ip route` and `ip -4 addr` on the server). You need them for the check in step 4.
+
+## 0. Get the code onto the server (deploy key)
+
+As your normal user on the server (no sudo):
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/fishbowl_deploy -N "" -C "fishbowl-server"
+cat ~/.ssh/fishbowl_deploy.pub
+```
+On GitHub, in the repo: **Settings → Deploy keys → Add deploy key**, paste the key, and leave **Allow write access** unchecked. Then:
+```bash
+cat >> ~/.ssh/config <<'SSHCONFIG'
+Host github-fishbowl
+  HostName github.com
+  User git
+  IdentityFile ~/.ssh/fishbowl_deploy
+  IdentitiesOnly yes
+SSHCONFIG
+chmod 600 ~/.ssh/config
+git clone git@github-fishbowl:gnpashi/fishbowl.git
+cd fishbowl
+git checkout ccr-cbd6c7a4-1hpvpg     # the branch the work is on, until it is merged
+```
+Later updates: `git pull`.
 
 ## 1. Prepare the server
 
 ```bash
-git clone https://github.com/gnpashi/fishbowl.git
-cd fishbowl/infra
+cd ~/fishbowl/infra
 sudo ./host-setup.sh
 ```
 
@@ -68,10 +91,14 @@ free -m                       # ~2.5GB memory + 2GB swap
 
 ## 4. Isolation check (required)
 
+The VM gets no GitHub credentials: it is where agents will run. Copy the code in from the server instead:
+```bash
+# on the server
+scp -r ~/fishbowl lab@172.30.77.10:
+```
 Inside the VM:
 ```bash
-git clone https://github.com/gnpashi/fishbowl.git
-cd fishbowl
+cd ~/fishbowl
 ./infra/verify-isolation.sh <router-ip> <server-ip-on-home-network>
 # example: ./infra/verify-isolation.sh 192.168.1.1 192.168.1.20
 ```
@@ -118,6 +145,8 @@ sudo ./create-vm.sh
 `create-vm.sh` also redefines the `fishbowl` network each time. A new VM has a new SSH host key, so if you connected to the old one, first run `ssh-keygen -R 172.30.77.10`.
 
 ## Notes
+
+- **Updating the code in the VM:** `git pull` on the server, then copy again (`scp -r ~/fishbowl lab@172.30.77.10:`). The VM never talks to GitHub.
 
 - **If the firewall fails to load, libvirt does not start.** This is deliberate: better for the VM not to run at all than to run without isolation. Check with `systemctl status fishbowl-firewall`.
 - If you restart `nftables.service` (which flushes all rules), also run `sudo systemctl restart fishbowl-firewall`.

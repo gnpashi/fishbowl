@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stage 0 done (verified on the server, Nov 8, 2026). Stage 1 in progress.
+**Status:** Stages 0–1 done (Nov 8, 2026). Next: stage 2 (model gateway with budget enforcement).
 
 ---
 
@@ -282,6 +282,7 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
 
 ### Stage 1 — Store + Events (small)
 *Moved ahead of the gateway (a change from the order in SPEC §8), because every other component writes to it.*
+> **Status: done (Nov 8, 2026).** `lab/store/`: `connect()` (WAL, busy timeout), versioned SQL migrations (`lab/store/migrations/`, safe to run from several processes), `append_event()` with validation, `read_events()` with an id cursor and filters. UPDATE/DELETE are blocked by triggers and raw inserts are checked by CHECK constraints. Admin API: `GET /api/events`. 30 tests, including concurrent writers; also checked in the Docker stack.
 - **Deliverables:** SQLite schema, simple migrations, `store.append_event()`, triggers against UPDATE/DELETE, `GET /api/events?run_id=&since=` on the Admin API.
 - **DoD:** a test that tries to update/delete an event and fails; a cursor-based read test.
 

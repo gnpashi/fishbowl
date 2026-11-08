@@ -14,6 +14,7 @@ Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan:
 ## Layout
 - `lab/admin/` — Admin API (FastAPI, bound to 127.0.0.1 of the lab VM)
 - `lab/gateway/` — Agent Gateway (FastAPI; the agents' only reachable endpoint)
+- `lab/store/` — the only access layer to SQLite: `connect()`, `migrate()`, `append_event()`, `read_events()`. Schema changes go in a new `lab/store/migrations/NNNN_*.sql`; never edit an applied migration.
 - `infra/` — host and VM setup scripts; run by the user on the home server, never by the lab
 - `tests/unit`, later `tests/integration` (Docker) and `tests/escape` (sandbox escape tests)
 

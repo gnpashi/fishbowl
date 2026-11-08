@@ -22,6 +22,7 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `sync-to-vm.sh` | Copies the repo (git-tracked files only) into the VM | Server |
 | `add-docker-disk.sh` | Adds the Docker data disk to an existing VM (new VMs have it) | Server |
 | `set-boot-disk.py` | Marks the system disk as the boot disk (used by `add-docker-disk.sh`) | Server |
+| `vm-restart-check.sh` | Checks that an admin restart leaves no agent running | **Inside the VM** |
 | `vm-docker-disk.sh` | Puts Docker on XFS with quotas and the overlay2 driver | **Inside the VM** (called for you) |
 | `verify-isolation.sh` | Checks from inside the VM that isolation works | **Inside the VM** |
 | `destroy-vm.sh` | Deletes the VM and its disk | Server |
@@ -186,23 +187,11 @@ docker compose exec admin python -m lab.tools.manager_check    # time limit, sto
 ```
 `manager_check` uses the mock model (no cost) and must end with `Manager check passed.`
 
-Then check that restarting the admin service leaves no agent running unsupervised:
+Then check that restarting the admin service leaves no agent running unsupervised (starts a sleeping agent, restarts admin mid-run, expects nothing left running):
 ```bash
-docker compose exec admin python - <<'PY'
-import httpx
-api = httpx.Client(base_url="http://127.0.0.1:8000")
-spec = api.post("/api/agent-specs", json={"name": "restart-test", "config": {
-    "model": "mock-model", "command": ["sleep", "3600"], "budget_usd": 0.01}}).json()
-exp = api.post("/api/experiments", json={"name": "restart", "duration_s": 3600, "budget_usd": 0.01,
-    "agents": [{"agent_id": "a", "spec_id": spec["id"]}]}).json()
-print(api.post(f"/api/experiments/{exp['id']}/runs").json()["id"])
-PY
-sleep 5; docker ps --filter label=fishbowl.managed=true --format '{{.Names}}'   # one agent
-docker compose restart admin; sleep 5
-docker ps -a --filter label=fishbowl.managed=true --format '{{.Names}}'         # nothing
-curl -s http://127.0.0.1:8000/api/runs | python3 -m json.tool | grep -E '"(state|end_reason)"' | tail -2
+cd ~/fishbowl && ./infra/vm-restart-check.sh
 ```
-The last command must show `"finished"` and `"admin_restarted"`.
+It must end with `Restart check passed.`
 
 ## Access from your own computer
 

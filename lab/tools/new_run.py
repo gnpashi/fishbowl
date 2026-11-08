@@ -11,6 +11,8 @@ import sys
 
 import httpx
 
+from lab.tools._api import wait_for_api
+
 API = "http://127.0.0.1:8000"
 
 
@@ -26,6 +28,7 @@ def main() -> int:
     parser.add_argument("--system-prompt", default=None)
     args = parser.parse_args()
 
+    wait_for_api(API)
     http = httpx.Client(base_url=API, timeout=30, headers={"X-Fishbowl-Request": "1"})
     config = {
         "goal": args.goal,

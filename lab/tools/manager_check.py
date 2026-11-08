@@ -16,6 +16,8 @@ import time
 
 import httpx
 
+from lab.tools._api import wait_for_api
+
 API = "http://127.0.0.1:8000"
 
 # Calls the model through the gateway once a second, forever.
@@ -89,6 +91,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--image", default="fishbowl-agent:dev")
     args = parser.parse_args()
+    wait_for_api(API)
     c = Check(args.image)
 
     print("1. a 20-second run ends by itself")

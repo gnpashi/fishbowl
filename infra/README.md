@@ -123,9 +123,10 @@ The provider key lives only in the VM, in a file that only the gateway container
 Inside the VM:
 ```bash
 cd ~/fishbowl
-cp .env.example .env
+read -rs -p "DeepSeek API key: " KEY; echo     # paste the key; nothing is shown
+printf 'DEEPSEEK_API_KEY=%s\n' "$KEY" > .env; unset KEY
 chmod 600 .env
-nano .env                         # set DEEPSEEK_API_KEY=...
+grep -c '^DEEPSEEK_API_KEY=.\+' .env           # prints 1; the key itself is not printed
 docker compose up -d --build
 ```
 
@@ -136,7 +137,7 @@ docker compose exec gateway python -m lab.tools.smoke_llm --model deepseek-flash
 ```
 The second command must end with `Smoke test passed.` If the first shows a different model name than `providers.yaml`, update `upstream:` there.
 
-`.env` is excluded from git and from the Docker image. Copying the repo into the VM again (`scp -r`) does not overwrite it, because it does not exist on the server.
+This keeps the key off the screen and out of the shell history (the VM has no text editor; `.env.example` lists the variables). `.env` is excluded from git and from the Docker image. Copying the repo into the VM again (`scp -r`) does not overwrite it, because it does not exist on the server.
 
 ## Access from your own computer
 

@@ -58,6 +58,24 @@ listen() {  # [ns] port
     PIDS+=("$!")
 }
 
+udp_reaches_host() {  # port [source-port] -> 0 if a UDP datagram from the VM reaches the host
+    local port="$1" sport="${2:-}" got
+    got="$(mktemp)"
+    timeout 3 nc -u -l -p "$port" > "$got" 2>/dev/null &
+    local listener=$!
+    sleep 0.3
+    if [[ -n "$sport" ]]; then
+        echo ping | ip netns exec fbt-vm nc -u -w1 -p "$sport" 172.30.77.1 "$port" || true
+    else
+        echo ping | ip netns exec fbt-vm nc -u -w1 172.30.77.1 "$port" || true
+    fi
+    wait "$listener" 2>/dev/null || true
+    [[ -s "$got" ]]
+    local result=$?
+    rm -f "$got"
+    return $result
+}
+
 failures=0
 check() {  # expected(open|blocked) description command...
     local expected="$1" desc="$2" result
@@ -77,6 +95,7 @@ LAN=(ip netns exec fbt-lan)
 echo "== Baseline (no Fishbowl rules): everything should be open"
 check open "vm -> home router (baseline)" "${VM[@]}" ping -c1 -W1 192.168.50.1
 check open "vm -> host (baseline)"        "${VM[@]}" ping -c1 -W1 172.30.77.1
+check open "vm -> host udp/53 (baseline)" udp_reaches_host 53
 
 echo "== With host-nftables.conf"
 nft -f "$RULES"
@@ -94,6 +113,8 @@ check blocked "vm -> host LAN IP tcp/2222"  "${VM[@]}" nc -z -w2 192.168.50.2 22
 check blocked "vm -> host bridge IP ping"   "${VM[@]}" ping -c1 -W1 172.30.77.1
 check blocked "vm -> host bridge tcp/2222"  "${VM[@]}" nc -z -w2 172.30.77.1 2222
 check blocked "home LAN -> vm tcp/22"       "${LAN[@]}" nc -z -w2 172.30.77.10 22
+check open    "vm -> host DHCP udp/67"      udp_reaches_host 67 68
+check blocked "vm -> host DNS udp/53"       udp_reaches_host 53
 check open    "vm -> internet tcp/443"      "${VM[@]}" nc -z -w2 203.0.113.1 443
 check open    "host -> vm tcp/22 (SSH)"     nc -z -w2 172.30.77.10 22
 check open    "host -> vm ping"             ping -c1 -W1 172.30.77.10

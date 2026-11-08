@@ -17,7 +17,8 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `host-setup.sh` | Installs KVM/libvirt and zram, and enables the firewall | Server, once |
 | `host-nftables.conf` | The firewall rules | Server (loaded automatically) |
 | `fishbowl-firewall.service` | Loads the rules on every boot, **before** libvirt | Server |
-| `create-vm.sh` | Downloads Ubuntu 24.04 minimal (checksum verified) and creates the VM | Server |
+| `create-vm.sh` | Downloads Ubuntu 24.04 minimal (checksum verified), defines the network and creates the VM | Server |
+| `make-seed.sh` | Builds the cloud-init setup disk (called by `create-vm.sh`) | Server |
 | `verify-isolation.sh` | Checks from inside the VM that isolation works | **Inside the VM** |
 | `destroy-vm.sh` | Deletes the VM and its disk | Server |
 | `test-firewall.sh` | Tests the rules in a simulation (network namespaces), in CI | CI / dev machine |
@@ -53,9 +54,12 @@ sudo ./create-vm.sh
 
 Downloading and installing take a few minutes. After the script finishes, cloud-init keeps installing Docker inside the VM for another 2–5 minutes.
 
+The script also creates a console password for the `lab` user, stored at `/root/fishbowl-vm-console-password` on the server. It works only on the VM's serial console (`virsh console`), for troubleshooting. SSH accepts keys only.
+
 ## 3. Connect to the VM
 
 ```bash
+ping -c1 172.30.77.10         # wait until this answers (1–2 minutes after creation)
 ssh lab@172.30.77.10
 cloud-init status --wait      # status: done
 docker version                # works without sudo
@@ -97,6 +101,21 @@ For this to work, **your computer's** public key must also be authorized on the 
 ```bash
 cat ~/.ssh/id_ed25519.pub | ssh <user>@<server> "ssh lab@172.30.77.10 'cat >> ~/.ssh/authorized_keys'"
 ```
+
+## Troubleshooting
+
+**`ssh` says `No route to host`, or `ping` gets no answer.** The VM has no address yet.
+- Right after creation this is normal: wait 1–2 minutes.
+- Check the VM got its DHCP lease: `sudo virsh net-dhcp-leases fishbowl` should list `172.30.77.10`.
+- Look at its console: `sudo virsh console fishbowl-lab` (exit with `Ctrl+]`). The login prompt should say `fishbowl-lab login:`. If it says `ubuntu login:`, cloud-init did not read the setup disk.
+- Log in on the console as `lab` with the password from `sudo cat /root/fishbowl-vm-console-password`, then run `cloud-init status --long` and `ip -br addr`.
+
+**Start over.** Deleting and recreating the VM is safe at this stage (nothing in it yet):
+```bash
+sudo ./destroy-vm.sh      # type the VM name to confirm
+sudo ./create-vm.sh
+```
+`create-vm.sh` also redefines the `fishbowl` network each time. A new VM has a new SSH host key, so if you connected to the old one, first run `ssh-keygen -R 172.30.77.10`.
 
 ## Notes
 

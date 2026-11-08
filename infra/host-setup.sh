@@ -29,7 +29,8 @@ unit_exists() {  # unit name -> 0 if systemd knows it
 echo "==> Installing packages"
 apt-get update
 # qemu-system-x86 is the real package; qemu-kvm is only a virtual name on newer releases.
-packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst nftables curl)
+packages=(qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst
+    cloud-image-utils nftables curl openssl)
 zram_tool=""
 if available zram-tools; then
     packages+=(zram-tools); zram_tool=zram-tools

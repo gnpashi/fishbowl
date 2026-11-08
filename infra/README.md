@@ -19,6 +19,7 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `fishbowl-firewall.service` | Loads the rules on every boot, **before** libvirt | Server |
 | `create-vm.sh` | Downloads Ubuntu 24.04 minimal (checksum verified), defines the network and creates the VM | Server |
 | `make-seed.sh` | Builds the cloud-init setup disk (called by `create-vm.sh`) | Server |
+| `sync-to-vm.sh` | Copies the repo (git-tracked files only) into the VM | Server |
 | `add-docker-disk.sh` | Adds the Docker data disk to an existing VM (new VMs have it) | Server |
 | `set-boot-disk.py` | Marks the system disk as the boot disk (used by `add-docker-disk.sh`) | Server |
 | `vm-docker-disk.sh` | Puts Docker on XFS with quotas and the overlay2 driver | **Inside the VM** (called for you) |
@@ -97,7 +98,7 @@ free -m                       # ~2.5GB memory + 2GB swap
 The VM gets no GitHub credentials: it is where agents will run. Copy the code in from the server instead:
 ```bash
 # on the server
-scp -r ~/fishbowl lab@172.30.77.10:
+~/fishbowl/infra/sync-to-vm.sh
 ```
 Inside the VM:
 ```bash
@@ -140,7 +141,7 @@ docker compose exec gateway python -m lab.tools.smoke_llm --model deepseek-flash
 ```
 The second command must end with `Smoke test passed.` If the first shows a different model name than `providers.yaml`, update `upstream:` there.
 
-This keeps the key off the screen and out of the shell history (the VM has no text editor; `.env.example` lists the variables). `.env` is excluded from git and from the Docker image. Copying the repo into the VM again (`scp -r`) does not overwrite it, because it does not exist on the server.
+This keeps the key off the screen and out of the shell history (the VM has no text editor; `.env.example` lists the variables). `.env` is excluded from git and from the Docker image. Copying the repo into the VM again (`sync-to-vm.sh`) does not touch it: only files tracked in git are copied.
 
 ## 7. Agent containers and the escape check (stage 3)
 
@@ -190,7 +191,7 @@ sudo ./create-vm.sh
 
 ## Notes
 
-- **Updating the code in the VM:** `git pull` on the server, then copy again (`scp -r ~/fishbowl lab@172.30.77.10:`). The VM never talks to GitHub.
+- **Updating the code in the VM:** `git pull` on the server, then `~/fishbowl/infra/sync-to-vm.sh`. It copies only git-tracked files (no `.git`, no `.env`) and writes the copied commit to `~/fishbowl/DEPLOYED_COMMIT` in the VM. The VM never talks to GitHub. (Do not use `scp -r`: git's read-only object files make repeated copies fail.)
 
 - **If the firewall fails to load, libvirt does not start.** This is deliberate: better for the VM not to run at all than to run without isolation. Check with `systemctl status fishbowl-firewall`.
 - If you restart `nftables.service` (which flushes all rules), also run `sudo systemctl restart fishbowl-firewall`.

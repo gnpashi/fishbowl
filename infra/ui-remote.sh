@@ -43,8 +43,25 @@ if [[ -z "$TAILSCALE" ]]; then
     TAILSCALE="$(sudo -u "$RUN_AS" bash -lc 'command -v tailscale' || true)"
 fi
 
+# A tailscaled started with its own --socket (e.g. a per-user install) is not at the
+# default path: read the socket from the running daemon's command line.
+SOCKET=""
+for pid in $(pgrep -x tailscaled || true); do
+    args=()
+    mapfile -d '' -t args < "/proc/$pid/cmdline" || true
+    for i in "${!args[@]}"; do
+        case "${args[$i]}" in
+            --socket=*|-socket=*) SOCKET="${args[$i]#*=}" ;;
+            --socket|-socket) SOCKET="${args[$((i + 1))]:-}" ;;
+        esac
+    done
+done
+ts() {
+    if [[ -n "$SOCKET" ]]; then "$TAILSCALE" --socket="$SOCKET" "$@"; else "$TAILSCALE" "$@"; fi
+}
+
 if [[ "${1:-}" == "--remove" ]]; then
-    [[ -n "$TAILSCALE" ]] && { "$TAILSCALE" serve --https=443 off || true; }
+    [[ -n "$TAILSCALE" ]] && { ts serve --https=443 off || true; }
     systemctl disable --now "$UNIT" 2>/dev/null || true
     rm -f "$UNIT_FILE"
     systemctl daemon-reload
@@ -53,8 +70,13 @@ if [[ "${1:-}" == "--remove" ]]; then
 fi
 
 [[ -n "$TAILSCALE" ]] || { echo "tailscale not found (looked in PATH, /usr/bin, /usr/local/bin, /snap/bin)." >&2; exit 1; }
-echo "Using $TAILSCALE"
-DNS_NAME="$("$TAILSCALE" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+echo "Using $TAILSCALE${SOCKET:+ (socket $SOCKET)}"
+if ! STATUS="$(ts status --json 2>&1)"; then
+    echo "Cannot talk to tailscaled: $STATUS" >&2
+    echo "Find its socket with: ps -o args= -C tailscaled   (look for --socket)" >&2
+    exit 1
+fi
+DNS_NAME="$(printf '%s' "$STATUS" | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
 if [[ -z "$DNS_NAME" ]]; then
     echo "Tailscale has no DNS name for this server: enable MagicDNS in the Tailscale admin console." >&2
     exit 1
@@ -99,7 +121,7 @@ curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health" || {
 }
 
 # 3. HTTPS for the tailnet only.
-"$TAILSCALE" serve --bg --https=443 "http://127.0.0.1:$PORT"
+ts serve --bg --https=443 "http://127.0.0.1:$PORT"
 echo
 echo "The UI is up for your Tailscale devices: https://$DNS_NAME/ui/"
 echo "On a phone: install the Tailscale app and sign in to the same account."

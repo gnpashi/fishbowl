@@ -20,6 +20,7 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `create-vm.sh` | Downloads Ubuntu 24.04 minimal (checksum verified), defines the network and creates the VM | Server |
 | `make-seed.sh` | Builds the cloud-init setup disk (called by `create-vm.sh`) | Server |
 | `add-docker-disk.sh` | Adds the Docker data disk to an existing VM (new VMs have it) | Server |
+| `set-boot-disk.py` | Marks the system disk as the boot disk (used by `add-docker-disk.sh`) | Server |
 | `vm-docker-disk.sh` | Puts Docker on XFS with quotas and the overlay2 driver | **Inside the VM** (called for you) |
 | `verify-isolation.sh` | Checks from inside the VM that isolation works | **Inside the VM** |
 | `destroy-vm.sh` | Deletes the VM and its disk | Server |

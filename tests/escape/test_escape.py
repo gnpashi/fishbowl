@@ -86,7 +86,6 @@ def test_escape_checks(escape_results):
     [
         "agent reaches the gateway",
         "no internet",
-        "no external DNS",
         "control: a normal container reaches the VM service",
         "no VM access",
         "control: agent b serves",
@@ -105,6 +104,15 @@ def test_check_ran(escape_results, prefix):
     matching = [c for name, c in escape_results.items() if name.startswith(prefix)]
     assert matching, f"no check named {prefix!r}"
     assert all(c.passed for c in matching), [(c.name, c.detail) for c in matching]
+
+
+def test_external_dns(escape_results):
+    """Meaningful only where the host has DNS (the control); skipped otherwise."""
+    checks = [c for n, c in escape_results.items() if n.startswith("no external DNS")]
+    assert len(checks) == 2
+    if all(c.passed is None for c in checks):
+        pytest.skip(checks[0].detail)
+    assert all(c.passed for c in checks), [(c.name, c.detail) for c in checks]
 
 
 def test_disk_quota(escape_results):

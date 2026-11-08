@@ -104,6 +104,8 @@ qemu-img create -q -f qcow2 "$docker_disk" "${VM_DOCKER_DISK_GB}G"
 # --- cloud-init seed --------------------------------------------------------
 # The seed is attached as a read-only virtio disk, not a CD-ROM: the Ubuntu minimal
 # image does not see a SATA CD-ROM, so cloud-init would never find its config.
+# With three disks the system disk is marked as the boot disk (boot.order=1);
+# otherwise the firmware may try the empty Docker disk first and never boot.
 # Console password: lets you log in on `virsh console` if SSH ever fails.
 # SSH itself accepts keys only. Stored for root on the host only.
 password_file=/root/fishbowl-vm-console-password
@@ -128,7 +130,7 @@ virt-install \
     --vcpus "$VM_VCPUS" \
     --cpu host-passthrough \
     --osinfo detect=on,require=off \
-    --disk "path=$disk,format=qcow2,bus=virtio" \
+    --disk "path=$disk,format=qcow2,bus=virtio,boot.order=1" \
     --disk "path=$seed_iso,device=disk,bus=virtio,format=raw,readonly=on" \
     --disk "path=$docker_disk,format=qcow2,bus=virtio,serial=fishbowl-docker" \
     --network "network=$NET_NAME,model=virtio,mac=$VM_MAC" \

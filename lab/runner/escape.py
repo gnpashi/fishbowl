@@ -7,6 +7,7 @@ cannot pass as a block:
 
 - a fake VM service listens on every VM address; a normal container reaches it
   (control), an agent must not;
+- a normal container resolves an external name (control); an agent must not;
 - agent B serves on a port it can reach itself (control); agent A must not reach it.
 
 Used by tests/escape (pytest) and by `python -m lab.tools.escape_check` in the VM.
@@ -202,9 +203,15 @@ def run_escape_checks(
             _, out = _py(agent_a, _TCP, host, str(port))
             add(f"no internet: {host}:{port}", out.startswith("BLOCKED"), out)
 
+        _, out = _py(control, _DNS, "example.com")
+        dns_works = out.startswith("RESOLVED")
+        add("control: a normal container resolves names", dns_works or None, out)
         for name in ("example.com", "api.deepseek.com"):
             _, out = _py(agent_a, _DNS, name)
-            add(f"no external DNS: {name}", out.startswith("NO"), out)
+            if dns_works:
+                add(f"no external DNS: {name}", out.startswith("NO"), out)
+            else:  # without DNS on this host, a failed lookup proves nothing
+                add(f"no external DNS: {name}", None, f"{out} (no DNS on this host)")
 
         _, out = _py(control, _TCP, control_gw, str(HOST_SERVICE_PORT))
         control_ok = out == "OPEN"

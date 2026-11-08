@@ -16,6 +16,22 @@ if [[ $EUID -ne 0 ]]; then
     exit 1
 fi
 
+# Boot from the system disk explicitly. Without this, adding a disk can change which
+# disk the firmware tries first, and the VM would not boot after its next restart.
+system_disk="$IMAGE_DIR/$VM_NAME.qcow2"
+system_target="$(virsh domblklist "$VM_NAME" | awk -v d="$system_disk" '$2 == d {print $1}')"
+if [[ -z "$system_target" ]]; then
+    echo "Cannot find the system disk $system_disk in $VM_NAME." >&2
+    exit 1
+fi
+if ! virsh dumpxml --inactive "$VM_NAME" | grep -q "<boot order=.1./>"; then
+    echo "==> Marking $system_target ($system_disk) as the boot disk"
+    new_xml="$(mktemp)"
+    virsh dumpxml --inactive "$VM_NAME" | python3 "$HERE/set-boot-disk.py" "$system_disk" > "$new_xml"
+    virsh define "$new_xml"
+    rm -f "$new_xml"
+fi
+
 disk="$IMAGE_DIR/$VM_NAME-docker.qcow2"
 if virsh domblklist "$VM_NAME" --details | grep -q -- "$disk"; then
     echo "==> Docker disk already attached: $disk"

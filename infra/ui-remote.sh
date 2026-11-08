@@ -33,8 +33,18 @@ if [[ -z "$RUN_AS" || "$RUN_AS" == root ]]; then
     exit 1
 fi
 
+# sudo's PATH (secure_path) often lacks where tailscale lives (e.g. /snap/bin).
+TAILSCALE="$(command -v tailscale || true)"
+for candidate in /usr/bin/tailscale /usr/local/bin/tailscale /snap/bin/tailscale; do
+    [[ -n "$TAILSCALE" ]] && break
+    [[ -x "$candidate" ]] && TAILSCALE="$candidate"
+done
+if [[ -z "$TAILSCALE" ]]; then
+    TAILSCALE="$(sudo -u "$RUN_AS" bash -lc 'command -v tailscale' || true)"
+fi
+
 if [[ "${1:-}" == "--remove" ]]; then
-    tailscale serve --https=443 off || true
+    [[ -n "$TAILSCALE" ]] && { "$TAILSCALE" serve --https=443 off || true; }
     systemctl disable --now "$UNIT" 2>/dev/null || true
     rm -f "$UNIT_FILE"
     systemctl daemon-reload
@@ -42,8 +52,9 @@ if [[ "${1:-}" == "--remove" ]]; then
     exit 0
 fi
 
-command -v tailscale >/dev/null || { echo "tailscale is not installed on this server." >&2; exit 1; }
-DNS_NAME="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+[[ -n "$TAILSCALE" ]] || { echo "tailscale not found (looked in PATH, /usr/bin, /usr/local/bin, /snap/bin)." >&2; exit 1; }
+echo "Using $TAILSCALE"
+DNS_NAME="$("$TAILSCALE" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
 if [[ -z "$DNS_NAME" ]]; then
     echo "Tailscale has no DNS name for this server: enable MagicDNS in the Tailscale admin console." >&2
     exit 1
@@ -88,7 +99,7 @@ curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health" || {
 }
 
 # 3. HTTPS for the tailnet only.
-tailscale serve --bg --https=443 "http://127.0.0.1:$PORT"
+"$TAILSCALE" serve --bg --https=443 "http://127.0.0.1:$PORT"
 echo
 echo "The UI is up for your Tailscale devices: https://$DNS_NAME/ui/"
 echo "On a phone: install the Tailscale app and sign in to the same account."

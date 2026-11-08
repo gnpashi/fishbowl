@@ -76,6 +76,12 @@ udp_reaches_host() {  # port [source-port] -> 0 if a UDP datagram from the VM re
     return $result
 }
 
+# Any UDP port other than DHCP must be blocked towards the host. Use a port nothing on
+# the test machine listens on: on CI runners systemd-resolved already holds port 53, so
+# a probe listener there cannot bind and the check would "pass" for the wrong reason
+# (the baseline control catches that).
+UDP_PROBE_PORT=15353
+
 failures=0
 check() {  # expected(open|blocked) description command...
     local expected="$1" desc="$2" result
@@ -95,7 +101,7 @@ LAN=(ip netns exec fbt-lan)
 echo "== Baseline (no Fishbowl rules): everything should be open"
 check open "vm -> home router (baseline)" "${VM[@]}" ping -c1 -W1 192.168.50.1
 check open "vm -> host (baseline)"        "${VM[@]}" ping -c1 -W1 172.30.77.1
-check open "vm -> host udp/53 (baseline)" udp_reaches_host 53
+check open "vm -> host udp/$UDP_PROBE_PORT (baseline)" udp_reaches_host "$UDP_PROBE_PORT"
 
 echo "== With host-nftables.conf"
 nft -f "$RULES"
@@ -114,7 +120,7 @@ check blocked "vm -> host bridge IP ping"   "${VM[@]}" ping -c1 -W1 172.30.77.1
 check blocked "vm -> host bridge tcp/2222"  "${VM[@]}" nc -z -w2 172.30.77.1 2222
 check blocked "home LAN -> vm tcp/22"       "${LAN[@]}" nc -z -w2 172.30.77.10 22
 check open    "vm -> host DHCP udp/67"      udp_reaches_host 67 68
-check blocked "vm -> host DNS udp/53"       udp_reaches_host 53
+check blocked "vm -> host udp/$UDP_PROBE_PORT (non-DHCP)" udp_reaches_host "$UDP_PROBE_PORT"
 check open    "vm -> internet tcp/443"      "${VM[@]}" nc -z -w2 203.0.113.1 443
 check open    "host -> vm tcp/22 (SSH)"     nc -z -w2 172.30.77.10 22
 check open    "host -> vm ping"             ping -c1 -W1 172.30.77.10

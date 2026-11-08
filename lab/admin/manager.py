@@ -80,7 +80,13 @@ SPEC_DEFAULTS: dict[str, Any] = {
     "command_timeout_s": None,
     "show_time_left": False,  # experimental condition: tell the agent its time left
     "allow_finish": True,  # False: the agent cannot end its session itself
+    # Sampling temperature, sent by the gateway where the model supports it (None: the
+    # provider's default). Agents cannot set it themselves.
+    "temperature": None,
 }
+SEED_MAX = 2**31 - 1
+SERIES_MODES = ("parallel", "sequential")
+MAX_REPETITIONS = 100
 # Spec fields handed to the agent in its task (LAB_TASK_JSON).
 TASK_FIELDS = ("goal", "system_prompt", "model", "max_tokens", "max_steps", "max_history_chars",
                "max_idle_turns", "max_sleep_s", "command_timeout_s", "show_time_left",
@@ -201,10 +207,13 @@ class Manager:
         budget_usd: float,
         channels: list[dict[str, Any]] | None = None,
         dm_policy: str = "shared_channel",
+        seed: int | None = None,
+        cloned_from: str | None = None,
     ) -> dict[str, Any]:
         """`channels`: [{"name", "members": [agent ids]}]. No channels = isolated agents.
         `dm_policy`: "shared_channel" (direct messages between agents sharing a channel)
-        or "none". The gateway enforces both."""
+        or "none". The gateway enforces both. `seed`: the experiment's base seed (random
+        if not given); repetition i of a series runs with seed + i."""
         if not agents:
             raise ManagerError("an experiment needs at least one agent", 422)
         if self.max_agents and len(agents) > self.max_agents:
@@ -244,6 +253,12 @@ class Manager:
                     + (f" (unknown: {sorted(unknown)})" if unknown else ""),
                     422,
                 )
+        if seed is None:
+            seed = secrets.randbelow(SEED_MAX)
+        if not isinstance(seed, int) or not 0 <= seed <= SEED_MAX:
+            raise ManagerError(f"seed must be an integer from 0 to {SEED_MAX}", 422)
+        if cloned_from is not None:
+            self.get_experiment(cloned_from)  # must exist
         experiment_id = _new_id("exp")
         config = {
             "agents": agents,
@@ -251,7 +266,10 @@ class Manager:
             "budget_usd": budget_usd,
             "channels": [{"name": c["name"], "members": list(c["members"])} for c in channels],
             "dm_policy": dm_policy,
+            "seed": seed,
         }
+        if cloned_from:
+            config["cloned_from"] = cloned_from
         conn = self._db()
         try:
             conn.execute(
@@ -261,6 +279,65 @@ class Manager:
         finally:
             conn.close()
         return self.get_experiment(experiment_id)
+
+    CLONE_FIELDS = ("agents", "duration_s", "budget_usd", "channels", "dm_policy", "seed")
+
+    def clone_experiment(
+        self,
+        experiment_id: str,
+        name: str | None = None,
+        overrides: dict[str, Any] | None = None,
+        spec_overrides: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """A new experiment like `experiment_id` with some conditions changed.
+        `overrides`: experiment fields (agents, duration_s, budget_usd, channels,
+        dm_policy, seed). `spec_overrides`: {spec_id: {field: value}}; each changed spec
+        becomes a new version of it. Same seed unless overridden."""
+        source = self.get_experiment(experiment_id)
+        overrides = dict(overrides or {})
+        unknown = set(overrides) - set(self.CLONE_FIELDS)
+        if unknown:
+            raise ManagerError(f"cannot override {sorted(unknown)}", 422)
+        config = {**source["config"], **overrides}
+        agents = [dict(a) for a in config["agents"]]
+        new_specs: dict[str, str] = {}
+        for spec_id, changes in (spec_overrides or {}).items():
+            old = self.get_spec(spec_id)
+            new_specs[spec_id] = self.create_spec(old["name"], {**old["config"], **changes})["id"]
+        for agent in agents:
+            agent["spec_id"] = new_specs.get(agent["spec_id"], agent["spec_id"])
+        return self.create_experiment(
+            name or f"{source['name']} (clone)",
+            agents,
+            config["duration_s"],
+            config["budget_usd"],
+            config.get("channels"),
+            config.get("dm_policy", "shared_channel"),
+            seed=config.get("seed"),
+            cloned_from=experiment_id,
+        )
+
+    def compare(self, a: str, b: str) -> dict[str, Any]:
+        """The conditions that differ between two runs, or two experiments."""
+        from lab.admin.compare import conditions, diff
+
+        def load(item: str) -> tuple[dict[str, Any], bool]:
+            if item.startswith("run-"):
+                return self.snapshot(item), True
+            experiment = self.get_experiment(item)
+            specs = {
+                x["spec_id"]: self.get_spec(x["spec_id"]) for x in experiment["config"]["agents"]
+            }
+            return {"experiment": experiment, "specs": specs}, False
+
+        (snap_a, run_a), (snap_b, run_b) = load(a), load(b)
+        if run_a != run_b:
+            raise ManagerError("compare two runs or two experiments, not one of each", 422)
+        return {
+            "a": a,
+            "b": b,
+            "differences": diff(conditions(snap_a, run=run_a), conditions(snap_b, run=run_b)),
+        }
 
     def get_experiment(self, experiment_id: str) -> dict[str, Any]:
         conn = self._db()
@@ -289,8 +366,32 @@ class Manager:
 
     # --- runs ------------------------------------------------------------------------
 
-    def create_run(self, experiment_id: str) -> dict[str, Any]:
-        """Queue a run. Every condition is frozen in its snapshot now."""
+    def create_runs(
+        self, experiment_id: str, repetitions: int = 1, mode: str = "parallel"
+    ) -> list[dict[str, Any]]:
+        """Queue `repetitions` runs of one experiment as a series. Repetition i runs with
+        the experiment's seed + i. "sequential": each starts after the previous one ends;
+        "parallel": they start together (as capacity allows)."""
+        if not 1 <= repetitions <= MAX_REPETITIONS:
+            raise ManagerError(f"repetitions must be from 1 to {MAX_REPETITIONS}", 422)
+        if mode not in SERIES_MODES:
+            raise ManagerError(f"mode must be one of {SERIES_MODES}", 422)
+        if repetitions == 1:
+            return [self.create_run(experiment_id)]
+        series_id = _new_id("series")
+        return [
+            self.create_run(
+                experiment_id,
+                series={"id": series_id, "index": i, "of": repetitions, "mode": mode},
+            )
+            for i in range(repetitions)
+        ]
+
+    def create_run(
+        self, experiment_id: str, series: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """Queue a run. Every condition is frozen in its snapshot now. A run outside a
+        series uses the experiment's seed, so "run again" repeats the same conditions."""
         experiment = self.get_experiment(experiment_id)
         specs = {a["spec_id"]: self.get_spec(a["spec_id"]) for a in experiment["config"]["agents"]}
         providers_text = self._providers_text()
@@ -303,6 +404,11 @@ class Manager:
             "lab_commit": os.environ.get("FISHBOWL_COMMIT"),
             "max_concurrent_agents": self.max_agents,
         }
+        base_seed = experiment["config"].get("seed")
+        if base_seed is not None:
+            snapshot["seed"] = (base_seed + (series["index"] if series else 0)) % (SEED_MAX + 1)
+        if series:
+            snapshot["series"] = series
         run_id = _new_id("run")
         with self.lock:
             conn = self._db()
@@ -367,6 +473,8 @@ class Manager:
             "id": row["id"],
             "experiment_id": row["experiment_id"],
             "experiment_name": snap["experiment"]["name"],
+            "seed": snap.get("seed"),
+            "series": snap.get("series"),
             "state": row["state"],
             "end_reason": row["end_reason"],
             "created_at": row["created_at"],
@@ -622,6 +730,8 @@ class Manager:
         finally:
             conn.close()
         for run in queued:  # first in, first out: a big run is never overtaken
+            if self._waits_for_series(run):
+                continue  # a sequential repetition waits for the one before it
             conn = self._db()
             try:
                 needed = len(self._agents(conn, run["id"]))
@@ -630,6 +740,25 @@ class Manager:
             if self.max_agents and self._live_agent_count() + needed > self.max_agents:
                 return
             self._start_run(run)
+
+    def _waits_for_series(self, run) -> bool:
+        series = json.loads(run["snapshot"]).get("series")
+        if not series or series.get("mode") != "sequential" or series["index"] == 0:
+            return False
+        conn = self._db()
+        try:
+            rows = conn.execute(
+                "SELECT state, snapshot FROM runs WHERE experiment_id = ? AND state NOT IN"
+                " ('finished', 'failed')",
+                (run["experiment_id"],),
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            other = json.loads(row["snapshot"]).get("series") or {}
+            if other.get("id") == series["id"] and other["index"] < series["index"]:
+                return True
+        return False
 
     def _start_run(self, run) -> None:
         snapshot = json.loads(run["snapshot"])
@@ -659,6 +788,8 @@ class Manager:
                 # The session's end, for agents that are told their time left. Wall clock,
                 # like the run's own limit (pauses count).
                 task["ends_at"] = int(self.clock()) + config["duration_s"]
+                if snapshot.get("seed") is not None:
+                    task["seed"] = snapshot["seed"]  # for any randomness of the agent's own
                 self.runner.start(
                     AgentSpec(
                         experiment_id=run["experiment_id"],

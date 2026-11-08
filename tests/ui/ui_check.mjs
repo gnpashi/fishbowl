@@ -32,6 +32,13 @@ try {
 
   // Run page
   await page.click(`a[href="#/runs/${runId}"]`);
+  // Summary tab (the default): counts from the events; agent text shown literally
+  await page.waitForSelector("table.agents-summary", { timeout: 10000 });
+  const summaryText = await page.textContent(".summary");
+  check(summaryText.includes(injections.summary), "Summary: finish summary shown literally");
+  check(summaryText.includes("#team") && summaryText.includes("no_shared_channel"),
+        "Summary: who messaged whom and the refused message");
+  await page.click("button:has-text('Conversation')");
   await page.waitForSelector("text=step 2", { timeout: 10000 });
   const main = () => page.textContent("main");
   check((await page.textContent("main")).includes(runId), "run page shows the run id");
@@ -93,6 +100,44 @@ try {
   await page.click("button[data-action=again]");
   await page.waitForFunction((id) => location.hash.startsWith("#/runs/") && !location.hash.endsWith(id), runId);
   check(true, "Run again opened a new run of the same experiment");
+
+  // Compare with the run before it: same experiment, so the same conditions
+  await page.click("button[data-action=compare]");
+  await page.waitForSelector("#compare-with option[value^=run-]", { state: "attached" });
+  await page.selectOption("#compare-with", runId);
+  await page.waitForSelector("#compare-result");
+  check((await page.textContent("#compare-result")).startsWith("Same conditions"), "Compare: run again has the same conditions");
+
+  // Repeat: a series of 2, back on the runs list
+  await page.click("button[data-action=repeat]");
+  await page.fill("#repeat-count", "2");
+  await page.click("#repeat-go");
+  await page.waitForFunction(() => location.hash === "#/");
+  await page.waitForSelector("text=· 2/2");
+  check(true, "Repeat: the runs list shows a series of 2");
+
+  // Clone & edit: the form opens filled in from the experiment; change the duration only
+  await page.locator("table tbody tr").first().click();
+  await page.waitForSelector("#clone");
+  await page.click("#clone");
+  await page.waitForSelector(".clone-note");
+  check(await page.inputValue("#f-name") === "ui test (clone)" && await page.inputValue("#g0-goal") === "x",
+        "Clone & edit: the form is filled in from the experiment");
+  await page.fill("#f-duration", "2");
+  await page.click("#groups details summary");
+  await page.fill("#g0-temperature", "0.5");
+  await page.click("form.new-run button[type=submit]");
+  await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
+  const cloneDiff = await page.evaluate(async (original) => {
+    const id = location.hash.split("/").pop();
+    const run = await (await fetch(`/api/runs/${id}`)).json();
+    const exp = await (await fetch(`/api/experiments/${run.experiment_id}`)).json();
+    const ref = await (await fetch(`/api/runs/${original}`)).json();
+    const diff = await (await fetch(`/api/compare?a=${ref.experiment_id}&b=${run.experiment_id}`)).json();
+    return { from: exp.config.cloned_from, refExp: ref.experiment_id, paths: diff.differences.map((d) => d.path) };
+  }, runId);
+  check(cloneDiff.from === cloneDiff.refExp && JSON.stringify(cloneDiff.paths) === JSON.stringify(["agents.a.temperature", "duration_s"]),
+        `Clone & edit: only what was changed differs (${JSON.stringify(cloneDiff)})`);
 
   // New run from the form
   await page.click("#new-run");

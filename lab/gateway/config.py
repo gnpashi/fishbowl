@@ -26,6 +26,8 @@ class Model(BaseModel):
     price_out_per_m: float = Field(ge=0)
     max_output: int = Field(gt=0)
     prices_checked: str = ""
+    # Sampling parameters the lab may send for this model (see lab/gateway/sampling.py).
+    sampling_params: list[str] = Field(default_factory=list)
 
 
 class ProvidersConfig(BaseModel):

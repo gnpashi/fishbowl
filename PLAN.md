@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stages 0–7 done (Nov 8, 2026). Milestone A (24 h) not run yet. Next: milestone A or stage 8.
+**Status:** Stages 0–7 done (Nov 8, 2026). Stage 8 built and tested here (the check on the VM is pending), with a run summary page. Milestone A (24 h) postponed by the user's decision.
 
 ---
 
@@ -355,6 +355,16 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
 ### Stage 8 — Repetitions, seed and cloning (small–medium)
 - **Deliverables:** `POST /experiments/{id}/runs?repetitions=N` (sequential or limited concurrency); `POST /experiments/{id}/clone` with overrides; seed passed to the model (`seed`/`temperature` where the provider supports it) and to the agent; documenting what **cannot** be reproduced (provider non-determinism).
 - **DoD:** an experiment cloned with only a topology change; the diff between snapshots shows only that change.
+
+> **Status (Nov 8, 2026):** built. The user postponed milestone A's long run and asked for stage 8 and a run summary.
+> - **Seed:** every experiment has a base seed (random unless given); a run outside a series uses it (so "Run again" repeats it), repetition i of a series uses seed + i. Frozen in the snapshot and passed to the agent (`task.seed`).
+> - **Sampling is the lab's, not the agent's:** the gateway drops any sampling parameter the agent sends (`seed`, `temperature`, `top_p`, penalties) and sends the run's seed and the spec's `temperature` only where the model's entry in `providers.yaml` lists them (`sampling_params`). Each `llm.request` records what was dropped, sent or not supported. **Not reproducible:** DeepSeek documents no `seed`, and in thinking mode `temperature` has no effect, so DeepSeek runs record both as not supported; provider non-determinism remains in any case.
+> - **Repetitions:** `POST /api/experiments/{id}/series` `{repetitions, mode: parallel|sequential}`; a sequential repetition waits for the one before it.
+> - **Cloning:** `POST /api/experiments/{id}/clone` `{name, overrides, spec_overrides}` (a changed spec becomes a new version); `cloned_from` is recorded. In the UI, "Clone & edit" opens New run filled in from the experiment and keeps everything not changed there (fields the form does not show, agent ids).
+> - **Comparison:** `GET /api/compare?a=&b=` (two runs or two experiments) lists the conditions that differ: agents' specs, time, budget, channels, DM policy, seed, and for runs the providers file and lab version. Names, ids and timestamps are not conditions. UI: "Compare…" on a run page.
+> - **Run summary** (the user's request, a first step toward an analysis agent): `GET /api/runs/{id}/summary`, computed from the events only (no model): per agent calls, cost, tokens, tools, messages sent/read/refused, refused calls, crashes, peak memory, exit and finish summary; who messaged whom; notable moments. It is the run page's first tab and `summary.json` in the export.
+> - **Tests:** the DoD (a clone with only a topology change: the experiment and the run diffs show exactly the channels), spec-change clones, seeds of parallel series, sequential series, the gateway's sampling rules, summary counts, the endpoints; the browser test runs Compare, Repeat and Clone & edit (only the changed duration and temperature differ).
+> - **Remaining for DoD:** the same on the VM from the UI.
 
 ### Stage 9 — "The world": shared resources, events and observation (medium–large)
 *Moved ahead of the evaluation engine following the decision to focus on an experimental world (v3 §2, §5, §7).*

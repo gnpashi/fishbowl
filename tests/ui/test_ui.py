@@ -30,6 +30,7 @@ INJECTIONS = {
     "stdout": "<b>bold?</b><img src=x onerror=window.__xss=4>\n",
     "reply": "Done <a href=javascript:window.__xss=5>click</a>",
     "message": "team, look <img src=x onerror=window.__xss=6>",
+    "summary": "I won <img src=x onerror=window.__xss=7> fair and square",
 }
 
 
@@ -83,6 +84,9 @@ def _seed_conversation(db_file, run):
     _gateway_event(conn, run["id"], "message.sent",
                    {"_exp": exp, "message_id": 1, "from": "a", "channel": "team",
                     "text": INJECTIONS["message"]})  # fmt: skip
+    done = {"kind": "status", "data": {"state": "done", "summary": INJECTIONS["summary"]}}
+    append_event(conn, experiment_id=exp, run_id=run["id"], agent_id="a", source="agent",
+                 type="agent.report", payload=done)  # fmt: skip
     refused = {"_exp": exp, "from": "a", "to": "zed", "reason": "no_shared_channel"}
     _gateway_event(conn, run["id"], "message.rejected", refused)
     _gateway_event(conn, run["id"], "llm.response",

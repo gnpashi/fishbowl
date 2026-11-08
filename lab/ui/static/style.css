@@ -117,3 +117,15 @@ button.chip .chip-group { opacity: .75; font-size: 11px; }
   form.new-run .channel .chips { order: 3; flex-basis: 100%; }
   form.new-run .channel input.channel-name { flex: 1; }
 }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 0 0 12px; }
+.panel input[type=number] { width: 70px; }
+.panel .muted { margin-top: 6px; font-size: 12px; }
+table.diff { margin-top: 10px; }
+table.diff td.path { font-family: ui-monospace, monospace; font-size: 12px; white-space: nowrap; }
+table.diff pre { max-height: 200px; }
+.clone-note { background: var(--code); border-radius: 6px; padding: 8px 12px; margin: 0 0 4px; }
+.scroll { overflow-x: auto; }
+table.agents-summary th { text-transform: none; font-size: 13px; }
+table.agents-summary tbody th { white-space: nowrap; }
+.finish-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
+.card.finish .content { white-space: pre-wrap; word-break: break-word; font-size: 13px; margin-top: 4px; }

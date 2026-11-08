@@ -411,6 +411,7 @@ def test_export(api, manager, runner, db_file, tmp_path, monkeypatch):
         snapshot = _json.loads(tar.extractfile(f"{folder}/snapshot.json").read())
     assert f"{folder}/run.json" in names
     assert f"{folder}/workspaces/a-workspace.tar" in names
+    assert f"{folder}/summary.json" in names
     assert not any("passwd" in n for n in names)
     assert any('"run.state_changed"' in line for line in events)
     assert "providers_sha256" in snapshot
@@ -477,3 +478,19 @@ def test_no_agent_limit(runner, db_file, clock):
     unlimited.tick()
     assert unlimited.get_run(first["id"])["state"] == "running"
     assert unlimited.get_run(second["id"])["state"] == "running"  # nothing queues
+
+
+def test_series_clone_compare_and_summary_endpoints(api, manager):
+    exp = make_experiment(manager)
+    runs = api.post(f"/api/experiments/{exp['id']}/series", json={"repetitions": 2}).json()
+    assert [r["series"]["index"] for r in runs] == [0, 1]
+    none = api.post(f"/api/experiments/{exp['id']}/series", json={"repetitions": 0})
+    assert none.status_code == 422
+    clone = api.post(f"/api/experiments/{exp['id']}/clone",
+                     json={"overrides": {"duration_s": 120}}).json()  # fmt: skip
+    diff = api.get("/api/compare", params={"a": exp["id"], "b": clone["id"]}).json()
+    assert diff["differences"] == [{"path": "duration_s", "a": 600, "b": 120}]
+    bad = api.post(f"/api/experiments/{exp['id']}/clone", json={"overrides": {"name": "x"}})
+    assert bad.status_code == 422
+    summary = api.get(f"/api/runs/{runs[0]['id']}/summary").json()
+    assert summary["run_id"] == runs[0]["id"] and "a" in summary["agents"]

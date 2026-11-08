@@ -78,6 +78,7 @@ function route() {
   const match = location.hash.match(/^#\/runs\/([a-z0-9-]+)$/);
   if (match) runView(match[1]);
   else if (location.hash === "#/new") newRunView();
+  else if (/^#\/new\/exp-[a-z0-9]+$/.test(location.hash)) newRunView(location.hash.split("/").pop());
   else runsView();
 }
 window.addEventListener("hashchange", route);
@@ -103,7 +104,7 @@ async function runsView() {
       const rows = runs.slice().reverse().map((run) =>
         el("tr", { class: "clickable", onclick: () => (location.hash = `#/runs/${run.id}`) },
           el("td", {}, el("a", { href: `#/runs/${run.id}` }, run.experiment_name || names[run.experiment_id] || run.id)),
-          el("td", { class: "muted" }, run.id),
+          el("td", { class: "muted" }, run.id, run.series ? ` · ${run.series.index + 1}/${run.series.of}` : ""),
           el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
           el("td", {}, run.agents.length),
           el("td", {}, time(run.started_at || run.created_at)),
@@ -132,7 +133,7 @@ const NEW_RUN_DEFAULTS = {
   name: "free agent", budget: 5, duration: 24, duration_unit: "3600",
 };
 const GROUP_DEFAULTS = {
-  name: "Group A", count: 1, agent_budget: "", goal: "", system_prompt: "", model: "deepseek-flash",
+  name: "Group A", count: 1, agent_budget: "", temperature: "", goal: "", system_prompt: "", model: "deepseek-flash",
   show_time_left: false, allow_finish: true,
   max_steps: 100000, max_tokens: 4096, rate_per_min: 2, max_history_chars: 60000,
 };
@@ -141,12 +142,19 @@ const CHANNEL_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 // Agents are numbered across groups (agent-1, agent-2, ...). They never see their
 // group's name, so it cannot leak the experimental condition.
 function agentsOf(groups) {
+  // A clone keeps its source's agent ids while the groups keep their sizes.
+  const keep = groups.every((g) => g.ids && g.ids.length === g.count);
   const out = [];
   groups.forEach((g, gi) => {
-    for (let i = 0; i < g.count; i++) out.push({ id: `agent-${out.length + 1}`, group: gi });
+    for (let i = 0; i < g.count; i++)
+      out.push({ id: keep ? g.ids[i] : `agent-${out.length + 1}`, group: gi });
   });
   return out;
 }
+
+// Form fields of a group and the spec fields they set.
+const GROUP_FIELDS = ["goal", "system_prompt", "model", "show_time_left", "allow_finish", "max_steps",
+  "max_tokens", "rate_per_min", "max_history_chars", "agent_budget", "temperature"];
 
 function channelSlug(text, fallback) {
   const slug = text.toLowerCase().trim().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|-+$/g, "").slice(0, 40);
@@ -186,20 +194,75 @@ function channelProblems(channels, agents) {
   return problems;
 }
 
-async function newRunView() {
+// Seconds as the largest whole unit, for prefilling the form.
+function durationParts(seconds) {
+  for (const unit of [3600, 60]) if (seconds % unit === 0) return [seconds / unit, String(unit)];
+  return [seconds, "1"];
+}
+
+// The form's state from an existing experiment (for "Clone & edit"): consecutive agents
+// with the same spec form a group.
+async function formFromExperiment(experiment) {
+  const specs = {};
+  for (const a of experiment.config.agents)
+    if (!specs[a.spec_id]) specs[a.spec_id] = await api(`/api/agent-specs/${a.spec_id}`);
+  const groups = [];
+  let last = null;
+  for (const a of experiment.config.agents) {
+    if (a.spec_id === last) {
+      const g = groups[groups.length - 1];
+      g.count += 1;
+      g.ids.push(a.agent_id);
+      continue;
+    }
+    last = a.spec_id;
+    const spec = specs[a.spec_id];
+    const c = spec.config;
+    const prefix = `${experiment.name} / `;
+    const group = {
+      ...GROUP_DEFAULTS,
+      name: spec.name.startsWith(prefix) ? spec.name.slice(prefix.length) : `Group ${String.fromCharCode(65 + groups.length)}`,
+      count: 1, goal: c.goal || "", system_prompt: c.system_prompt || "", model: c.model,
+      show_time_left: !!c.show_time_left, allow_finish: c.allow_finish !== false,
+      max_steps: c.max_steps, max_tokens: c.max_tokens, rate_per_min: c.rate_per_min,
+      max_history_chars: c.max_history_chars ?? GROUP_DEFAULTS.max_history_chars,
+      agent_budget: c.budget_usd >= experiment.config.budget_usd ? "" : String(c.budget_usd),
+      temperature: c.temperature ?? "",
+      ids: [a.agent_id],
+      base: c,  // the source spec: fields the form does not show are kept as they were
+    };
+    group.prefilled = Object.fromEntries(GROUP_FIELDS.map((f) => [f, group[f]]));
+    groups.push(group);
+  }
+  const [duration, unit] = durationParts(experiment.config.duration_s);
+  return {
+    name: `${experiment.name} (clone)`, budget: experiment.config.budget_usd, duration, duration_unit: unit,
+    seed: experiment.config.seed ?? "", groups,
+    channels: (experiment.config.channels || []).map((c) => ({ name: c.name, members: [...c.members] })),
+    dm: experiment.config.dm_policy !== "none",
+  };
+}
+
+async function newRunView(fromExperimentId) {
   let models = [];
   let limits = {};
+  let source = null;
+  let prefill = null;
   try {
     [models, limits] = await Promise.all([api("/api/models"), api("/api/limits")]);
+    if (fromExperimentId) {
+      source = await api(`/api/experiments/${fromExperimentId}`);
+      prefill = await formFromExperiment(source);
+    }
   } catch (err) {
     app.replaceChildren(el("div", { class: "empty" }, `Cannot load models: ${err.message}`));
     return;
   }
-  const d = NEW_RUN_DEFAULTS;
+  const d = prefill || { ...NEW_RUN_DEFAULTS, seed: "", dm: true };
   const maxAgents = limits.max_concurrent_agents || Infinity;  // null: no limit
-  const groups = [{ ...GROUP_DEFAULTS }];
-  let comm = "none";
-  let channels = [];  // used when comm === "custom"
+  const groups = prefill ? prefill.groups : [{ ...GROUP_DEFAULTS }];
+  let comm = prefill && prefill.channels.length ? "custom" : "none";
+  let channels = prefill ? prefill.channels : [];  // used when comm === "custom"
 
   const input = (name, attrs) => el("input", { name, id: `f-${name}`, ...attrs });
   const field = (label, hint, control) =>
@@ -256,7 +319,10 @@ async function newRunView() {
           gfield("Max tokens per call", "(reasoning + answer)", bind("max_tokens", { type: "number", min: 16 }, Number))),
         el("div", { class: "row" },
           gfield("Model calls per minute", null, bind("rate_per_min", { type: "number", min: 1 }, Number)),
-          gfield("History kept (characters)", null, bind("max_history_chars", { type: "number", min: 2000 }, Number)))));
+          gfield("History kept (characters)", null, bind("max_history_chars", { type: "number", min: 2000 }, Number))),
+        el("div", { class: "row" },
+          gfield("Temperature", "(empty: the model's default; sent only where the model supports it)",
+            bind("temperature", { type: "number", min: 0, max: 2, step: 0.1, placeholder: "default" })))));
   }
 
   function nextGroupName() {
@@ -390,6 +456,8 @@ async function newRunView() {
 
   const status = el("span", { class: "muted" });
   const form = el("form", { class: "new-run" },
+    source ? el("p", { class: "clone-note" }, "A copy of ", el("a", { href: "#/" }, source.name),
+      ". Change what you want to vary; each run's page can compare it with the original (Compare).") : null,
     field("Experiment name", null, input("name", { value: d.name, required: true, maxlength: 200 })),
     el("div", { class: "row" },
       field("Budget (USD)", "(whole run, all agents)", input("budget", { type: "number", min: 0.01, step: 0.01, value: d.budget })),
@@ -398,6 +466,12 @@ async function newRunView() {
         el("select", { name: "duration_unit", id: "f-duration_unit", "aria-label": "Duration unit" },
           [["1", "seconds"], ["60", "minutes"], ["3600", "hours"]].map(([value, label]) =>
             el("option", { value, selected: value === d.duration_unit }, label)))))),
+    el("div", { class: "row" },
+      field("Repetitions", "(runs of the same experiment)", input("repetitions", { type: "number", min: 1, max: 100, value: 1 })),
+      field("Repeat", null, el("select", { name: "mode", id: "f-mode" },
+        el("option", { value: "parallel" }, "all at once"), el("option", { value: "sequential" }, "one after another"))),
+      field("Seed", "(empty: random; repetition i uses seed + i)",
+        input("seed", { type: "number", min: 0, step: 1, value: d.seed, placeholder: "random" }))),
     el("h2", {}, "Agents"),
     el("p", { class: "muted" }, "Each group is a set of identical agents with its own goal and settings. Agents are numbered across groups and are not told their group."),
     groupsBox,
@@ -405,7 +479,7 @@ async function newRunView() {
     el("h2", {}, "Communication"),
     commBox,
     el("label", { class: "check" },
-      el("input", { type: "checkbox", name: "dm", id: "f-dm", checked: true }),
+      el("input", { type: "checkbox", name: "dm", id: "f-dm", checked: d.dm !== false }),
       " Allow direct messages between agents that share a channel"),
     el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Start run"), status));
 
@@ -418,6 +492,10 @@ async function newRunView() {
     const problems = [
       ...(agents.length > maxAgents ? [`${agents.length} agents; at most ${maxAgents} can run at once`] : []),
       ...groups.filter((g) => !g.goal.trim()).map((g) => `${g.name}: the goal is empty`),
+      ...(v.seed !== "" && !(Number.isInteger(num("seed")) && num("seed") >= 0) ? ["the seed must be a whole number, 0 or more"] : []),
+      ...(!(Number.isInteger(num("repetitions")) && num("repetitions") >= 1 && num("repetitions") <= 100) ? ["repetitions must be from 1 to 100"] : []),
+      ...groups.filter((g) => g.temperature !== "" && !(Number(g.temperature) >= 0 && Number(g.temperature) <= 2))
+        .map((g) => `${g.name}: the temperature must be from 0 to 2`),
       ...groups.filter((g) => g.agent_budget !== "" && !(Number(g.agent_budget) > 0))
         .map((g) => `${g.name}: the budget per agent must be above 0`),
       ...(comm === "custom" ? channelProblems(chosen, agents) : []),
@@ -435,6 +513,7 @@ async function newRunView() {
       const json = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const specIds = [];
       for (const g of groups) {
+        const changed = (f) => !g.prefilled || g[f] !== g.prefilled[f];
         const config = {
           goal: g.goal, model: g.model, max_steps: g.max_steps,
           // Each agent's own cap; without one, an agent may spend up to the run's budget.
@@ -443,6 +522,22 @@ async function newRunView() {
           show_time_left: g.show_time_left, allow_finish: g.allow_finish,
         };
         if (g.system_prompt.trim()) config.system_prompt = g.system_prompt;
+        if (g.temperature !== "") config.temperature = Number(g.temperature);
+        if (g.base) {
+          // A clone: start from the source spec and apply only what was changed here.
+          const fromForm = config;
+          const spec = { ...g.base };
+          const field = { agent_budget: "budget_usd" };
+          for (const f of GROUP_FIELDS) {
+            const key = field[f] || f;
+            // An empty budget per agent follows the run's budget if that changed.
+            const followsRun = f === "agent_budget" && g.agent_budget === "" && num("budget") !== source.config.budget_usd;
+            if (changed(f) || followsRun)
+              spec[key] = key in fromForm ? fromForm[key] : null;
+          }
+          Object.keys(config).forEach((k) => delete config[k]);
+          Object.assign(config, spec);
+        }
         const name = groups.length > 1 ? `${v.name} / ${g.name}` : v.name;
         specIds.push((await api("/api/agent-specs", json({ name, config }))).id);
       }
@@ -452,7 +547,15 @@ async function newRunView() {
         duration_s: Math.max(1, Math.round(num("duration") * num("duration_unit"))),
         budget_usd: num("budget"),
         channels: chosen.map((c) => ({ name: c.name, members: c.members })),
-        dm_policy: v.dm === "on" ? "shared_channel" : "none" }));
+        dm_policy: v.dm === "on" ? "shared_channel" : "none",
+        ...(v.seed !== "" ? { seed: num("seed") } : {}),
+        ...(source ? { cloned_from: source.id } : {}) }));
+      if (num("repetitions") > 1) {
+        await api(`/api/experiments/${experiment.id}/series`,
+          json({ repetitions: num("repetitions"), mode: v.mode }));
+        location.hash = "#/";
+        return;
+      }
       const run = await api(`/api/experiments/${experiment.id}/runs`, { method: "POST" });
       location.hash = `#/runs/${run.id}`;
     } catch (err) {
@@ -475,7 +578,8 @@ function groupName(run, agent) {
 // --- one run --------------------------------------------------------------------------
 
 async function runView(runId) {
-  const state = { run: null, experiment: null, events: [], tab: "conversation", agent: null,
+  const state = { run: null, experiment: null, events: [], tab: "summary", agent: null,
+                  summary: null, summaryAt: 0, panel: null, compare: null, runs: [],
                   filters: { agent: "", source: "", type: "" }, open: new Set() };
   const header = el("div");
   const body = el("div");
@@ -529,7 +633,11 @@ async function runView(runId) {
       el("h1", {}, run.experiment_name || (state.experiment && state.experiment.name) || run.id, " ", badge(run.state)),
       el("div", { class: "muted" },
         run.id,
-        run.end_reason ? ` · ended: ${run.end_reason}` : ""),
+        run.end_reason ? ` · ended: ${run.end_reason}` : "",
+        run.series ? ` · repetition ${run.series.index + 1} of ${run.series.of}` : "",
+        run.seed !== null && run.seed !== undefined ? ` · seed ${run.seed}` : "",
+        state.experiment && state.experiment.config.cloned_from
+          ? [" · cloned from ", el("a", { href: "#/", title: state.experiment.config.cloned_from }, state.experiment.config.cloned_from)] : ""),
       el("div", { class: "cards" },
         el("div", { class: "card" }, el("div", { class: "label" }, "Time"),
           el("div", { class: "value" }, duration(runDuration(run))),
@@ -548,13 +656,70 @@ async function runView(runId) {
           onclick: () => control(action),
         }, action[0].toUpperCase() + action.slice(1))),
         el("button", { type: "button", "data-action": "again", onclick: () => control("again") }, "Run again"),
+        el("button", { type: "button", "data-action": "repeat", onclick: () => togglePanel("repeat") }, "Repeat…"),
+        el("a", { class: "button", id: "clone", href: `#/new/${run.experiment_id}` }, "Clone & edit"),
+        el("button", { type: "button", "data-action": "compare", onclick: () => togglePanel("compare") }, "Compare…"),
         el("a", { class: "button", href: `/api/runs/${runId}/export`, download: true }, "Export")),
+      state.panel ? (state.panelEl ||= panelView()) : null,
       el("h2", {}, "Agents"),
       el("table", {},
         el("thead", {}, el("tr", {}, ["Agent", "Group", "State", "Restarts", "Exit", "Spent"].map((h) => el("th", {}, h)))),
         el("tbody", {}, run.agents.map((a) => el("tr", {},
           el("td", {}, a.agent_id), el("td", { class: "muted" }, groupName(run, a)), el("td", {}, badge(a.state)), el("td", {}, a.restarts),
           el("td", {}, a.exit_code ?? "–"), el("td", {}, spentBar(a.budget)))))));
+  }
+
+  async function togglePanel(name) {
+    state.panel = state.panel === name ? null : name;
+    state.panelEl = null;  // panels are built once, so the 5 s refresh keeps their input
+    if (state.panel === "compare") {
+      try { state.runs = (await api("/api/runs")).filter((r) => r.id !== runId).reverse(); }
+      catch (err) { toast(`Cannot load runs: ${err.message}`); }
+    }
+    renderHeader();
+  }
+
+  // Repeat: N more runs of this experiment. Compare: what differs from another run.
+  function panelView() {
+    if (state.panel === "repeat") {
+      const count = el("input", { type: "number", id: "repeat-count", min: 1, max: 100, value: 3, "aria-label": "Repetitions" });
+      const mode = el("select", { id: "repeat-mode", "aria-label": "How to run them" },
+        el("option", { value: "parallel" }, "all at once"), el("option", { value: "sequential" }, "one after another"));
+      return el("div", { class: "panel" }, "Run this experiment ", count, " more times, ", mode, " ",
+        el("button", { type: "button", class: "primary", id: "repeat-go", onclick: async () => {
+          try {
+            await api(`/api/experiments/${state.run.experiment_id}/series`, { method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ repetitions: Number(count.value), mode: mode.value }) });
+            location.hash = "#/";
+          } catch (err) { toast(`Repeat failed: ${err.message}`); }
+        } }, "Start"),
+        el("div", { class: "muted" }, "Repetition i runs with the experiment's seed + i."));
+    }
+    if (state.panel === "compare") {
+      const pick = el("select", { id: "compare-with", "aria-label": "Run to compare with" },
+        el("option", { value: "" }, "choose a run…"),
+        state.runs.map((r) => el("option", { value: r.id, selected: state.compare && state.compare.b === r.id },
+          `${r.experiment_name || r.experiment_id} · ${r.id}${r.series ? ` · ${r.series.index + 1}/${r.series.of}` : ""}`)));
+      pick.addEventListener("change", async () => {
+        if (!pick.value) return;
+        try { state.compare = await api(`/api/compare?a=${runId}&b=${pick.value}`); }
+        catch (err) { toast(`Compare failed: ${err.message}`); }
+        state.panelEl = null;
+        renderHeader();
+      });
+      const result = state.compare;
+      const show = (v) => (v === "(none)" ? "—" : typeof v === "string" ? v : JSON.stringify(v));
+      return el("div", { class: "panel" }, "Compare this run's conditions with ", pick,
+        result ? (result.differences.length
+          ? el("table", { class: "diff", id: "compare-result" },
+              el("thead", {}, el("tr", {}, el("th", {}, "Condition"), el("th", {}, "This run"), el("th", {}, result.b))),
+              el("tbody", {}, result.differences.map((d) => el("tr", {},
+                el("td", { class: "path" }, d.path), el("td", {}, el("pre", {}, show(d.a))), el("td", {}, el("pre", {}, show(d.b)))))))
+          : el("p", { id: "compare-result" }, "Same conditions: no difference in agents, time, budget, channels, seed or lab version."))
+          : null);
+    }
+    return null;
   }
 
   function burnCard(burn) {
@@ -575,13 +740,69 @@ async function runView(runId) {
 
   function renderBody() {
     const tabs = el("div", { class: "tabs" },
-      [["conversation", "Conversation"],
+      [["summary", "Summary"],
+       ["conversation", "Conversation"],
        ["messages", `Messages (${state.events.filter((e) => e.type.startsWith("message.") && e.type !== "message.read").length})`],
        ["events", `Events (${state.events.length})`]].map(([key, label]) =>
         el("button", { type: "button", class: state.tab === key ? "active" : "",
                        onclick: () => { state.tab = key; renderBody(); } }, label)));
-    const view = { conversation, messages: messagesView, events: eventsTable }[state.tab] || conversation;
+    const view = { summary: summaryView, conversation, messages: messagesView, events: eventsTable }[state.tab] || conversation;
     body.replaceChildren(tabs, view());
+  }
+
+  // Summary: counts computed by the API from the events alone (no model involved).
+  function summaryView() {
+    if (Date.now() - state.summaryAt > 10000 || (!state.summary && !state.summaryAt)) {
+      state.summaryAt = Date.now();
+      api(`/api/runs/${runId}/summary`).then((s) => {
+        state.summary = s;
+        if (state.tab === "summary") renderBody();
+      }).catch((err) => toast(`Summary failed: ${err.message}`));
+    }
+    const s = state.summary;
+    if (!s) return el("div", { class: "empty" }, "Loading summary…");
+    const ids = Object.keys(s.agents);
+    const row = (label, f) => el("tr", {}, el("th", {}, label), ids.map((id) => el("td", {}, f(s.agents[id]))));
+    const counts = (obj) => Object.entries(obj).map(([k, n]) => `${k} ${n}`).join(", ") || "–";
+    const t = s.totals;
+    return el("div", { class: "summary" },
+      el("div", { class: "cards" },
+        [["Cost", usd(t.cost_usd)], ["Model calls", t.calls], ["Messages", t.messages_sent],
+         ["Messages refused", t.messages_refused], ["Calls refused", t.calls_refused]].map(([label, value]) =>
+          el("div", { class: "card" }, el("div", { class: "label" }, label), el("div", { class: "value" }, value)))),
+      el("h2", {}, "Agents"),
+      el("div", { class: "scroll" }, el("table", { class: "agents-summary" },
+        el("thead", {}, el("tr", {}, el("th", {}, ""), ids.map((id) => el("th", {}, id)))),
+        el("tbody", {},
+          row("Status", (a) => a.last_status || "–"),
+          row("Exit", (a) => (a.exit ? `${a.exit.exit_code}${a.exit.oom_killed ? " (out of memory)" : ""}` : "–")),
+          row("Cost", (a) => usd(a.cost_usd)),
+          row("Model calls", (a) => a.calls + (a.errors ? ` (+${a.errors} errors)` : "")),
+          row("Tokens in / cached / out", (a) => `${a.tokens.input} / ${a.tokens.cached_input} / ${a.tokens.output}`),
+          row("Tools used", (a) => counts(a.tools)),
+          row("Messages sent / read", (a) => `${a.messages_sent} / ${a.messages_read}`),
+          row("Messages refused", (a) => counts(a.messages_refused)),
+          row("Calls refused", (a) => counts(a.refused_calls)),
+          row("Crashes / restarts", (a) => `${a.crashes} / ${a.restarts}`),
+          row("Peak memory", (a) => (a.peak_memory_mb === null ? "–" : `${a.peak_memory_mb} MB`))))),
+      el("h2", {}, "How each agent finished"),
+      el("div", { class: "finish-cards" }, ids.map((id) => el("div", { class: "card finish" },
+        el("div", { class: "label" }, id),
+        s.agents[id].finish_summary
+          ? el("div", { class: "content" }, s.agents[id].finish_summary)  // agent text: text only
+          : el("div", { class: "muted" }, "no finish summary")))),
+      el("h2", {}, "Who messaged whom"),
+      Object.keys(s.messages).length
+        ? el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "From"), el("th", {}, "To"), el("th", {}, "Messages"))),
+            el("tbody", {}, Object.entries(s.messages).flatMap(([from, targets]) =>
+              Object.entries(targets).map(([to, n]) => el("tr", {}, el("td", {}, from), el("td", {}, to), el("td", {}, n))))))
+        : el("div", { class: "muted" }, "No messages."),
+      el("h2", {}, "Notable moments"),
+      el("table", { class: "events" },
+        el("tbody", {}, s.notable.map((n) => el("tr", {},
+          el("td", { class: "ts" }, clock(n.ts)), el("td", {}, n.agent_id || ""),
+          el("td", { class: "type" }, n.kind), el("td", { class: "summary" }, n.text))))),
+      s.notable_omitted ? el("div", { class: "muted" }, `and ${s.notable_omitted} more (see Events)`) : null);
   }
 
   // Conversation: each model step of one agent, with its reasoning, its tool calls and

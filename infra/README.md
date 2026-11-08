@@ -224,7 +224,7 @@ It installs `fishbowl-ui-tunnel.service` (an SSH tunnel from the server's `127.0
 
 This is reachable only by devices in your tailnet. Do not use `tailscale funnel` or a router port forward: the Admin API starts runs that spend money and controls Docker in the VM.
 
-Start runs from the UI with **New run** (goal, system prompt, model, budget, duration, number of agents; long-run defaults under Advanced), or **Run again** on an existing run. A run page has **Export** (a `.tar.gz` with `run.json`, `snapshot.json`, `events.jsonl` and the agents' workspaces) and a **Pace** card that turns red when, at the current pace, the budget runs out before the time limit.
+Start runs from the UI with **New run** (goal, system prompt, model, budget, duration, number of agents; long-run defaults under Advanced), or **Run again** on an existing run. A run page has a **Summary** tab (counts from the events: cost, calls, tools, messages, refusals, how each agent finished), **Repeat…** (N more runs, at once or one after another; repetition i uses the experiment's seed + i), **Clone & edit** (New run filled in from this experiment) and **Compare…** (the conditions that differ from another run), and **Export** (a `.tar.gz` with `run.json`, `snapshot.json`, `events.jsonl` and the agents' workspaces) and a **Pace** card that turns red when, at the current pace, the budget runs out before the time limit.
 
 Or from the command line (inside the VM; DeepSeek, a few cents at most):
 ```bash

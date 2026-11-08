@@ -24,7 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from lab import __version__
-from lab.gateway import messages
+from lab.gateway import messages, sampling
 from lab.gateway.config import ProvidersConfig, load_providers
 from lab.gateway.pricing import actual_nusd, input_tokens_upper_bound, reservation_nusd
 from lab.gateway.providers import call_provider
@@ -215,6 +215,9 @@ def _complete(
         k: v for k, v in body.items() if k not in ("max_completion_tokens", "stream_options")
     }
     upstream_body.update({"model": model.upstream, "max_tokens": max_tokens, "stream": False})
+    upstream_body, sampling_record = sampling.apply(
+        upstream_body, sampling.conditions(db, cred), model.sampling_params
+    )
 
     request_id = uuid.uuid4().hex
     input_upper = input_tokens_upper_bound(upstream_body)
@@ -235,6 +238,7 @@ def _complete(
                 "params": {
                     k: v for k, v in upstream_body.items() if k not in ("messages", "model")
                 },
+                **({"sampling": sampling_record} if sampling_record else {}),
                 **_loggable_messages(db, cred, upstream_body.get("messages")),
             },
         )

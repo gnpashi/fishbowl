@@ -30,6 +30,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from lab import __version__
 from lab.admin.manager import Manager, ManagerError
+from lab.admin.summary import summarize
 from lab.store import connect, migrate, read_events
 from lab.store.budget import (
     BudgetError,
@@ -343,6 +344,19 @@ class ExperimentIn(BaseModel):
     budget_usd: float = Field(gt=0)
     channels: list[ChannelIn] = Field(default_factory=list)
     dm_policy: str = "shared_channel"
+    seed: int | None = None
+    cloned_from: str | None = None
+
+
+class SeriesIn(BaseModel):
+    repetitions: int = Field(ge=1)
+    mode: str = "parallel"
+
+
+class CloneIn(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    spec_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 @app.post("/api/agent-specs", status_code=201)
@@ -371,7 +385,29 @@ def create_experiment(body: ExperimentIn, manager: Mgr) -> dict[str, Any]:
         body.budget_usd,
         [c.model_dump() for c in body.channels],
         body.dm_policy,
+        body.seed,
+        body.cloned_from,
     )
+
+
+@app.post("/api/experiments/{experiment_id}/clone", status_code=201)
+def clone_experiment(experiment_id: str, body: CloneIn, manager: Mgr) -> dict[str, Any]:
+    """A new experiment with some conditions changed (see Manager.clone_experiment)."""
+    return _call(
+        manager.clone_experiment, experiment_id, body.name, body.overrides, body.spec_overrides
+    )
+
+
+@app.post("/api/experiments/{experiment_id}/series", status_code=201)
+def create_series(experiment_id: str, body: SeriesIn, manager: Mgr) -> list[dict[str, Any]]:
+    """Queue N repetitions of an experiment; repetition i runs with its seed + i."""
+    return _call(manager.create_runs, experiment_id, body.repetitions, body.mode)
+
+
+@app.get("/api/compare")
+def compare(a: str, b: str, manager: Mgr) -> dict[str, Any]:
+    """The conditions that differ between two runs (or two experiments)."""
+    return _call(manager.compare, a, b)
 
 
 @app.get("/api/experiments")
@@ -455,6 +491,29 @@ def export_name(experiment_name: str, run_id: str) -> str:
     return f"{slug}-{run_id}" if slug else run_id
 
 
+def _run_events(run_id: str) -> Iterator[dict[str, Any]]:
+    """All of a run's events, oldest first, read page by page."""
+    cursor = 0
+    conn = connect()
+    try:
+        while True:
+            page = read_events(conn, since=cursor, limit=MAX_PAGE, run_id=run_id)
+            for event in page.events:
+                yield event.to_dict()
+            if len(page.events) < MAX_PAGE:
+                return
+            cursor = page.next_cursor
+    finally:
+        conn.close()
+
+
+@app.get("/api/runs/{run_id}/summary")
+def run_summary(run_id: str, manager: Mgr) -> dict[str, Any]:
+    """Counts and notable moments computed from the run's events (no model involved)."""
+    run = _call(manager.get_run, run_id)
+    return summarize(run, _run_events(run_id))
+
+
 @app.get("/api/runs/{run_id}/export")
 def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
     """Everything needed to study a run later, as one .tar.gz: run.json, snapshot.json,
@@ -475,26 +534,19 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
 
         add_bytes("run.json", json.dumps(run, indent=2, ensure_ascii=False).encode())
         add_bytes("snapshot.json", json.dumps(snapshot, indent=2, ensure_ascii=False).encode())
-        lines, cursor, artifacts = [], 0, []
-        conn = connect()
-        try:
-            while True:
-                page = read_events(conn, since=cursor, limit=MAX_PAGE, run_id=run_id)
-                for event in page.events:
-                    lines.append(json.dumps(event.to_dict(), ensure_ascii=False))
-                    if event.type == "agent.container_exited":
-                        found = event.payload.get("artifacts") or {
-                            "workspace": event.payload.get("artifact")
-                        }
-                        for artifact in found.values():
-                            if isinstance(artifact, dict) and artifact.get("path"):
-                                artifacts.append(artifact["path"])
-                if len(page.events) < MAX_PAGE:
-                    break
-                cursor = page.next_cursor
-        finally:
-            conn.close()
+        lines, artifacts, events = [], [], []
+        for event in _run_events(run_id):
+            events.append(event)
+            lines.append(json.dumps(event, ensure_ascii=False))
+            if event["type"] == "agent.container_exited":
+                payload = event.get("payload") or {}
+                found = payload.get("artifacts") or {"workspace": payload.get("artifact")}
+                for artifact in found.values():
+                    if isinstance(artifact, dict) and artifact.get("path"):
+                        artifacts.append(artifact["path"])
         add_bytes("events.jsonl", ("\n".join(lines) + "\n").encode())
+        summary = summarize(run, events)
+        add_bytes("summary.json", json.dumps(summary, indent=2, ensure_ascii=False).encode())
         for path in artifacts:
             resolved = Path(path).resolve()
             if resolved.is_file() and resolved.is_relative_to(artifacts_root):

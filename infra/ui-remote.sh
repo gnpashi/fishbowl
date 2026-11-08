@@ -2,8 +2,12 @@
 # Makes the lab UI reachable from your own devices (computer, phone) over Tailscale,
 # without an SSH tunnel from each one. Run on the server, from the repo:
 #
-#   sudo ./infra/ui-remote.sh          # set up (again)
+#   sudo ./infra/ui-remote.sh          # set up (again), HTTPS
+#   sudo ./infra/ui-remote.sh --http   # the same over plain HTTP (no certificate needed)
 #   sudo ./infra/ui-remote.sh --remove # undo
+#
+# --http is for a tailnet without HTTPS certificates: traffic between your devices is
+# still encrypted by Tailscale (WireGuard); only the browser shows "not secure".
 #
 # What it does:
 #  1. A systemd service on the server keeps an SSH tunnel from 127.0.0.1:$UI_LOCAL_PORT
@@ -61,7 +65,7 @@ ts() {
 }
 
 if [[ "${1:-}" == "--remove" ]]; then
-    [[ -n "$TAILSCALE" ]] && { ts serve --https=443 off || true; }
+    [[ -n "$TAILSCALE" ]] && { ts serve --https=443 off || true; ts serve --http=80 off || true; }
     systemctl disable --now "$UNIT" 2>/dev/null || true
     rm -f "$UNIT_FILE"
     systemctl daemon-reload
@@ -120,8 +124,22 @@ curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health" || {
     exit 1
 }
 
-# 3. HTTPS for the tailnet only.
-ts serve --bg --https=443 "http://127.0.0.1:$PORT"
+# 3. Published to the tailnet only.
+if [[ "${1:-}" == "--http" ]]; then
+    ts serve --https=443 off >/dev/null 2>&1 || true
+    ts serve --bg --http=80 "http://127.0.0.1:$PORT"
+    URL="http://$DNS_NAME/ui/"
+else
+    ts serve --http=80 off >/dev/null 2>&1 || true
+    ts serve --bg --https=443 "http://127.0.0.1:$PORT"
+    URL="https://$DNS_NAME/ui/"
+    echo "Getting the HTTPS certificate (the first time can take a minute)..."
+    if ! ts cert --cert-file - --key-file - "$DNS_NAME" >/dev/null; then
+        echo "No HTTPS certificate. Enable HTTPS in the Tailscale admin console (DNS ->" >&2
+        echo "HTTPS Certificates) and run this again, or use: sudo $0 --http" >&2
+        exit 1
+    fi
+fi
 echo
-echo "The UI is up for your Tailscale devices: https://$DNS_NAME/ui/"
+echo "The UI is up for your Tailscale devices: $URL"
 echo "On a phone: install the Tailscale app and sign in to the same account."

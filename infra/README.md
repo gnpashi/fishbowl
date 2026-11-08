@@ -161,6 +161,19 @@ docker compose exec admin python -m lab.tools.escape_check
 ```
 It must end with `All escape checks passed.` **Run it again after any change to the runner, the gateway, the networks or this directory**, and before every long experiment.
 
+## 8. Run the minimal agent (stage 4)
+
+After syncing the code (`~/fishbowl/infra/sync-to-vm.sh` on the server), inside the VM:
+```bash
+cd ~/fishbowl
+docker compose up -d --build
+docker build -t fishbowl-agent:dev agent/
+docker compose exec admin python -m lab.tools.run_agent
+```
+This runs the stage-4 task ("create hello.py that prints 42 and run it") with DeepSeek Flash, thinking on, a $0.05 budget and a 10-minute limit. It must end with `Hello task passed.` Any other goal: `--goal "..." --budget 0.10 --max-steps 30`.
+
+Rebuild the agent image (`docker build ... agent/`) whenever `agent/` changes.
+
 ## Access from your own computer
 
 The Admin API is reachable only inside the VM. From your computer, through the server:

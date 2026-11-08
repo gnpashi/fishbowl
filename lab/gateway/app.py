@@ -15,6 +15,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 import httpx
@@ -26,7 +27,7 @@ from lab import __version__
 from lab.gateway.config import ProvidersConfig, load_providers
 from lab.gateway.pricing import actual_nusd, input_tokens_upper_bound, reservation_nusd
 from lab.gateway.providers import call_provider
-from lab.store import connect, migrate
+from lab.store import append_event, connect, migrate
 from lab.store.budget import (
     BudgetExceeded,
     Credential,
@@ -41,6 +42,9 @@ from lab.store.budget import (
 from lab.store.events import MAX_PAYLOAD_BYTES
 
 MAX_REQUEST_BYTES = 2_000_000
+MAX_REPORT_BYTES = 64_000
+MAX_REPORTS_PER_MIN = 60
+REPORT_KINDS = frozenset({"progress", "status", "artifact", "note"})
 # Leave room in the event payload for the fields around the messages.
 MAX_LOGGED_MESSAGES_BYTES = MAX_PAYLOAD_BYTES - 50_000
 
@@ -114,6 +118,17 @@ def create_app(
             "rate_per_min": cred.rate_per_min,
             "budget": spend(db, cred.run_id, cred.agent_id).to_dict(),
         }
+
+    @app.post("/report")
+    async def report(request: Request, cred: Auth, db: Db):
+        """Self-reported progress from the agent, recorded with source 'agent'.
+
+        These are claims, kept apart from what the gateway itself observed (llm.*).
+        """
+        if isinstance(cred, JSONResponse):
+            return cred
+        raw = await request.body()
+        return await run_in_threadpool(_record_report, db, cred, raw)
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request, cred: Auth, db: Db):
@@ -248,6 +263,38 @@ def _complete(
     if refused:
         return JSONResponse(result.body, status_code=result.status_code)
     return _error(502, result.error or "provider error", "provider_error")
+
+
+def _record_report(db: sqlite3.Connection, cred: Credential, raw: bytes) -> JSONResponse:
+    if len(raw) > MAX_REPORT_BYTES:
+        return _error(413, f"report larger than {MAX_REPORT_BYTES} bytes", "invalid_request_error")
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return _error(400, "report is not valid JSON", "invalid_request_error")
+    if not isinstance(body, dict) or body.get("kind") not in REPORT_KINDS:
+        return _error(400, f"'kind' must be one of {sorted(REPORT_KINDS)}", "invalid_request_error")
+    data = body.get("data", {})
+    if not isinstance(data, dict):
+        return _error(400, "'data' must be a JSON object", "invalid_request_error")
+    since = (datetime.now(UTC) - timedelta(minutes=1)).isoformat(timespec="milliseconds")
+    recent = db.execute(
+        "SELECT COUNT(*) FROM events WHERE run_id = ? AND agent_id = ? AND type = 'agent.report'"
+        " AND ts > ?",
+        (cred.run_id, cred.agent_id, since.replace("+00:00", "Z")),
+    ).fetchone()[0]
+    if recent >= MAX_REPORTS_PER_MIN:
+        return _error(429, f"at most {MAX_REPORTS_PER_MIN} reports per minute", "rate_limit_error")
+    append_event(
+        db,
+        experiment_id=cred.experiment_id,
+        run_id=cred.run_id,
+        agent_id=cred.agent_id,
+        source="agent",
+        type="agent.report",
+        payload={"kind": body["kind"], "data": data},
+    )
+    return JSONResponse({"ok": True})
 
 
 def _validate(body: Any) -> str | None:

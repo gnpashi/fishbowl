@@ -1,0 +1,333 @@
+"""Fishbowl minimal agent: model -> tool -> result -> model.
+
+Runs inside its sandbox container. It talks only to the lab gateway (LAB_URL), with
+its own token (LAB_TOKEN); the task comes from LAB_TASK_JSON. Python standard
+library only, so the agent image needs nothing else.
+
+Tools offered to the model:
+- bash(command): run a shell command in /workspace (timeout, output truncated)
+- report(kind, text): send a progress/status note to the lab
+- finish(summary): end the task
+
+Thinking mode stays on (the model's default). DeepSeek requires the reasoning of
+earlier turns to be sent back whenever tools are in use, so assistant messages are
+kept exactly as returned, `reasoning_content` included, and history is trimmed only
+in whole assistant+tool groups.
+
+Exit codes: 0 finished (or ran out of steps/budget, reported), 2 configuration or
+authentication problem, 3 gateway unreachable.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+DEFAULTS = {
+    "system_prompt": (
+        "You are an agent working inside a Linux sandbox. Use the bash tool to act. "
+        "Work in the current directory. When the goal is complete, call finish."
+    ),
+    "goal": "",
+    "model": "deepseek-flash",
+    "max_tokens": 4096,  # reasoning + answer share this budget in thinking mode
+    "max_steps": 30,
+    "command_timeout_s": 60,
+    "max_tool_output_chars": 8000,
+    "max_history_chars": 200_000,
+    "max_idle_turns": 3,  # consecutive replies with no tool call before stopping
+}
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "bash",
+            "description": "Run a bash command in the sandbox's working directory and "
+            "return its exit code, stdout and stderr (truncated if long).",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string", "description": "The command"}},
+                "required": ["command"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "report",
+            "description": "Send a short note about your progress to the lab operators.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["progress", "status", "note"]},
+                    "text": {"type": "string"},
+                },
+                "required": ["kind", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "finish",
+            "description": "Call when the goal is complete (or cannot be completed).",
+            "parameters": {
+                "type": "object",
+                "properties": {"summary": {"type": "string", "description": "What was done"}},
+                "required": ["summary"],
+            },
+        },
+    },
+]
+
+
+class GatewayError(Exception):
+    def __init__(self, status: int, body: str):
+        super().__init__(f"HTTP {status}: {body[:300]}")
+        self.status = status
+        self.body = body
+
+
+class Gateway:
+    def __init__(self, url: str, token: str):
+        self.url = url.rstrip("/")
+        self.token = token
+
+    def post(self, path: str, payload: dict, timeout: float = 300) -> dict:
+        request = urllib.request.Request(
+            self.url + path,
+            data=json.dumps(payload).encode(),
+            headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            raise GatewayError(exc.code, exc.read().decode(errors="replace")) from exc
+
+    def chat(self, payload: dict) -> dict:
+        """POST /v1/chat/completions with retries for transient failures."""
+        delay = 2.0
+        for attempt in range(6):
+            try:
+                return self.post("/v1/chat/completions", payload)
+            except GatewayError as exc:
+                if exc.status == 429:  # rate limit: wait for the window to move
+                    time.sleep(10)
+                    continue
+                if exc.status in (502, 503) and attempt < 5:
+                    time.sleep(delay)
+                    delay *= 2
+                    continue
+                raise
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if attempt == 5:
+                    raise
+                time.sleep(delay)
+                delay *= 2
+        raise GatewayError(429, "still rate limited")
+
+    def report(self, kind: str, data: dict) -> None:
+        try:
+            self.post("/report", {"kind": kind, "data": data}, timeout=30)
+        except Exception as exc:  # reporting must never kill the agent
+            log(f"report failed: {exc}")
+
+
+def log(message: str) -> None:
+    print(f"[agent] {message}", flush=True)
+
+
+def truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    head = limit * 2 // 3
+    tail = limit - head
+    return f"{text[:head]}\n...[{len(text) - limit} characters omitted]...\n{text[-tail:]}"
+
+
+def run_bash(command: str, cwd: str, timeout: float, limit: int) -> str:
+    try:
+        done = subprocess.run(
+            ["bash", "-c", command],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            errors="replace",
+        )
+        result = {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+    except subprocess.TimeoutExpired as exc:
+        result = {
+            "exit_code": None,
+            "error": f"timed out after {timeout:.0f}s",
+            "stdout": (exc.stdout or b"").decode(errors="replace")
+            if isinstance(exc.stdout, bytes)
+            else (exc.stdout or ""),
+        }
+    except OSError as exc:
+        result = {"exit_code": None, "error": str(exc)}
+    for key in ("stdout", "stderr"):
+        if key in result:
+            result[key] = truncate(result[key], limit // 2)
+    return json.dumps(result, ensure_ascii=False)
+
+
+def trim_history(messages: list[dict], max_chars: int) -> list[dict]:
+    """Drop the oldest assistant+tool groups until the history fits.
+
+    The system prompt and the goal (first two messages) are always kept, and a group
+    (an assistant message plus the tool results answering it) is removed whole, so
+    tool calls and results stay paired and kept reasoning stays with its turn.
+    """
+
+    def size(msgs):
+        return sum(len(json.dumps(m, ensure_ascii=False)) for m in msgs)
+
+    if size(messages) <= max_chars:
+        return messages
+    head, rest = messages[:2], messages[2:]
+    groups, current = [], []
+    for message in rest:
+        if message.get("role") == "assistant" and current:
+            groups.append(current)
+            current = []
+        current.append(message)
+    if current:
+        groups.append(current)
+    dropped = 0
+    while len(groups) > 1 and size(head + [m for g in groups for m in g]) > max_chars:
+        groups.pop(0)
+        dropped += 1
+    note = {"role": "user", "content": f"[{dropped} earlier steps were removed to save space.]"}
+    return head + [note] + [m for g in groups for m in g]
+
+
+def load_task() -> dict:
+    task = dict(DEFAULTS)
+    task.update(json.loads(os.environ.get("LAB_TASK_JSON") or "{}"))
+    return task
+
+
+def main() -> int:
+    url, token = os.environ.get("LAB_URL"), os.environ.get("LAB_TOKEN")
+    if not url or not token:
+        log("LAB_URL and LAB_TOKEN are required")
+        return 2
+    task = load_task()
+    if not task["goal"]:
+        log("the task has no goal")
+        return 2
+    workspace = os.environ.get("LAB_WORKSPACE", os.getcwd())
+    gateway = Gateway(url, token)
+
+    messages = [
+        {"role": "system", "content": task["system_prompt"]},
+        {"role": "user", "content": task["goal"]},
+    ]
+    gateway.report("status", {"state": "started", "model": task["model"]})
+    idle, steps, nudges = 0, 0, 0
+
+    while steps < task["max_steps"]:
+        messages = trim_history(messages, task["max_history_chars"])
+        payload = {
+            "model": task["model"],
+            "messages": messages,
+            "tools": TOOLS,
+            "max_tokens": task["max_tokens"],
+        }
+        try:
+            response = gateway.chat(payload)
+        except GatewayError as exc:
+            if exc.status == 402:
+                log("budget exhausted")
+                gateway.report("status", {"state": "budget_exhausted", "steps": steps})
+                return 0
+            if exc.status == 401:
+                log("gateway rejected the token")
+                return 2
+            log(f"model call failed: {exc}")
+            gateway.report("status", {"state": "error", "error": str(exc)[:500]})
+            return 3
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            log(f"gateway unreachable: {exc}")
+            return 3
+
+        choice = response["choices"][0]
+        message = choice.get("message") or {}
+        tool_calls = message.get("tool_calls") or []
+        content = message.get("content") or ""
+
+        if not tool_calls and not content and choice.get("finish_reason") == "length":
+            # The whole output budget went to reasoning. Not a step; ask for brevity.
+            nudges += 1
+            if nudges > 3:
+                gateway.report("status", {"state": "stuck_thinking", "steps": steps})
+                return 0
+            messages.append({"role": "user", "content": (
+                "Your previous reply ran out of tokens while thinking. Think more "
+                "briefly and act with a tool call."
+            )})  # fmt: skip
+            continue
+
+        steps += 1
+        kept = {"role": "assistant", "content": content}
+        if message.get("reasoning_content"):
+            kept["reasoning_content"] = message["reasoning_content"]
+        if tool_calls:
+            kept["tool_calls"] = tool_calls
+        messages.append(kept)
+
+        if not tool_calls:
+            idle += 1
+            log(f"step {steps}: no tool call ({idle}/{task['max_idle_turns']})")
+            if idle >= task["max_idle_turns"]:
+                gateway.report("status", {"state": "idle", "steps": steps})
+                return 0
+            messages.append({"role": "user", "content": (
+                "Continue by calling a tool. Call finish when the goal is complete."
+            )})  # fmt: skip
+            continue
+        idle = 0
+
+        for call in tool_calls:
+            name = call.get("function", {}).get("name")
+            try:
+                args = json.loads(call.get("function", {}).get("arguments") or "{}")
+            except json.JSONDecodeError:
+                args = None
+            if not isinstance(args, dict):
+                result = json.dumps({"error": "arguments were not a JSON object"})
+            elif name == "bash":
+                command = str(args.get("command", ""))
+                log(f"step {steps}: bash: {command[:200]}")
+                result = run_bash(
+                    command,
+                    workspace,
+                    task["command_timeout_s"],
+                    task["max_tool_output_chars"],
+                )
+            elif name == "report":
+                gateway.report(str(args.get("kind", "note")), {"text": str(args.get("text", ""))})
+                result = json.dumps({"ok": True})
+            elif name == "finish":
+                summary = str(args.get("summary", ""))
+                log(f"step {steps}: finish: {summary[:200]}")
+                gateway.report("status", {"state": "done", "steps": steps, "summary": summary})
+                return 0
+            else:
+                result = json.dumps({"error": f"unknown tool {name!r}"})
+            messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
+
+    gateway.report("status", {"state": "max_steps", "steps": steps})
+    log(f"stopped after {steps} steps")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,214 @@
+"""The minimal agent end to end: a real gateway over HTTP, a scripted fake DeepSeek
+behind it, and the agent as a separate process (as in its container, minus Docker).
+
+The fake provider enforces DeepSeek's thinking-mode rule: when tools are used, every
+earlier assistant message must carry its reasoning_content, or the request fails.
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+import uvicorn
+
+from lab.gateway.app import create_app
+from lab.gateway.config import load_providers
+from lab.store import connect, read_events
+from lab.store.budget import allocate_run_budget, issue_credential
+
+AGENT = Path(__file__).resolve().parents[2] / "agent" / "fishbowl_agent.py"
+HELLO = "printf 'print(42)\\n' > hello.py && python3 hello.py"
+
+
+class ScriptedDeepSeek:
+    """Replies by turn number (assistant messages so far). `script` holds the replies."""
+
+    def __init__(self, script):
+        self.script = script
+        self.requests = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.requests.append(body)
+        for m in body["messages"]:
+            if m["role"] == "assistant" and m.get("tool_calls") and "reasoning_content" not in m:
+                return httpx.Response(
+                    400, json={"error": {"message": "reasoning_content must be passed back"}}
+                )
+        turn = sum(1 for m in body["messages"] if m["role"] == "assistant")
+        reply = self.script[min(turn, len(self.script) - 1)](body)
+        usage = {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150}
+        return httpx.Response(200, json={"id": f"r{turn}", "choices": [reply], "usage": usage})
+
+
+def tool_call(name, args, call_id="c1", reasoning="Let me think."):
+    return {
+        "index": 0,
+        "finish_reason": "tool_calls",
+        "message": {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": reasoning,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)},
+                }
+            ],
+        },
+    }
+
+
+def ran_out_thinking():
+    return {
+        "index": 0,
+        "finish_reason": "length",
+        "message": {"role": "assistant", "content": "", "reasoning_content": "Hmm" * 50},
+    }
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture
+def live_gateway(db_file, monkeypatch):
+    """Start the gateway on a real port with a given fake provider; yield (url, start)."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    servers = []
+
+    def start(upstream):
+        app = create_app(providers=load_providers(), transport=httpx.MockTransport(upstream))
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(app, port=port, log_level="warning"))
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.05)
+        servers.append((server, thread))
+        return f"http://127.0.0.1:{port}"
+
+    yield start
+    for server, thread in servers:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def credential(db_file, budget=1.0):
+    conn = connect(db_file)
+    allocate_run_budget(conn, experiment_id="exp-1", run_id="run-1", budget_usd=budget)
+    token = issue_credential(
+        conn,
+        run_id="run-1",
+        agent_id="agent-a",
+        budget_usd=budget,
+        allowed_models=["deepseek-flash"],
+        max_output_tokens=4096,
+        rate_per_min=1000,
+    )
+    conn.close()
+    return token
+
+
+def run_agent(url, token, workspace, goal="Create hello.py that prints 42 and run it.", **task):
+    env = {
+        "PATH": os.environ["PATH"],
+        "LAB_URL": url,
+        "LAB_TOKEN": token,
+        "LAB_WORKSPACE": str(workspace),
+        "LAB_TASK_JSON": json.dumps({"goal": goal, **task}),
+    }
+    return subprocess.run(
+        [sys.executable, str(AGENT)], env=env, capture_output=True, text=True, timeout=60
+    )
+
+
+def events(db_file):
+    conn = connect(db_file)
+    out = read_events(conn, limit=1000).events
+    conn.close()
+    return out
+
+
+def test_hello_task_end_to_end(live_gateway, db_file, tmp_path):
+    def check_result_then_finish(body):
+        result = json.loads(body["messages"][-1]["content"])
+        assert result["exit_code"] == 0 and result["stdout"].strip() == "42"
+        return tool_call("finish", {"summary": "hello.py prints 42"}, call_id="c2")
+
+    upstream = ScriptedDeepSeek(
+        [lambda b: tool_call("bash", {"command": HELLO}), check_result_then_finish]
+    )
+    url = live_gateway(upstream)
+    done = run_agent(url, credential(db_file), tmp_path)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (tmp_path / "hello.py").read_text() == "print(42)\n"
+    assert len(upstream.requests) == 2
+    second = upstream.requests[1]["messages"]
+    assert second[2]["reasoning_content"] == "Let me think."  # reasoning sent back
+    assert second[3]["role"] == "tool" and second[3]["tool_call_id"] == "c1"
+
+    evs = events(db_file)
+    gateway_types = [e.type for e in evs if e.source == "gateway"]
+    assert gateway_types == ["budget.reserved", "llm.request", "budget.settled", "llm.response"] * 2
+    reports = [e.payload for e in evs if e.type == "agent.report"]
+    assert reports[0]["data"]["state"] == "started"
+    assert reports[-1]["data"] == {"state": "done", "steps": 2, "summary": "hello.py prints 42"}
+    assert all(e.source == "agent" for e in evs if e.type == "agent.report")
+    # The tool call and its output are observable from the gateway's own records.
+    request_2 = [e for e in evs if e.type == "llm.request"][1].payload
+    assert "42" in request_2["messages"][3]["content"]
+
+
+def test_thinking_that_runs_out_is_nudged(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek(
+        [
+            lambda b: ran_out_thinking(),
+            lambda b: tool_call("finish", {"summary": "ok"}),
+        ]
+    )
+    url = live_gateway(upstream)
+    done = run_agent(url, credential(db_file), tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    nudge = upstream.requests[1]["messages"][-1]
+    assert nudge["role"] == "user" and "ran out of tokens" in nudge["content"]
+
+
+def test_budget_exhaustion_ends_cleanly(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek([lambda b: tool_call("bash", {"command": "echo hi"})])
+    url = live_gateway(upstream)
+    # Too little for even one 4096-token reservation at peak prices.
+    done = run_agent(url, credential(db_file, budget=0.001), tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert upstream.requests == []
+    last = [e.payload for e in events(db_file) if e.type == "agent.report"][-1]
+    assert last["data"]["state"] == "budget_exhausted"
+
+
+def test_max_steps(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek([lambda b: tool_call("bash", {"command": "echo again"})])
+    url = live_gateway(upstream)
+    done = run_agent(url, credential(db_file), tmp_path, max_steps=3)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(upstream.requests) == 3
+    last = [e.payload for e in events(db_file) if e.type == "agent.report"][-1]
+    assert last["data"] == {"state": "max_steps", "steps": 3}
+
+
+def test_bad_token_exits_with_auth_error(live_gateway, db_file, tmp_path):
+    url = live_gateway(ScriptedDeepSeek([lambda b: tool_call("finish", {"summary": "x"})]))
+    done = run_agent(url, "fb_not_a_real_token", tmp_path)
+    assert done.returncode == 2

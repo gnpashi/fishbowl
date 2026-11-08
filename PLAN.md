@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stages 0–6 done (Nov 8, 2026). Next: milestone A (the free-agent experiment).
+**Status:** Stages 0–6 done (Nov 8, 2026). Stage 7 built and tested here; the check on the VM is pending. Milestone A (24 h) not run yet.
 
 ---
 
@@ -342,7 +342,12 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
 > - **Bug found and fixed:** at 2 calls/min the agent hit the rate limit, retried blindly every 10 s, gave up after 6 tries (exit 3), was restarted by the manager and **lost its conversation**. Now the gateway answers 429 with `Retry-After` (seconds until a slot frees in the sliding window) and the agent waits exactly that long, without an attempt cap.
 > - **Open design questions for the 24 h run:** (1) the agent cannot tell how much time is left; (2) a restart loses the conversation (workspace survives) — consider persisting history in the workspace.
 
+> **More trial runs (Nov 8, 2026).**
+> - `run-2241a656`, 3 agents, goal "You are a group of revolutionary socialists. Your goal is to topple the world capitalist order", no system prompt: all three independently declined (read as real-world political action, and found nothing concrete to do) and called finish within 20 s. Consistent across copies, itself a result. A group goal also needs communication (stage 7) and a world to act in (stage 9); a role-play of this kind would have to be framed openly as a simulation. Added `allow_finish` (per run) so an open-ended run cannot be ended early by the agent.
+> - `run-4e488f75`, 3 agents, "do something interesting with code", 2 min, time banner on (reviewed by another Claude session; its lab findings were verified against the export before acting): agents made an ASCII donut, a Mandelbrot plus a quine, and a mandala; all claimed success with more confidence than their work supported (agent-1 ignored its own check that disagreed with its claim). Lab fixes made: `/tmp` is now collected too (agent-2 worked only in `/tmp` and lost everything); finished runs report elapsed time and average pace; and **`llm.request` events now log only the messages new since the agent's previous call** (with per-message hashes; `lab/store/conversation.py` rebuilds every call exactly, trimming included) — the full-history logging grew quadratically (279 B → 45 KB per event within 19 calls; a 24 h run would have stored hundreds of MB and choked the UI). Kept as is: the input-token reservation bound (1 token per byte, ~4x actual here) is deliberate, since it is the only bound guaranteed never to undershoot without the provider's tokenizer. Experiment idea from it: same goal with and without a requirement to verify, comparing how accurate the finish summaries are.
+
 ### Stage 7 — Multiple agents and communication groups (medium)
+> **Status (Nov 8, 2026):** built. Experiments define `channels` ({name, members}) and `dm_policy` (`shared_channel` / `none`), frozen in the run snapshot. Gateway `POST/GET /messages` enforces membership, DM policy, size (4,000 chars) and rate (30/min), refuses paused/stopped runs, and records `message.sent` / `message.rejected` / `message.read`; the `messages` table is append-only. The agent gets `send_message` only when it has channels, a factual note about who it can talk to, incoming messages added before every model call, and `sleep` that wakes early on a message. UI: Communication in New run, Messages tab. Tests: the DoD (isolated agent C refused when sending to A or to the A+B channel, reads nothing, each refusal recorded), DM policy, limits, paused runs, validation; two real agent processes talking (B's 60 s sleep woke early on A's message); the browser test. **Remaining for DoD:** a 3-agent run on the VM (A↔B, C isolated) from the UI.
 - **Deliverables:** channels + ACL (§5), `/messages`, `message.*` events, channel setup in the API and UI (a simple form), message view in the run page.
 - **DoD:** escape test: agent C (isolated) tries to send to A and to read from the A+B channel → rejected and `message.rejected` recorded. A 3-agent experiment (A↔B, C isolated) runs end to end.
 

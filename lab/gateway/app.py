@@ -28,7 +28,7 @@ from lab.gateway import messages
 from lab.gateway.config import ProvidersConfig, load_providers
 from lab.gateway.pricing import actual_nusd, input_tokens_upper_bound, reservation_nusd
 from lab.gateway.providers import call_provider
-from lab.store import append_event, connect, migrate
+from lab.store import append_event, connect, conversation, migrate
 from lab.store.budget import (
     BudgetExceeded,
     Credential,
@@ -224,7 +224,7 @@ def _complete(
                 "params": {
                     k: v for k, v in upstream_body.items() if k not in ("messages", "model")
                 },
-                **_loggable_messages(upstream_body.get("messages")),
+                **_loggable_messages(db, cred, upstream_body.get("messages")),
             },
         )
     except RateLimited as exc:
@@ -358,24 +358,29 @@ def _validate(body: Any) -> str | None:
     return None
 
 
-def _loggable_messages(messages: Any) -> dict[str, Any]:
-    """The messages for the llm.request event, shortened if they would not fit."""
-    encoded = json.dumps(messages, ensure_ascii=False)
-    if len(encoded.encode("utf-8")) <= MAX_LOGGED_MESSAGES_BYTES:
-        return {"messages": messages}
-    tail, size = [], 0
-    for message in reversed(messages):
-        item = json.dumps(message, ensure_ascii=False)
-        if size + len(item.encode("utf-8")) > MAX_LOGGED_MESSAGES_BYTES // 2:
-            break
-        tail.insert(0, message)
-        size += len(item.encode("utf-8"))
-    return {
-        "messages": tail,
-        "messages_truncated": True,
-        "message_count": len(messages),
-        "messages_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
-    }
+def _loggable_messages(db: sqlite3.Connection, cred: Credential, messages: Any) -> dict[str, Any]:
+    """The conversation for the llm.request event: only what is new since this agent's
+    previous call (see lab.store.conversation), cut if it still would not fit."""
+    previous = db.execute(
+        "SELECT payload FROM events WHERE run_id = ? AND agent_id = ? AND type = 'llm.request'"
+        " ORDER BY id DESC LIMIT 1",
+        (cred.run_id, cred.agent_id),
+    ).fetchone()
+    previous_hashes = json.loads(previous[0]).get("message_hashes", []) if previous else []
+    logged = conversation.delta(previous_hashes, messages)
+    encoded = json.dumps(logged["new_messages"], ensure_ascii=False)
+    if len(encoded.encode("utf-8")) > MAX_LOGGED_MESSAGES_BYTES:
+        tail, size = [], 0
+        for message in reversed(logged["new_messages"]):
+            item = len(json.dumps(message, ensure_ascii=False).encode("utf-8"))
+            if size + item > MAX_LOGGED_MESSAGES_BYTES // 2:
+                break
+            tail.insert(0, message)
+            size += item
+        logged["new_messages"] = tail
+        logged["new_messages_truncated"] = True
+        logged["new_messages_sha256"] = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    return logged
 
 
 def _provider_error_message(body: dict[str, Any] | None) -> str:

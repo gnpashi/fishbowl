@@ -76,10 +76,10 @@ def _seed_conversation(db_file, run):
     _gateway_event(conn, run["id"], "llm.response",
                    {"_exp": exp, "choices": [{"message": assistant, "finish_reason": "tool_calls"}],
                     "usage": usage, "actual_usd": 0.00006})  # fmt: skip
-    history = [system, goal, assistant, result]
     _gateway_event(conn, run["id"], "llm.request",
                    {"_exp": exp, "model": "deepseek-flash", "max_tokens": 4096,
-                    "messages": history, "reserved_usd": 0.001})  # fmt: skip
+                    "kept_messages": 2, "new_messages": [assistant, result],
+                    "message_count": 4, "reserved_usd": 0.001})  # fmt: skip
     _gateway_event(conn, run["id"], "message.sent",
                    {"_exp": exp, "message_id": 1, "from": "a", "channel": "team",
                     "text": INJECTIONS["message"]})  # fmt: skip

@@ -96,6 +96,7 @@ def test_escape_checks(escape_results):
         "process limit",
         "memory limit",
         "workspace collected",
+        "/tmp collected",
         "nothing left behind",
     ],
 )

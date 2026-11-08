@@ -421,3 +421,21 @@ def test_session_end_and_time_left_option_reach_the_agent(manager, runner, clock
     task = runner.containers[(run_id, "a")]["spec"].task
     assert task["show_time_left"] is True
     assert task["ends_at"] == int(clock.now) + 600
+
+
+def test_finished_run_reports_its_length_and_average_pace(manager, runner, clock, db_file):
+    spec_id = manager.create_spec("w", {"goal": "x", "budget_usd": 1.0})["id"]
+    exp = manager.create_experiment("e", [{"agent_id": "a", "spec_id": spec_id}], 3600, 1.0)
+    run_id = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    conn = connect(db_file)
+    cred = lookup_credential(conn, runner.token(run_id, "a"))
+    rid = reserve(conn, cred, request_id="r", amount_nusd=100_000_000, event_payload={})
+    settle(conn, cred, reservation_id=rid, request_id="r", amount_nusd=100_000_000,
+           event_type="llm.response", event_payload={})  # fmt: skip
+    conn.close()
+    run = manager.stop(run_id)
+    assert run["state"] == "finished"
+    assert run["elapsed_s"] is not None and run["elapsed_s"] >= 0
+    if run["elapsed_s"] > 0:
+        assert run["burn"]["final"] is True and run["burn"]["usd_per_hour"] > 0

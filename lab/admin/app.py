@@ -444,13 +444,13 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
                 page = read_events(conn, since=cursor, limit=MAX_PAGE, run_id=run_id)
                 for event in page.events:
                     lines.append(json.dumps(event.to_dict(), ensure_ascii=False))
-                    artifact = (
-                        event.payload.get("artifact")
-                        if event.type == "agent.container_exited"
-                        else None
-                    )
-                    if isinstance(artifact, dict) and artifact.get("path"):
-                        artifacts.append(artifact["path"])
+                    if event.type == "agent.container_exited":
+                        found = event.payload.get("artifacts") or {
+                            "workspace": event.payload.get("artifact")
+                        }
+                        for artifact in found.values():
+                            if isinstance(artifact, dict) and artifact.get("path"):
+                                artifacts.append(artifact["path"])
                 if len(page.events) < MAX_PAGE:
                     break
                 cursor = page.next_cursor

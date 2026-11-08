@@ -174,7 +174,8 @@ def test_successful_call_is_reserved_settled_and_logged(gateway, db_file, upstre
     assert settled["actual_usd"] == pytest.approx(expected, abs=1e-9)  # rounded up to 1 nUSD
     assert settled["actual_usd"] < settled["reserved_usd"]
     request_event = next(e for e in events(db_file) if e.type == "llm.request").payload
-    assert request_event["messages"] == [{"role": "user", "content": "hello"}]
+    assert request_event["new_messages"] == [{"role": "user", "content": "hello"}]
+    assert request_event["kept_messages"] == 0 and request_event["message_count"] == 1
 
     s = agent_spend(db_file)
     assert s.open_reserved_nusd == 0

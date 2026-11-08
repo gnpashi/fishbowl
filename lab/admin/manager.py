@@ -20,6 +20,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,10 @@ class ManagerError(Exception):
     def __init__(self, message: str, status: int = 409):
         super().__init__(message)
         self.status = status
+
+
+def _parse_ts(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def _new_id(prefix: str) -> str:
@@ -345,7 +350,14 @@ class Manager:
             conn.close()
         started_ms = row["started_ms"]
         active = started_ms and row["state"] not in ("finished", "failed")
-        elapsed = round(self.clock() - started_ms / 1000, 1) if active else None
+        if active:
+            elapsed = round(self.clock() - started_ms / 1000, 1)
+        elif row["started_at"] and row["ended_at"]:  # finished: its whole length
+            elapsed = round(
+                (_parse_ts(row["ended_at"]) - _parse_ts(row["started_at"])).total_seconds(), 1
+            )
+        else:
+            elapsed = None
         duration_s = json.loads(row["snapshot"])["experiment"]["config"]["duration_s"]
         return {
             "id": row["id"],
@@ -358,7 +370,7 @@ class Manager:
             "elapsed_s": elapsed,
             "duration_s": duration_s,
             "budget": budget,
-            "burn": self._burn(budget, elapsed, duration_s),
+            "burn": self._burn(budget, elapsed, duration_s, final=not active),
             "agents": [
                 {
                     "agent_id": a["agent_id"],
@@ -376,12 +388,17 @@ class Manager:
         return json.loads(self._run_row(run_id)["snapshot"])
 
     @staticmethod
-    def _burn(budget, elapsed, duration_s) -> dict[str, Any] | None:
+    def _burn(budget, elapsed, duration_s, final: bool = False) -> dict[str, Any] | None:
         """Spending pace of an active run, and whether the budget outlasts the time left.
 
         Needs a minute of history to mean anything. `budget_lasts_s` is how long the
         remaining budget lasts at the average pace so far.
         """
+        if final:  # a finished run: just its average pace
+            if not budget or not elapsed:
+                return None
+            return {"usd_per_hour": round(budget["spent_usd"] / (elapsed / 3600), 6),
+                    "final": True}  # fmt: skip
         if not budget or not elapsed or elapsed < 60:
             return None
         used = budget["spent_usd"] + budget["reserved_usd"]

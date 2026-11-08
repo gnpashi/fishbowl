@@ -322,6 +322,10 @@ async function runView(runId) {
   function burnCard(burn) {
     if (!burn) return el("div", { class: "card" }, el("div", { class: "label" }, "Pace"),
       el("div", { class: "muted" }, "after the first minute"));
+    if (burn.final) return el("div", { class: "card", "data-burn": "" },
+      el("div", { class: "label" }, "Pace"),
+      el("div", { class: "value" }, `${usd(burn.usd_per_hour)}/h`),
+      el("div", { class: "muted" }, "average over the run"));
     const lasts = burn.budget_lasts_s;
     return el("div", { class: `card${burn.budget_runs_out_first ? " warn" : ""}`, "data-burn": "" },
       el("div", { class: "label" }, "Pace"),
@@ -354,7 +358,8 @@ async function runView(runId) {
     let goal = null;
     for (const e of mine) {
       if (e.type !== "llm.request") continue;
-      const messages = e.payload.messages || [];
+      // Each request logs only its new messages (older events: the full list).
+      const messages = e.payload.new_messages || e.payload.messages || [];
       if (goal === null) goal = messages.find((m) => m.role === "user");
       for (const m of messages) if (m.role === "tool") results[m.tool_call_id] = m.content;
     }
@@ -454,7 +459,7 @@ async function runView(runId) {
     const p = e.payload;
     switch (e.type) {
       case "run.state_changed": return `${p.from ?? "∅"} → ${p.to} (${p.reason})`;
-      case "llm.request": return `${p.model}, max ${p.max_tokens} tokens, ${(p.messages || []).length} messages, reserved ${usd(p.reserved_usd)}`;
+      case "llm.request": return `${p.model}, max ${p.max_tokens} tokens, ${p.message_count ?? (p.messages || []).length} messages (${(p.new_messages || p.messages || []).length} new), reserved ${usd(p.reserved_usd)}`;
       case "llm.response": {
         const m = ((p.choices || [])[0] || {}).message || {};
         const calls = (m.tool_calls || []).map((c) => (c.function || {}).name).join(", ");

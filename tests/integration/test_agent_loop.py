@@ -170,9 +170,16 @@ def test_hello_task_end_to_end(live_gateway, db_file, tmp_path):
     assert reports[0]["data"]["state"] == "started"
     assert reports[-1]["data"] == {"state": "done", "steps": 2, "summary": "hello.py prints 42"}
     assert all(e.source == "agent" for e in evs if e.type == "agent.report")
-    # The tool call and its output are observable from the gateway's own records.
-    request_2 = [e for e in evs if e.type == "llm.request"][1].payload
-    assert "42" in request_2["messages"][3]["content"]
+    # The tool call and its output are observable from the gateway's own records,
+    # which log only what is new per call yet rebuild to exactly what was sent.
+    from lab.store.conversation import reconstruct
+
+    payloads = [e.payload for e in evs if e.type == "llm.request"]
+    assert payloads[1]["kept_messages"] == 2  # system + goal not logged again
+    assert [m["role"] for m in payloads[1]["new_messages"]] == ["assistant", "tool"]
+    rebuilt = reconstruct(payloads)
+    assert rebuilt == [r["messages"] for r in upstream.requests]
+    assert "42" in rebuilt[1][3]["content"]
 
 
 def test_thinking_that_runs_out_is_nudged(live_gateway, db_file, tmp_path):

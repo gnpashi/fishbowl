@@ -285,18 +285,26 @@ def run_escape_checks(
             add("disk quota holds", None, "no XFS project quotas on this Docker host")
 
         # --- stop, collect, clean up --------------------------------------------
-        agent_a.exec_run(["sh", "-c", "echo hello > /workspace/hello.txt"], user="1000:1000")
+        agent_a.exec_run(
+            ["sh", "-c", "echo hello > /workspace/hello.txt; echo scratch > /tmp/scratch.txt"],
+            user="1000:1000",
+        )
         result_a = runner.stop(run_id, "a", timeout=2)
         runner.kill(run_id, "b")
-        artifact = result_a.get("artifact") or {}
-        names = []
-        if artifact.get("path"):
+
+        def archived(artifact):
+            if not (artifact or {}).get("path"):
+                return []
             with (
                 open(artifact["path"], "rb") as fh,
                 tarfile.open(fileobj=io.BytesIO(fh.read())) as tar,
             ):
-                names = tar.getnames()
+                return tar.getnames()
+
+        names = archived(result_a.get("artifact"))
         add("workspace collected on stop", "workspace/hello.txt" in names, f"{names[:5]}")
+        tmp_names = archived((result_a.get("artifacts") or {}).get("tmp"))
+        add("/tmp collected on stop", "tmp/scratch.txt" in tmp_names, f"{tmp_names[:5]}")
         leftovers = client.containers.list(all=True, filters={"label": f"{LABEL_RUN}={run_id}"})
         leftover_nets = client.networks.list(filters={"label": f"{LABEL_RUN}={run_id}"})
         add("nothing left behind", not leftovers and not leftover_nets,

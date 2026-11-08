@@ -219,7 +219,9 @@ class DockerRunner:
             else:
                 container.stop(timeout=timeout)
         state = self.client.api.inspect_container(container.id)["State"]
-        artifact = self._collect_workspace(container, run_id, agent_id)
+        # /workspace is the agent's place, but agents also leave work in /tmp; keep both.
+        artifact = self._collect(container, run_id, agent_id, WORKSPACE, "workspace")
+        tmp_artifact = self._collect(container, run_id, agent_id, "/tmp", "tmp")
         container.remove(force=True)
         self._remove_network_by_name(resource_name(run_id, agent_id))
         result = {
@@ -228,6 +230,7 @@ class DockerRunner:
             "exit_code": state.get("ExitCode"),
             "oom_killed": state.get("OOMKilled", False),
             "artifact": artifact,
+            "artifacts": {"workspace": artifact, "tmp": tmp_artifact},
         }
         self._event(labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.container_exited", result)
         return result
@@ -356,21 +359,23 @@ class DockerRunner:
             raise RunnerError(f"no container for run {run_id} agent {agent_id}")
         return container
 
-    def _collect_workspace(self, container, run_id: str, agent_id: str) -> dict[str, Any] | None:
-        """Copy /workspace out of the (stopped) container as a tar file."""
+    def _collect(
+        self, container, run_id: str, agent_id: str, path: str, label: str
+    ) -> dict[str, Any] | None:
+        """Copy a directory out of the (stopped) container as a tar file."""
         target_dir = self.artifacts_dir / run_id
         target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f"{agent_id}-workspace.tar"
+        target = target_dir / f"{agent_id}-{label}.tar"
         digest, size = hashlib.sha256(), 0
         try:
-            stream, _stat = container.get_archive(WORKSPACE)
+            stream, _stat = container.get_archive(path)
             with open(target, "wb") as fh:
                 for chunk in stream:
                     fh.write(chunk)
                     digest.update(chunk)
                     size += len(chunk)
         except (APIError, NotFound) as exc:
-            return {"error": f"could not collect {WORKSPACE}: {type(exc).__name__}"}
+            return {"error": f"could not collect {path}: {type(exc).__name__}"}
         return {"path": str(target), "sha256": digest.hexdigest(), "bytes": size}
 
     def _remove_network_by_name(self, name: str) -> None:

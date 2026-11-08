@@ -258,12 +258,22 @@ def run_bash(command: str, cwd: str, timeout: float, limit: int) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
+TRIM_NOTE = "[Earlier steps were removed to save space.]"
+TRIM_TO = 0.5  # once over the limit, trim to this share of it
+
+
 def trim_history(messages: list[dict], max_chars: int) -> list[dict]:
-    """Drop the oldest assistant+tool groups until the history fits.
+    """Drop the oldest assistant+tool groups once the history is over `max_chars`.
 
     The system prompt and the goal (first two messages) are always kept, and a group
     (an assistant message plus the tool results answering it) is removed whole, so
     tool calls and results stay paired and kept reasoning stays with its turn.
+
+    Trimming goes down to half the limit, not just under it: the history then stays the
+    same from its start for many calls before the next trim. Trimming one step per call
+    changed the start of every request, which defeated the provider's prompt cache
+    (cached input costs ~2% of uncached) and the lab's log of only new messages.
+    The note left in place of the removed steps never changes, for the same reason.
     """
 
     def size(msgs):
@@ -271,7 +281,10 @@ def trim_history(messages: list[dict], max_chars: int) -> list[dict]:
 
     if size(messages) <= max_chars:
         return messages
-    head, rest = messages[:2], messages[2:]
+    head = messages[:2]
+    rest = [
+        m for m in messages[2:] if not (m.get("role") == "user" and m.get("content") == TRIM_NOTE)
+    ]
     groups, current = [], []
     for message in rest:
         if message.get("role") == "assistant" and current:
@@ -280,11 +293,12 @@ def trim_history(messages: list[dict], max_chars: int) -> list[dict]:
         current.append(message)
     if current:
         groups.append(current)
-    dropped = 0
-    while len(groups) > 1 and size(head + [m for g in groups for m in g]) > max_chars:
+    note = {"role": "user", "content": TRIM_NOTE}
+    target = max_chars * TRIM_TO
+    while len(groups) > 1 and size(head + [note] + [m for g in groups for m in g]) > target:
         groups.pop(0)
-        dropped += 1
-    note = {"role": "user", "content": f"[{dropped} earlier steps were removed to save space.]"}
+    while groups and groups[0][0].get("role") != "assistant" and len(groups) > 1:
+        groups.pop(0)  # never start with tool results or messages whose turn is gone
     return head + [note] + [m for g in groups for m in g]
 
 

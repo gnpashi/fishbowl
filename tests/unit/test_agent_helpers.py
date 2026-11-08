@@ -38,6 +38,26 @@ def test_trim_keeps_head_and_whole_groups():
     assert sum(len(json.dumps(m)) for m in trimmed) <= 6000
 
 
+def test_trim_keeps_the_start_stable_between_trims():
+    """Run export run-c4682733: trimming one step per call changed the start of the
+    request on 112 of 316 calls, so the prompt cache missed (35% hits) and the full
+    history was logged again each time. Trimming to half the limit keeps the start
+    the same for many calls; the note never changes."""
+    head = [{"role": "system", "content": "s"}, {"role": "user", "content": "goal"}]
+    messages, changes, previous_start = list(head), 0, None
+    for i in range(200):
+        messages = agent.trim_history(messages + group(i), max_chars=20_000)
+        assert sum(len(json.dumps(m)) for m in messages) <= 20_000
+        start = json.dumps(messages[:4])
+        changes += start != previous_start
+        previous_start = start
+    # ~4 KB per step, 20 KB limit, trimmed to 10 KB: a trim every ~3 steps at worst,
+    # instead of one on every step once the history is full.
+    assert changes <= 200 // 2
+    notes = [m for m in messages if m.get("content") == agent.TRIM_NOTE]
+    assert len(notes) == 1 and messages[2] == notes[0]
+
+
 def test_trim_leaves_small_history_alone():
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "g"}, *group(0, 10)]
     assert agent.trim_history(messages, max_chars=10_000) is messages

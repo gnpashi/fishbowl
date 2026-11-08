@@ -86,7 +86,7 @@
   models:
     deepseek-flash:
       provider: deepseek
-      upstream: deepseek-v4-flash      # verify against GET /models
+      upstream: deepseek-flash         # verified via GET /models
       price_in_per_m: 0.14             # USD, cache miss. Verify against the official pricing page
       price_in_cached_per_m: 0.0028    # USD, cache hit. Verify
       price_out_per_m: 0.28            # USD

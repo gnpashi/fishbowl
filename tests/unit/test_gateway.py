@@ -158,7 +158,8 @@ def test_successful_call_is_reserved_settled_and_logged(gateway, db_file, upstre
 
     sent = upstream.requests[0]
     assert sent["headers"]["authorization"] == f"Bearer {SECRET}"
-    assert sent["body"]["model"] == "deepseek-v4-flash"  # lab name mapped to upstream
+    upstream_name = load_providers().models["deepseek-flash"].upstream
+    assert sent["body"]["model"] == upstream_name  # lab name mapped to the provider's name
     assert sent["body"]["stream"] is False
 
     assert types(db_file) == ["budget.reserved", "llm.request", "budget.settled", "llm.response"]
@@ -178,6 +179,15 @@ def test_successful_call_is_reserved_settled_and_logged(gateway, db_file, upstre
     assert s.open_reserved_nusd == 0
     remaining = float(response.headers["x-fishbowl-remaining-usd"])
     assert remaining == pytest.approx(s.remaining_nusd / 1e9)
+
+
+def test_lab_model_name_is_mapped_to_upstream(db_file, upstream, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", SECRET)
+    config = load_providers()
+    config.models["deepseek-flash"].upstream = "provider-side-name"
+    with TestClient(create_app(providers=config, transport=httpx.MockTransport(upstream))) as c:
+        assert chat(c, make_agent(db_file)).status_code == 200
+    assert upstream.requests[0]["body"]["model"] == "provider-side-name"
 
 
 def test_max_tokens_is_capped(gateway, db_file, upstream):

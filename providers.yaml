@@ -20,7 +20,7 @@ providers:
 models:
   deepseek-flash:
     provider: deepseek
-    upstream: deepseek-v4-flash    # TO VERIFY against GET https://api.deepseek.com/models
+    upstream: deepseek-flash       # verified 2026-11-08 via GET /models (smoke_llm)
     price_in_per_m: 0.14           # cache miss. TO VERIFY against the official pricing page
     price_in_cached_per_m: 0.0028  # cache hit. TO VERIFY
     price_out_per_m: 0.28

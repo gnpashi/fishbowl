@@ -15,6 +15,11 @@ earlier turns to be sent back whenever tools are in use, so assistant messages a
 kept exactly as returned, `reasoning_content` included, and history is trimmed only
 in whole assistant+tool groups.
 
+The conversation is saved after every step (LAB_STATE_DIR, outside the workspace),
+so if the agent crashes and the lab restarts its container, it carries on with its
+memory instead of starting over. If the task sets show_time_left, every tool result
+(and the opening message) says how much of the session is left (from ends_at).
+
 Exit codes: 0 finished (or ran out of steps/budget, reported), 2 configuration or
 authentication problem, 3 gateway unreachable.
 """
@@ -41,6 +46,8 @@ DEFAULTS = {
     "max_history_chars": 200_000,
     "max_idle_turns": 3,  # consecutive replies with no tool call before stopping
     "max_sleep_s": 3600,  # longest single sleep
+    "show_time_left": False,  # tell the model how much of the session is left
+    "ends_at": None,  # unix time the session ends (set by the lab)
 }
 
 TOOLS = [
@@ -236,6 +243,62 @@ def trim_history(messages: list[dict], max_chars: int) -> list[dict]:
     return head + [note] + [m for g in groups for m in g]
 
 
+def time_left_text(ends_at: float | None, now: float | None = None) -> str | None:
+    if not ends_at:
+        return None
+    left = max(0, int(ends_at - (time.time() if now is None else now)))
+    hours, rest = divmod(left, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m {seconds}s"
+    return f"{seconds}s"
+
+
+def with_time_left(result: str, task: dict) -> str:
+    """Add the session's remaining time to a tool result (a JSON object), if enabled."""
+    if not task.get("show_time_left"):
+        return result
+    left = time_left_text(task.get("ends_at"))
+    if left is None:
+        return result
+    try:
+        data = json.loads(result)
+    except json.JSONDecodeError:
+        return result
+    if isinstance(data, dict):
+        data["session_time_left"] = left
+        return json.dumps(data, ensure_ascii=False)
+    return result
+
+
+def state_path() -> str:
+    directory = os.environ.get("LAB_STATE_DIR") or os.path.join(
+        os.path.expanduser("~"), ".fishbowl"
+    )
+    return os.path.join(directory, "conversation.json")
+
+
+def save_state(state: dict) -> None:
+    """Write the conversation atomically (a crash mid-write leaves the old copy)."""
+    path = state_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def load_state() -> dict | None:
+    try:
+        with open(state_path(), encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return state if isinstance(state, dict) and state.get("messages") else None
+
+
 def load_task() -> dict:
     task = dict(DEFAULTS)
     task.update(json.loads(os.environ.get("LAB_TASK_JSON") or "{}"))
@@ -254,15 +317,30 @@ def main() -> int:
     workspace = os.environ.get("LAB_WORKSPACE", os.getcwd())
     gateway = Gateway(url, token)
 
-    messages = [
-        {"role": "system", "content": task["system_prompt"]},
-        {"role": "user", "content": task["goal"]},
-    ]
-    gateway.report("status", {"state": "started", "model": task["model"]})
-    idle, steps, nudges = 0, 0, 0
+    saved = load_state()
+    if saved:
+        messages = saved["messages"]
+        steps, idle, nudges = saved.get("steps", 0), saved.get("idle", 0), saved.get("nudges", 0)
+        messages.append({"role": "user", "content": (
+            "[Your session was interrupted and has restarted. Your conversation was "
+            "restored and your files are as you left them. Continue.]"
+        )})  # fmt: skip
+        gateway.report("status", {"state": "resumed", "model": task["model"], "steps": steps})
+    else:
+        goal = task["goal"]
+        left = time_left_text(task.get("ends_at")) if task.get("show_time_left") else None
+        if left:
+            goal = f"{goal}\n\n[Session time left: {left}]"
+        messages = [
+            {"role": "system", "content": task["system_prompt"]},
+            {"role": "user", "content": goal},
+        ]
+        idle, steps, nudges = 0, 0, 0
+        gateway.report("status", {"state": "started", "model": task["model"]})
 
     while steps < task["max_steps"]:
         messages = trim_history(messages, task["max_history_chars"])
+        save_state({"messages": messages, "steps": steps, "idle": idle, "nudges": nudges})
         payload = {
             "model": task["model"],
             "messages": messages,
@@ -360,7 +438,11 @@ def main() -> int:
                 return 0
             else:
                 result = json.dumps({"error": f"unknown tool {name!r}"})
+            result = with_time_left(result, task)
             messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
+        # Save the finished step too (not only before the next call), so the last step
+        # before any exit is kept.
+        save_state({"messages": messages, "steps": steps, "idle": idle, "nudges": nudges})
 
     gateway.report("status", {"state": "max_steps", "steps": steps})
     log(f"stopped after {steps} steps")

@@ -412,3 +412,12 @@ def test_export(api, manager, runner, db_file, tmp_path, monkeypatch):
     assert not any("passwd" in n for n in names)
     assert any('"run.state_changed"' in line for line in events)
     assert "providers_sha256" in snapshot
+
+
+def test_session_end_and_time_left_option_reach_the_agent(manager, runner, clock):
+    exp = make_experiment(manager, duration_s=600, show_time_left=True)
+    run_id = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    task = runner.containers[(run_id, "a")]["spec"].task
+    assert task["show_time_left"] is True
+    assert task["ends_at"] == int(clock.now) + 600

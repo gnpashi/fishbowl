@@ -72,10 +72,11 @@ SPEC_DEFAULTS: dict[str, Any] = {
     "max_idle_turns": None,
     "max_sleep_s": None,
     "command_timeout_s": None,
+    "show_time_left": False,  # experimental condition: tell the agent its time left
 }
 # Spec fields handed to the agent in its task (LAB_TASK_JSON).
 TASK_FIELDS = ("goal", "system_prompt", "model", "max_tokens", "max_steps", "max_history_chars",
-               "max_idle_turns", "max_sleep_s", "command_timeout_s")  # fmt: skip
+               "max_idle_turns", "max_sleep_s", "command_timeout_s", "show_time_left")  # fmt: skip
 
 
 class ManagerError(Exception):
@@ -589,6 +590,9 @@ class Manager:
                     rate_per_min=spec["rate_per_min"],
                 )
                 task = {k: spec[k] for k in TASK_FIELDS if spec.get(k) not in (None, "")}
+                # The session's end, for agents that are told their time left. Wall clock,
+                # like the run's own limit (pauses count).
+                task["ends_at"] = int(self.clock()) + config["duration_s"]
                 self.runner.start(
                     AgentSpec(
                         experiment_id=run["experiment_id"],

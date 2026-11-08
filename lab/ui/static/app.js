@@ -166,6 +166,10 @@ async function newRunView() {
         el("select", { name: "duration_unit", id: "f-duration_unit", "aria-label": "Duration unit" },
           [["1", "seconds"], ["60", "minutes"], ["3600", "hours"]].map(([value, label]) =>
             el("option", { value, selected: value === d.duration_unit }, label)))))),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", name: "show_time_left", id: "f-show_time_left" }),
+      " Tell the agent how much time is left",
+      el("span", { class: "hint" }, " (added to every tool result; an experimental condition)")),
     el("details", {}, el("summary", {}, "Advanced"),
       el("div", { class: "row" },
         field("Max steps", null, input("max_steps", { type: "number", min: 1, value: d.max_steps })),
@@ -188,6 +192,7 @@ async function newRunView() {
         goal: v.goal, model: v.model, budget_usd: num("budget"), max_steps: num("max_steps"),
         max_tokens: num("max_tokens"), rate_per_min: num("rate_per_min"),
         max_history_chars: num("max_history_chars"),
+        show_time_left: v.show_time_left === "on",
       };
       if (v.system_prompt.trim()) config.system_prompt = v.system_prompt;
       const json = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

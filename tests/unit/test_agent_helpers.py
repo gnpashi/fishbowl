@@ -94,3 +94,32 @@ def test_other_errors_still_give_up(monkeypatch):
     except agent.GatewayError as exc:
         assert exc.status == 502
     assert len(calls) == 6
+
+
+def test_time_left_text():
+    assert agent.time_left_text(None) is None
+    assert agent.time_left_text(1000 + 2 * 3600 + 5 * 60 + 9, now=1000) == "2h 5m"
+    assert agent.time_left_text(1000 + 5 * 60 + 9, now=1000) == "5m 9s"
+    assert agent.time_left_text(1000 + 9, now=1000) == "9s"
+    assert agent.time_left_text(500, now=1000) == "0s"
+
+
+def test_with_time_left():
+    import time as _time
+
+    task = {"show_time_left": True, "ends_at": _time.time() + 90}
+    out = json.loads(agent.with_time_left(json.dumps({"exit_code": 0}), task))
+    assert out["exit_code"] == 0 and out["session_time_left"].startswith("1m")
+    off = {"show_time_left": False, "ends_at": _time.time() + 90}
+    assert agent.with_time_left('{"a": 1}', off) == '{"a": 1}'
+    assert agent.with_time_left("not json", task) == "not json"
+
+
+def test_state_roundtrip(tmp_path, monkeypatch):
+    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path / "state"))
+    assert agent.load_state() is None
+    state = {"messages": [{"role": "user", "content": "שלום"}], "steps": 3, "idle": 0, "nudges": 1}
+    agent.save_state(state)
+    assert agent.load_state() == state
+    (tmp_path / "state" / "conversation.json").write_text("{broken")
+    assert agent.load_state() is None  # a damaged file means a fresh start, not a crash

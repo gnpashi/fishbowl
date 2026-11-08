@@ -96,6 +96,7 @@ try {
   await page.fill("#f-budget", "0.5");
   await page.fill("#f-duration", "30");
   await page.selectOption("#f-duration_unit", "60");  // 30 minutes
+  await page.check("#f-show_time_left");
   await page.click("form.new-run button[type=submit]");
   await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
   await page.waitForSelector("h1 .badge", { timeout: 5000 });
@@ -111,7 +112,7 @@ try {
         `New run: experiment created (${JSON.stringify({ name: created.name, d: created.duration, b: created.budget })})`);
   check(created.spec.model === "mock-model" && created.spec.system_prompt === "You are free." &&
         created.spec.goal === "Explore and keep a journal." && created.spec.rate_per_min === 2 &&
-        created.spec.max_history_chars === 60000,
+        created.spec.max_history_chars === 60000 && created.spec.show_time_left === true,
         "New run: agent spec carries the form's values and the long-run defaults");
 
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);

@@ -128,6 +128,8 @@ def run_agent(url, token, workspace, goal="Create hello.py that prints 42 and ru
         "LAB_URL": url,
         "LAB_TOKEN": token,
         "LAB_WORKSPACE": str(workspace),
+        # Saved conversation: per test, never the shared home directory.
+        "LAB_STATE_DIR": str(workspace / ".agent-state"),
         "LAB_TASK_JSON": json.dumps({"goal": goal, **task}),
     }
     return subprocess.run(
@@ -244,3 +246,59 @@ def test_sleep_is_capped(live_gateway, db_file, tmp_path):
     done = run_agent(url, credential(db_file), tmp_path, max_sleep_s=1)
     assert done.returncode == 0, done.stdout + done.stderr
     assert json.loads(upstream.requests[1]["messages"][-1]["content"]) == {"slept_seconds": 1}
+
+
+def test_time_left_is_shown_when_enabled(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek(
+        [
+            lambda b: tool_call("bash", {"command": "echo hi"}),
+            lambda b: tool_call("finish", {"summary": "ok"}, call_id="c2"),
+        ]
+    )
+    url = live_gateway(upstream)
+    ends_at = int(time.time()) + 2 * 3600 + 5 * 60 + 30
+    done = run_agent(url, credential(db_file), tmp_path, show_time_left=True, ends_at=ends_at)
+    assert done.returncode == 0, done.stdout + done.stderr
+    goal = upstream.requests[0]["messages"][1]["content"]
+    assert "[Session time left: 2h 5m]" in goal
+    result = json.loads(upstream.requests[1]["messages"][-1]["content"])
+    assert result["session_time_left"] == "2h 5m" and result["stdout"] == "hi\n"
+
+
+def test_time_left_is_hidden_by_default(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek(
+        [
+            lambda b: tool_call("bash", {"command": "echo hi"}),
+            lambda b: tool_call("finish", {"summary": "ok"}, call_id="c2"),
+        ]
+    )
+    url = live_gateway(upstream)
+    done = run_agent(url, credential(db_file), tmp_path, ends_at=int(time.time()) + 3600)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "time left" not in json.dumps(upstream.requests[1]["messages"]).lower()
+
+
+def test_conversation_survives_a_restart(live_gateway, db_file, tmp_path):
+    """The agent stops after one step (as if it crashed); started again in the same
+    container, it continues with its conversation instead of starting over."""
+    upstream = ScriptedDeepSeek(
+        [
+            lambda b: tool_call("bash", {"command": "echo first-life"}),
+            lambda b: tool_call("finish", {"summary": "resumed and done"}, call_id="c2"),
+        ]
+    )
+    url = live_gateway(upstream)
+    token = credential(db_file)
+    first = run_agent(url, token, tmp_path, max_steps=1)
+    assert first.returncode == 0, first.stdout + first.stderr
+    second = run_agent(url, token, tmp_path, max_steps=5)
+    assert second.returncode == 0, second.stdout + second.stderr
+
+    resumed = upstream.requests[1]["messages"]
+    assert resumed[1]["content"].startswith("Create hello.py")  # the original goal
+    assert resumed[2]["tool_calls"][0]["id"] == "c1"  # step 1, with its reasoning
+    assert "reasoning_content" in resumed[2]
+    assert "first-life" in resumed[3]["content"]  # step 1's result
+    assert "interrupted and has restarted" in resumed[-1]["content"]
+    states = [e.payload["data"]["state"] for e in events(db_file) if e.type == "agent.report"]
+    assert states == ["started", "max_steps", "resumed", "done"]

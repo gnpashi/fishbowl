@@ -463,4 +463,17 @@ def test_run_shows_experiment_and_group_names(manager):
 
 
 def test_limits_endpoint(api, manager):
-    assert api.get("/api/limits").json() == {"max_concurrent_agents": manager.max_agents}
+    limits = api.get("/api/limits").json()
+    assert limits["max_concurrent_agents"] == manager.max_agents
+    assert limits["agent_memory_mb"] > 0 and "available_mb" in limits["memory"]
+
+
+def test_no_agent_limit(runner, db_file, clock):
+    unlimited = Manager(runner, db_path=db_file, clock=clock, max_agents=0)
+    spec_id = unlimited.create_spec("w", {"goal": "x"})["id"]
+    agents = [{"agent_id": f"agent-{i}", "spec_id": spec_id} for i in range(1, 9)]
+    first = unlimited.create_run(unlimited.create_experiment("big", agents, 60, 1.0)["id"])
+    second = unlimited.create_run(unlimited.create_experiment("big2", agents, 60, 1.0)["id"])
+    unlimited.tick()
+    assert unlimited.get_run(first["id"])["state"] == "running"
+    assert unlimited.get_run(second["id"])["state"] == "running"  # nothing queues

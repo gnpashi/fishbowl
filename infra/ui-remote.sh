@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Makes the lab UI reachable from your own devices (computer, phone) over Tailscale,
+# without an SSH tunnel from each one. Run on the server, from the repo:
+#
+#   sudo ./infra/ui-remote.sh          # set up (again)
+#   sudo ./infra/ui-remote.sh --remove # undo
+#
+# What it does:
+#  1. A systemd service on the server keeps an SSH tunnel from 127.0.0.1:$UI_LOCAL_PORT
+#     to the Admin API on the VM's loopback (the VM still exposes nothing new).
+#  2. `tailscale serve` publishes that port over HTTPS to your tailnet only: devices
+#     signed in to your Tailscale account. Never use `tailscale funnel` for this; it
+#     would put the Admin API (which can start paid runs) on the internet.
+#  3. The VM's .env gets the server's Tailscale name in FISHBOWL_ALLOWED_HOSTS, so the
+#     admin service accepts requests under that name, and the admin service restarts.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source-path=SCRIPTDIR source=config.env
+source "$HERE/config.env"
+
+UNIT=fishbowl-ui-tunnel.service
+UNIT_FILE="/etc/systemd/system/$UNIT"
+PORT="${UI_LOCAL_PORT:-8100}"
+
+if [[ $EUID -ne 0 ]]; then
+    echo "Run with sudo (it installs a systemd service and configures tailscale serve)." >&2
+    exit 1
+fi
+RUN_AS="${SUDO_USER:-}"
+if [[ -z "$RUN_AS" || "$RUN_AS" == root ]]; then
+    echo "Run with sudo from your normal user: the tunnel uses that user's SSH key to the VM." >&2
+    exit 1
+fi
+
+if [[ "${1:-}" == "--remove" ]]; then
+    tailscale serve --https=443 off || true
+    systemctl disable --now "$UNIT" 2>/dev/null || true
+    rm -f "$UNIT_FILE"
+    systemctl daemon-reload
+    echo "Removed: the UI is no longer served over Tailscale (FISHBOWL_ALLOWED_HOSTS in the VM's .env is left as is)."
+    exit 0
+fi
+
+command -v tailscale >/dev/null || { echo "tailscale is not installed on this server." >&2; exit 1; }
+DNS_NAME="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+if [[ -z "$DNS_NAME" ]]; then
+    echo "Tailscale has no DNS name for this server: enable MagicDNS in the Tailscale admin console." >&2
+    exit 1
+fi
+echo "Tailscale name: $DNS_NAME"
+
+# 1. The tunnel to the VM.
+echo "Checking SSH from $RUN_AS to $VM_USER@$VM_IP..."
+sudo -u "$RUN_AS" ssh -o BatchMode=yes -o ConnectTimeout=10 "$VM_USER@$VM_IP" true
+cat > "$UNIT_FILE" <<UNIT
+[Unit]
+Description=Fishbowl: the lab VM's Admin API on 127.0.0.1:$PORT of this server
+After=network-online.target libvirtd.service
+Wants=network-online.target
+
+[Service]
+User=$RUN_AS
+ExecStart=/usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -L 127.0.0.1:$PORT:127.0.0.1:8000 $VM_USER@$VM_IP
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable "$UNIT" >/dev/null
+systemctl restart "$UNIT"
+
+# 2. The VM accepts the Tailscale name, then restarts the admin service.
+echo "Allowing $DNS_NAME in the VM's admin service..."
+# shellcheck disable=SC2029  # $DNS_NAME is meant to expand here, on the server
+sudo -u "$RUN_AS" ssh -o BatchMode=yes "$VM_USER@$VM_IP" \
+    "cd ~/fishbowl && umask 077 && touch .env && { grep -v '^FISHBOWL_ALLOWED_HOSTS=' .env || true; echo 'FISHBOWL_ALLOWED_HOSTS=127.0.0.1,localhost,$DNS_NAME'; } > .env.new && mv .env.new .env && docker compose up -d admin"
+
+for _ in $(seq 1 30); do
+    if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health"; then break; fi
+    sleep 2
+done
+curl -fsS -o /dev/null "http://127.0.0.1:$PORT/health" || {
+    echo "The Admin API is not answering on 127.0.0.1:$PORT. See: journalctl -u $UNIT" >&2
+    exit 1
+}
+
+# 3. HTTPS for the tailnet only.
+tailscale serve --bg --https=443 "http://127.0.0.1:$PORT"
+echo
+echo "The UI is up for your Tailscale devices: https://$DNS_NAME/ui/"
+echo "On a phone: install the Tailscale app and sign in to the same account."

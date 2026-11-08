@@ -37,6 +37,9 @@ services:
     environment:
       FISHBOWL_GATEWAY_CONTAINER: fishbowl-gateway
       FISHBOWL_MANAGER: "1"   # run the experiment manager (ends and kills runs left from before a restart)
+      # Host names the UI may be opened under (DNS-rebinding check). infra/ui-remote.sh
+      # adds the server's Tailscale name through .env.
+      FISHBOWL_ALLOWED_HOSTS: "${FISHBOWL_ALLOWED_HOSTS:-127.0.0.1,localhost}"
     ports:
       - "127.0.0.1:8000:8000"   # loopback of the VM only
     networks: [fishbowl-control]

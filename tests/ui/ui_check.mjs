@@ -145,8 +145,9 @@ try {
         "Duplicate copies the group's settings");
   await page.fill("#g1-goal", "Goal of B.");
   await page.fill("#g1-count", "2");
+  await page.fill("#g1-agent_budget", "0.2");
   check((await page.textContent("#agents-line")).startsWith("3 agents"), "agent total shown");
-  check(await page.isDisabled("#add-group"), "Add group disabled at the agent limit");
+  check(!(await page.isDisabled("#add-group")), "no agent limit by default");
   await page.selectOption("#f-comm", "custom");
   await page.waitForSelector("#ch0-name");
   check((await page.textContent("#comm-summary")).includes("Isolated (no channel): agent-3"),
@@ -163,13 +164,18 @@ try {
     const id = location.hash.split("/").pop();
     const run = await (await fetch(`/api/runs/${id}`)).json();
     const exp = await (await fetch(`/api/experiments/${run.experiment_id}`)).json();
-    const goals = [];
-    for (const a of exp.config.agents)
-      goals.push((await (await fetch(`/api/agent-specs/${a.spec_id}`)).json()).config.goal);
-    return { goals, channels: exp.config.channels, groups: run.agents.map((a) => a.spec_name) };
+    const goals = [], budgets = [];
+    for (const a of exp.config.agents) {
+      const spec = (await (await fetch(`/api/agent-specs/${a.spec_id}`)).json()).config;
+      goals.push(spec.goal);
+      budgets.push(spec.budget_usd);
+    }
+    return { goals, budgets, runBudget: exp.config.budget_usd, channels: exp.config.channels, groups: run.agents.map((a) => a.spec_name) };
   });
   check(JSON.stringify(grouped.goals) === JSON.stringify(["Goal of A.", "Goal of B.", "Goal of B."]),
         `groups: each agent gets its group's goal (${JSON.stringify(grouped.goals)})`);
+  check(grouped.budgets[0] === grouped.runBudget && grouped.budgets[1] === 0.2 && grouped.budgets[2] === 0.2,
+        `groups: budget per agent (${JSON.stringify(grouped.budgets)})`);
   check(JSON.stringify(grouped.channels) === JSON.stringify([{ name: "talk-room", members: ["agent-1", "agent-2"] }]),
         `groups: custom channel as edited (${JSON.stringify(grouped.channels)})`);
   check((await page.textContent("table")).includes("Group B"), "Run page: agents show their group");

@@ -400,10 +400,31 @@ def get_run(run_id: str, manager: Mgr) -> dict[str, Any]:
     return _call(manager.get_run, run_id)
 
 
+def _memory_mb() -> dict[str, int | None]:
+    """The VM's memory as the kernel reports it (a container sees the host's figures)."""
+    found: dict[str, int | None] = {"MemTotal": None, "MemAvailable": None}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                key, _, rest = line.partition(":")
+                if key in found:
+                    found[key] = int(rest.split()[0]) // 1024
+    except OSError:
+        pass
+    return {"total_mb": found["MemTotal"], "available_mb": found["MemAvailable"]}
+
+
 @app.get("/api/limits")
 def limits(manager: Mgr) -> dict[str, Any]:
-    """Lab-wide limits the UI needs to build a valid experiment."""
-    return {"max_concurrent_agents": manager.max_agents}
+    """What the UI needs to build an experiment and warn about it: the agent limit
+    (null = none), each agent's default memory cap, and the VM's memory."""
+    from lab.runner.docker_runner import Limits
+
+    return {
+        "max_concurrent_agents": manager.max_agents or None,
+        "agent_memory_mb": Limits().memory_mb,
+        "memory": _memory_mb(),
+    }
 
 
 @app.get("/api/models")

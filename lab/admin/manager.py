@@ -38,7 +38,9 @@ from lab.store.events import utc_now
 
 logger = logging.getLogger("fishbowl.manager")
 
-MAX_CONCURRENT_AGENTS = int(os.environ.get("FISHBOWL_MAX_AGENTS", "3"))
+# Agents running at once across all runs; 0 = no limit (the default, the user's
+# decision on Nov 8, 2026). Memory is then the real limit: the UI warns about it.
+MAX_CONCURRENT_AGENTS = int(os.environ.get("FISHBOWL_MAX_AGENTS", "0"))
 MAX_RESTARTS = 2
 TICK_SECONDS = 2.0
 SAMPLE_EVERY_SECONDS = 60.0
@@ -205,7 +207,7 @@ class Manager:
         or "none". The gateway enforces both."""
         if not agents:
             raise ManagerError("an experiment needs at least one agent", 422)
-        if len(agents) > self.max_agents:
+        if self.max_agents and len(agents) > self.max_agents:
             raise ManagerError(
                 f"{len(agents)} agents, but at most {self.max_agents} can run at once", 422
             )
@@ -625,7 +627,7 @@ class Manager:
                 needed = len(self._agents(conn, run["id"]))
             finally:
                 conn.close()
-            if self._live_agent_count() + needed > self.max_agents:
+            if self.max_agents and self._live_agent_count() + needed > self.max_agents:
                 return
             self._start_run(run)
 

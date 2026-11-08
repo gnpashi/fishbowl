@@ -20,6 +20,7 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `create-vm.sh` | Downloads Ubuntu 24.04 minimal (checksum verified), defines the network and creates the VM | Server |
 | `make-seed.sh` | Builds the cloud-init setup disk (called by `create-vm.sh`) | Server |
 | `sync-to-vm.sh` | Copies the repo (git-tracked files only) into the VM | Server |
+| `ui-remote.sh` | Serves the UI to your own devices over Tailscale (tunnel service + `tailscale serve`) | Server, once (`sudo`) |
 | `add-docker-disk.sh` | Adds the Docker data disk to an existing VM (new VMs have it) | Server |
 | `set-boot-disk.py` | Marks the system disk as the boot disk (used by `add-docker-disk.sh`) | Server |
 | `vm-restart-check.sh` | Checks that an admin restart leaves no agent running | **Inside the VM** |
@@ -212,6 +213,16 @@ Then:
 ssh fishbowl-ui
 ```
 It prints `Fishbowl UI tunnel is up` once the tunnel works (with `ExitOnForwardFailure`, a tunnel that cannot open, e.g. because port 8000 is taken on your computer, exits with an error instead). Leave it running, open http://localhost:8000, and close it with Ctrl+C.
+
+### From any of your devices (Tailscale)
+
+So you do not need the SSH tunnel on every computer, the server can serve the UI to your Tailscale devices (your computers and phone, signed in to the same Tailscale account). On the server, after syncing the code:
+```bash
+cd ~/fishbowl && git pull && ./infra/sync-to-vm.sh && sudo ./infra/ui-remote.sh
+```
+It installs `fishbowl-ui-tunnel.service` (an SSH tunnel from the server's `127.0.0.1:8100` to the Admin API on the VM's loopback, restarted automatically), adds the server's Tailscale name to `FISHBOWL_ALLOWED_HOSTS` in the VM's `.env`, restarts the admin service, and runs `tailscale serve` (HTTPS, tailnet only). It ends by printing the address, `https://<server>.<tailnet>.ts.net/ui/`. If Tailscale asks you to enable HTTPS certificates, follow its link (admin console → DNS → HTTPS Certificates) and run the script again. On a phone, install the Tailscale app and sign in. Undo with `sudo ./infra/ui-remote.sh --remove`.
+
+This is reachable only by devices in your tailnet. Do not use `tailscale funnel` or a router port forward: the Admin API starts runs that spend money and controls Docker in the VM.
 
 Start runs from the UI with **New run** (goal, system prompt, model, budget, duration, number of agents; long-run defaults under Advanced), or **Run again** on an existing run. A run page has **Export** (a `.tar.gz` with `run.json`, `snapshot.json`, `events.jsonl` and the agents' workspaces) and a **Pace** card that turns red when, at the current pace, the budget runs out before the time limit.
 

@@ -105,7 +105,7 @@ async function runsView() {
           el("td", {}, el("a", { href: `#/runs/${run.id}` }, run.experiment_name || names[run.experiment_id] || run.id)),
           el("td", { class: "muted" }, run.id),
           el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
-          el("td", {}, run.agents.map((a) => el("div", {}, `${a.agent_id} `, badge(a.state)))),
+          el("td", {}, run.agents.length),
           el("td", {}, time(run.started_at || run.created_at)),
           el("td", {}, duration(runDuration(run))),
           el("td", {}, spentBar(run.budget))));
@@ -132,7 +132,7 @@ const NEW_RUN_DEFAULTS = {
   name: "free agent", budget: 5, duration: 24, duration_unit: "3600",
 };
 const GROUP_DEFAULTS = {
-  name: "Group A", count: 1, goal: "", system_prompt: "", model: "deepseek-flash",
+  name: "Group A", count: 1, agent_budget: "", goal: "", system_prompt: "", model: "deepseek-flash",
   show_time_left: false, allow_finish: true,
   max_steps: 100000, max_tokens: 4096, rate_per_min: 2, max_history_chars: 60000,
 };
@@ -188,14 +188,15 @@ function channelProblems(channels, agents) {
 
 async function newRunView() {
   let models = [];
-  let maxAgents = 3;
+  let limits = {};
   try {
-    [models, { max_concurrent_agents: maxAgents }] = await Promise.all([api("/api/models"), api("/api/limits")]);
+    [models, limits] = await Promise.all([api("/api/models"), api("/api/limits")]);
   } catch (err) {
     app.replaceChildren(el("div", { class: "empty" }, `Cannot load models: ${err.message}`));
     return;
   }
   const d = NEW_RUN_DEFAULTS;
+  const maxAgents = limits.max_concurrent_agents || Infinity;  // null: no limit
   const groups = [{ ...GROUP_DEFAULTS }];
   let comm = "none";
   let channels = [];  // used when comm === "custom"
@@ -233,15 +234,17 @@ async function newRunView() {
         range,
         el("span", { class: "spacer" }),
         el("button", { type: "button", title: "Add a group with the same settings", onclick: () => {
-          groups.splice(gi + 1, 0, { ...g, name: nextGroupName(), count: Math.min(g.count, Math.max(1, maxAgents - total())) });
+          groups.splice(gi + 1, 0, { ...g, name: nextGroupName() });
           renderGroups();
         } }, "Duplicate"),
         groups.length > 1
           ? el("button", { type: "button", class: "danger", onclick: () => { groups.splice(gi, 1); renderGroups(); } }, "Remove")
           : null),
       el("div", { class: "row" },
-        gfield("Agents in this group", "(identical copies)", bind("count", { type: "number", min: 1, max: maxAgents }, (x) => Math.max(1, Math.round(Number(x) || 1)))),
-        gfield("Model", null, modelSelect)),
+        gfield("Agents in this group", "(identical copies)", bind("count", { type: "number", min: 1 }, (x) => Math.max(1, Math.round(Number(x) || 1)))),
+        gfield("Budget per agent (USD)", "(empty: up to the run's budget)",
+          bind("agent_budget", { type: "number", min: 0.01, step: 0.01, placeholder: "run budget" }))),
+      gfield("Model", null, modelSelect),
       gfield("Goal", "(the first message each agent gets)",
         bind("goal", { tag: "textarea", required: true, placeholder: "What should the agents do?" })),
       gfield("System prompt", "(optional; empty uses the agent's default)", bind("system_prompt", { tag: "textarea" })),
@@ -287,10 +290,15 @@ async function newRunView() {
       if (span) span.textContent = mine.length > 1 ? `${mine[0]} … ${mine[mine.length - 1]}` : mine[0] || "";
     });
     const over = agents.length > maxAgents;
-    agentsLine.className = over ? "error" : "muted";
+    // Memory, not a count, is what limits a run: each agent may use up to its cap.
+    const need = agents.length * (limits.agent_memory_mb || 0);
+    const available = (limits.memory || {}).available_mb;
+    const tight = available && need > available;
+    agentsLine.className = over || tight ? "error" : "muted";
     agentsLine.textContent = `${agents.length} agent${agents.length === 1 ? "" : "s"} in total` +
-      (over ? ` — at most ${maxAgents} can run at once` : ` (at most ${maxAgents})`);
-    addGroup.disabled = agents.length >= maxAgents;
+      (over ? ` — at most ${maxAgents} can run at once` : "") +
+      (need ? ` · up to ${need} MB of memory` : "") +
+      (available ? ` (the VM has ${available} MB free now${tight ? ": agents may be killed for lack of memory" : ""})` : "");
     for (const c of channels) c.members = c.members.filter((m) => agents.some((a) => a.id === m));
     renderComm();
   }
@@ -410,6 +418,8 @@ async function newRunView() {
     const problems = [
       ...(agents.length > maxAgents ? [`${agents.length} agents; at most ${maxAgents} can run at once`] : []),
       ...groups.filter((g) => !g.goal.trim()).map((g) => `${g.name}: the goal is empty`),
+      ...groups.filter((g) => g.agent_budget !== "" && !(Number(g.agent_budget) > 0))
+        .map((g) => `${g.name}: the budget per agent must be above 0`),
       ...(comm === "custom" ? channelProblems(chosen, agents) : []),
     ];
     if (problems.length) {
@@ -426,7 +436,9 @@ async function newRunView() {
       const specIds = [];
       for (const g of groups) {
         const config = {
-          goal: g.goal, model: g.model, budget_usd: num("budget"), max_steps: g.max_steps,
+          goal: g.goal, model: g.model, max_steps: g.max_steps,
+          // Each agent's own cap; without one, an agent may spend up to the run's budget.
+          budget_usd: g.agent_budget === "" ? num("budget") : Math.min(Number(g.agent_budget), num("budget")),
           max_tokens: g.max_tokens, rate_per_min: g.rate_per_min, max_history_chars: g.max_history_chars,
           show_time_left: g.show_time_left, allow_finish: g.allow_finish,
         };

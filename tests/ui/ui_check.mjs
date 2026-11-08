@@ -34,7 +34,7 @@ try {
   await page.click(`a[href="#/runs/${runId}"]`);
   await page.waitForSelector("text=step 2", { timeout: 10000 });
   const main = () => page.textContent("main");
-  check((await page.textContent("h1")).includes(runId), "run page title");
+  check((await page.textContent("main")).includes(runId), "run page shows the run id");
   let text = await main();
   check(text.includes(injections.goal), "goal shown as plain text, injection included literally");
   check(text.includes(injections.command), "bash command shown literally");
@@ -98,15 +98,15 @@ try {
   await page.click("#new-run");
   await page.waitForSelector("form.new-run");
   await page.fill("#f-name", "from the ui");
-  await page.fill("#f-goal", "Explore and keep a journal.");
-  await page.fill("#f-system_prompt", "You are free.");
-  await page.selectOption("#f-model", "mock-model");
+  await page.fill("#g0-goal", "Explore and keep a journal.");
+  await page.fill("#g0-system_prompt", "You are free.");
+  await page.selectOption("#g0-model", "mock-model");
   await page.fill("#f-budget", "0.5");
   await page.fill("#f-duration", "30");
   await page.selectOption("#f-duration_unit", "60");  // 30 minutes
-  await page.fill("#f-agents", "2");
+  await page.fill("#g0-count", "2");
   await page.selectOption("#f-comm", "all");
-  await page.check("#f-show_time_left");
+  await page.check("#g0-show_time_left");
   await page.click("form.new-run button[type=submit]");
   await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
   await page.waitForSelector("h1 .badge", { timeout: 5000 });
@@ -129,6 +129,53 @@ try {
 
   check(JSON.stringify(created.channels) === JSON.stringify([{ name: "all", members: ["agent-1", "agent-2"] }])
         && created.dm === "shared_channel", `New run: one channel for all agents (${JSON.stringify(created.channels)})`);
+
+  // The run page and the runs list are titled by the experiment's name.
+  check((await page.textContent("h1")).includes("from the ui"), "Run page: titled by the experiment name");
+
+  // Two groups with different goals; custom channels with agent-3 left out
+  await page.click("#new-run");
+  await page.waitForSelector("form.new-run");
+  await page.fill("#f-name", "two groups");
+  await page.fill("#g0-goal", "Goal of A.");
+  await page.selectOption("#g0-model", "mock-model");
+  await page.click("#groups fieldset.group button:has-text('Duplicate')");
+  await page.waitForSelector("#g1-goal");
+  check(await page.inputValue("#g1-goal") === "Goal of A." && await page.inputValue("#g1-model") === "mock-model",
+        "Duplicate copies the group's settings");
+  await page.fill("#g1-goal", "Goal of B.");
+  await page.fill("#g1-count", "2");
+  check((await page.textContent("#agents-line")).startsWith("3 agents"), "agent total shown");
+  check(await page.isDisabled("#add-group"), "Add group disabled at the agent limit");
+  await page.selectOption("#f-comm", "custom");
+  await page.waitForSelector("#ch0-name");
+  check((await page.textContent("#comm-summary")).includes("Isolated (no channel): agent-3"),
+        "custom starts with a pair and names the isolated agent");
+  await page.click("#ch0-agent-2");  // leave one member: not a valid channel
+  check((await page.textContent("#comm-summary")).includes("needs at least 2 agents"), "a one-agent channel is flagged");
+  await page.click("#ch0-agent-2");
+  await page.fill("#ch0-name", "Talk Room");
+  check(await page.inputValue("#ch0-name") === "talk-room", "channel names are normalised while typing");
+  await page.click("form.new-run button[type=submit]");
+  await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
+  await page.waitForSelector("h1 .badge", { timeout: 5000 });
+  const grouped = await page.evaluate(async () => {
+    const id = location.hash.split("/").pop();
+    const run = await (await fetch(`/api/runs/${id}`)).json();
+    const exp = await (await fetch(`/api/experiments/${run.experiment_id}`)).json();
+    const goals = [];
+    for (const a of exp.config.agents)
+      goals.push((await (await fetch(`/api/agent-specs/${a.spec_id}`)).json()).config.goal);
+    return { goals, channels: exp.config.channels, groups: run.agents.map((a) => a.spec_name) };
+  });
+  check(JSON.stringify(grouped.goals) === JSON.stringify(["Goal of A.", "Goal of B.", "Goal of B."]),
+        `groups: each agent gets its group's goal (${JSON.stringify(grouped.goals)})`);
+  check(JSON.stringify(grouped.channels) === JSON.stringify([{ name: "talk-room", members: ["agent-1", "agent-2"] }]),
+        `groups: custom channel as edited (${JSON.stringify(grouped.channels)})`);
+  check((await page.textContent("table")).includes("Group B"), "Run page: agents show their group");
+  await page.click("a.brand");
+  await page.waitForSelector("h1:has-text('Runs')");
+  check(await page.locator("table tbody a", { hasText: "two groups" }).count() === 1, "Runs list: experiment name is the link");
 
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
 } catch (err) {

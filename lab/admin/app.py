@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import os
+import re
 import sqlite3
 import tarfile
 import tempfile
@@ -17,6 +18,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
@@ -398,6 +400,12 @@ def get_run(run_id: str, manager: Mgr) -> dict[str, Any]:
     return _call(manager.get_run, run_id)
 
 
+@app.get("/api/limits")
+def limits(manager: Mgr) -> dict[str, Any]:
+    """Lab-wide limits the UI needs to build a valid experiment."""
+    return {"max_concurrent_agents": manager.max_agents}
+
+
 @app.get("/api/models")
 def list_models() -> list[dict[str, Any]]:
     """Models agents can be given, with their prices (USD per million tokens)."""
@@ -418,19 +426,28 @@ def list_models() -> list[dict[str, Any]]:
     ]
 
 
+def export_name(experiment_name: str, run_id: str) -> str:
+    """Folder and file name of an export: the experiment's name, then the run id
+    (several runs of one experiment must not collide). Letters in any script are
+    kept; everything else becomes '-'."""
+    slug = re.sub(r"[^\w-]+", "-", experiment_name.lower()).strip("-_")[:60].strip("-_")
+    return f"{slug}-{run_id}" if slug else run_id
+
+
 @app.get("/api/runs/{run_id}/export")
 def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
     """Everything needed to study a run later, as one .tar.gz: run.json, snapshot.json,
     events.jsonl and each agent's collected workspace."""
     run = _call(manager.get_run, run_id)
     snapshot = manager.snapshot(run_id)
+    folder = export_name(snapshot["experiment"]["name"], run_id)
     artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
     # Outlives this function: streamed to the client, then closed by the background task.
     buffer = tempfile.SpooledTemporaryFile(max_size=50_000_000)  # noqa: SIM115
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
 
         def add_bytes(name: str, data: bytes) -> None:
-            info = tarfile.TarInfo(f"{run_id}/{name}")
+            info = tarfile.TarInfo(f"{folder}/{name}")
             info.size = len(data)
             info.mtime = int(time.time())
             tar.addfile(info, io.BytesIO(data))
@@ -460,12 +477,16 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
         for path in artifacts:
             resolved = Path(path).resolve()
             if resolved.is_file() and resolved.is_relative_to(artifacts_root):
-                tar.add(resolved, arcname=f"{run_id}/workspaces/{resolved.name}")
+                tar.add(resolved, arcname=f"{folder}/workspaces/{resolved.name}")
     buffer.seek(0)
     return StreamingResponse(
         buffer,
         media_type="application/gzip",
-        headers={"Content-Disposition": f'attachment; filename="fishbowl-{run_id}.tar.gz"'},
+        headers={
+            # ASCII fallback, then the real name (it may be Hebrew) per RFC 6266.
+            "Content-Disposition": f'attachment; filename="fishbowl-{run_id}.tar.gz"; '
+            f"filename*=UTF-8''{quote(folder)}.tar.gz"
+        },
         background=BackgroundTask(buffer.close),
     )
 

@@ -358,10 +358,13 @@ class Manager:
             )
         else:
             elapsed = None
-        duration_s = json.loads(row["snapshot"])["experiment"]["config"]["duration_s"]
+        snap = json.loads(row["snapshot"])
+        duration_s = snap["experiment"]["config"]["duration_s"]
+        specs = snap.get("specs", {})
         return {
             "id": row["id"],
             "experiment_id": row["experiment_id"],
+            "experiment_name": snap["experiment"]["name"],
             "state": row["state"],
             "end_reason": row["end_reason"],
             "created_at": row["created_at"],
@@ -375,6 +378,8 @@ class Manager:
                 {
                     "agent_id": a["agent_id"],
                     "spec_id": a["spec_id"],
+                    # The group's name (UI only; agents are never told it).
+                    "spec_name": specs.get(a["spec_id"], {}).get("name"),
                     "state": a["state"],
                     "restarts": a["restarts"],
                     "exit_code": a["exit_code"],

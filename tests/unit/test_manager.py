@@ -402,13 +402,15 @@ def test_export(api, manager, runner, db_file, tmp_path, monkeypatch):
 
     response = api.get(f"/api/runs/{run_id}/export")
     assert response.status_code == 200
-    assert f"fishbowl-{run_id}.tar.gz" in response.headers["content-disposition"]
+    folder = f"exp-{run_id}"  # the experiment's name, then the run id
+    disposition = response.headers["content-disposition"]
+    assert f"fishbowl-{run_id}.tar.gz" in disposition and f"{folder}.tar.gz" in disposition
     with tarfile.open(fileobj=io.BytesIO(response.content)) as tar:
         names = tar.getnames()
-        events = tar.extractfile(f"{run_id}/events.jsonl").read().decode().splitlines()
-        snapshot = _json.loads(tar.extractfile(f"{run_id}/snapshot.json").read())
-    assert f"{run_id}/run.json" in names
-    assert f"{run_id}/workspaces/a-workspace.tar" in names
+        events = tar.extractfile(f"{folder}/events.jsonl").read().decode().splitlines()
+        snapshot = _json.loads(tar.extractfile(f"{folder}/snapshot.json").read())
+    assert f"{folder}/run.json" in names
+    assert f"{folder}/workspaces/a-workspace.tar" in names
     assert not any("passwd" in n for n in names)
     assert any('"run.state_changed"' in line for line in events)
     assert "providers_sha256" in snapshot
@@ -439,3 +441,26 @@ def test_finished_run_reports_its_length_and_average_pace(manager, runner, clock
     assert run["elapsed_s"] is not None and run["elapsed_s"] >= 0
     if run["elapsed_s"] > 0:
         assert run["burn"]["final"] is True and run["burn"]["usd_per_hour"] > 0
+
+
+def test_export_name():
+    from lab.admin.app import export_name
+
+    assert export_name("Primes 2", "run-1") == "primes-2-run-1"
+    assert export_name("ניסוי ראשון!", "run-1") == "ניסוי-ראשון-run-1"
+    assert export_name("../../etc", "run-1") == "etc-run-1"
+    assert export_name("???", "run-1") == "run-1"
+
+
+def test_run_shows_experiment_and_group_names(manager):
+    a = manager.create_spec("group A", {"goal": "x"})["id"]
+    b = manager.create_spec("group B", {"goal": "y"})["id"]
+    agents = [{"agent_id": "agent-1", "spec_id": a}, {"agent_id": "agent-2", "spec_id": b}]
+    exp = manager.create_experiment("two groups", agents, 60, 1.0)
+    run = manager.get_run(manager.create_run(exp["id"])["id"])
+    assert run["experiment_name"] == "two groups"
+    assert [x["spec_name"] for x in run["agents"]] == ["group A", "group B"]
+
+
+def test_limits_endpoint(api, manager):
+    assert api.get("/api/limits").json() == {"max_concurrent_agents": manager.max_agents}

@@ -102,8 +102,8 @@ async function runsView() {
       const names = Object.fromEntries(experiments.map((e) => [e.id, e.name]));
       const rows = runs.slice().reverse().map((run) =>
         el("tr", { class: "clickable", onclick: () => (location.hash = `#/runs/${run.id}`) },
-          el("td", {}, el("a", { href: `#/runs/${run.id}` }, run.id)),
-          el("td", {}, names[run.experiment_id] || run.experiment_id),
+          el("td", {}, el("a", { href: `#/runs/${run.id}` }, run.experiment_name || names[run.experiment_id] || run.id)),
+          el("td", { class: "muted" }, run.id),
           el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
           el("td", {}, run.agents.map((a) => el("div", {}, `${a.agent_id} `, badge(a.state)))),
           el("td", {}, time(run.started_at || run.created_at)),
@@ -113,7 +113,7 @@ async function runsView() {
         el("h1", {}, "Runs"),
         runs.length
           ? el("table", {},
-              el("thead", {}, el("tr", {}, ["Run", "Experiment", "State", "Agents", "Started", "Time", "Spent"].map((h) => el("th", {}, h)))),
+              el("thead", {}, el("tr", {}, ["Experiment", "Run", "State", "Agents", "Started", "Time", "Spent"].map((h) => el("th", {}, h)))),
               el("tbody", {}, rows))
           : el("div", { class: "empty" }, "No runs yet. Create agent specs, an experiment and a run through the Admin API."));
     } catch (err) {
@@ -129,100 +129,318 @@ async function runsView() {
 
 // Defaults suit a long open-ended run: slow pace, short history, no practical step limit.
 const NEW_RUN_DEFAULTS = {
-  name: "free agent", agents: 1, budget: 5, duration: 24, duration_unit: "3600", max_steps: 100000,
-  max_tokens: 4096, rate_per_min: 2, max_history_chars: 60000,
+  name: "free agent", budget: 5, duration: 24, duration_unit: "3600",
 };
+const GROUP_DEFAULTS = {
+  name: "Group A", count: 1, goal: "", system_prompt: "", model: "deepseek-flash",
+  show_time_left: false, allow_finish: true,
+  max_steps: 100000, max_tokens: 4096, rate_per_min: 2, max_history_chars: 60000,
+};
+const CHANNEL_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+
+// Agents are numbered across groups (agent-1, agent-2, ...). They never see their
+// group's name, so it cannot leak the experimental condition.
+function agentsOf(groups) {
+  const out = [];
+  groups.forEach((g, gi) => {
+    for (let i = 0; i < g.count; i++) out.push({ id: `agent-${out.length + 1}`, group: gi });
+  });
+  return out;
+}
+
+function channelSlug(text, fallback) {
+  const slug = text.toLowerCase().trim().replace(/[^a-z0-9_-]+/g, "-").replace(/^[-_]+|-+$/g, "").slice(0, 40);
+  return CHANNEL_NAME.test(slug) ? slug : fallback;
+}
+
+// The channels a communication preset stands for.
+function presetChannels(comm, groups) {
+  const agents = agentsOf(groups);
+  if (comm === "all") return agents.length > 1 ? [{ name: "all", members: agents.map((a) => a.id) }] : [];
+  if (comm === "groups") {
+    const used = new Set();
+    return groups.flatMap((g, gi) => {
+      const members = agents.filter((a) => a.group === gi).map((a) => a.id);
+      if (members.length < 2) return [];
+      let name = channelSlug(g.name, `group-${gi + 1}`);
+      if (used.has(name)) name = `group-${gi + 1}`;
+      used.add(name);
+      return [{ name, members }];
+    });
+  }
+  return [];
+}
+
+// Problems that would make the API refuse the experiment, in words.
+function channelProblems(channels, agents) {
+  const ids = new Set(agents.map((a) => a.id));
+  const problems = [];
+  const seen = new Set();
+  channels.forEach((c, i) => {
+    const label = c.name ? `#${c.name}` : `channel ${i + 1}`;
+    if (!CHANNEL_NAME.test(c.name)) problems.push(`${label}: name must be lowercase letters, digits, - or _`);
+    if (seen.has(c.name)) problems.push(`${label}: the name is used twice`);
+    seen.add(c.name);
+    if (c.members.filter((m) => ids.has(m)).length < 2) problems.push(`${label}: needs at least 2 agents`);
+  });
+  return problems;
+}
 
 async function newRunView() {
   let models = [];
+  let maxAgents = 3;
   try {
-    models = await api("/api/models");
+    [models, { max_concurrent_agents: maxAgents }] = await Promise.all([api("/api/models"), api("/api/limits")]);
   } catch (err) {
     app.replaceChildren(el("div", { class: "empty" }, `Cannot load models: ${err.message}`));
     return;
   }
   const d = NEW_RUN_DEFAULTS;
+  const groups = [{ ...GROUP_DEFAULTS }];
+  let comm = "none";
+  let channels = [];  // used when comm === "custom"
+
   const input = (name, attrs) => el("input", { name, id: `f-${name}`, ...attrs });
   const field = (label, hint, control) =>
     el("div", {}, el("label", { for: control.id }, label, hint ? el("span", { class: "hint" }, ` ${hint}`) : null), control);
-  const modelSelect = el("select", { name: "model", id: "f-model" },
-    models.map((m) => el("option", { value: m.name, selected: m.name === "deepseek-flash" },
-      m.mock ? `${m.name} (fake, free)`
-             : `${m.name} ($${m.price_in_per_m} in / $${m.price_out_per_m} out per M tokens)`)));
+  const total = () => groups.reduce((n, g) => n + g.count, 0);
+
+  // One group: its own goal, prompt, model and settings; `count` identical agents.
+  function groupCard(g, gi) {
+    const id = (name) => `g${gi}-${name}`;
+    const bind = (name, { tag = "input", ...attrs } = {}, cast = (x) => x) => {
+      const control = el(tag, { id: id(name), ...attrs });
+      if (control.type === "checkbox") control.checked = g[name];
+      else control.value = g[name];
+      control.addEventListener("input", () => {
+        g[name] = control.type === "checkbox" ? control.checked : cast(control.value);
+        if (name === "count" || name === "name") refreshAgents();
+      });
+      return control;
+    };
+    const gfield = (label, hint, control) => field(label, hint, control);
+    const modelSelect = el("select", { id: id("model") },
+      models.map((m) => el("option", { value: m.name, selected: m.name === g.model },
+        m.mock ? `${m.name} (fake, free)`
+               : `${m.name} ($${m.price_in_per_m} in / $${m.price_out_per_m} out per M tokens)`)));
+    modelSelect.addEventListener("change", () => { g.model = modelSelect.value; });
+    const check = (name, text, hint) => el("label", { class: "check" },
+      bind(name, { type: "checkbox" }), ` ${text}`, hint ? el("span", { class: "hint" }, ` ${hint}`) : null);
+    const range = el("span", { class: "muted group-agents", id: id("agents") });
+    return el("fieldset", { class: "group" },
+      el("div", { class: "group-head" },
+        bind("name", { class: "group-name", maxlength: 80, "aria-label": "Group name" }),
+        range,
+        el("span", { class: "spacer" }),
+        el("button", { type: "button", title: "Add a group with the same settings", onclick: () => {
+          groups.splice(gi + 1, 0, { ...g, name: nextGroupName(), count: Math.min(g.count, Math.max(1, maxAgents - total())) });
+          renderGroups();
+        } }, "Duplicate"),
+        groups.length > 1
+          ? el("button", { type: "button", class: "danger", onclick: () => { groups.splice(gi, 1); renderGroups(); } }, "Remove")
+          : null),
+      el("div", { class: "row" },
+        gfield("Agents in this group", "(identical copies)", bind("count", { type: "number", min: 1, max: maxAgents }, (x) => Math.max(1, Math.round(Number(x) || 1)))),
+        gfield("Model", null, modelSelect)),
+      gfield("Goal", "(the first message each agent gets)",
+        bind("goal", { tag: "textarea", required: true, placeholder: "What should the agents do?" })),
+      gfield("System prompt", "(optional; empty uses the agent's default)", bind("system_prompt", { tag: "textarea" })),
+      check("show_time_left", "Tell the agent how much time is left", "(added to every tool result; an experimental condition)"),
+      check("allow_finish", "Let the agent end its session", "(the finish tool; unchecked, it runs until time or budget runs out)"),
+      el("details", {}, el("summary", {}, "Advanced"),
+        el("div", { class: "row" },
+          gfield("Max steps", null, bind("max_steps", { type: "number", min: 1 }, Number)),
+          gfield("Max tokens per call", "(reasoning + answer)", bind("max_tokens", { type: "number", min: 16 }, Number))),
+        el("div", { class: "row" },
+          gfield("Model calls per minute", null, bind("rate_per_min", { type: "number", min: 1 }, Number)),
+          gfield("History kept (characters)", null, bind("max_history_chars", { type: "number", min: 2000 }, Number)))));
+  }
+
+  function nextGroupName() {
+    const taken = new Set(groups.map((g) => g.name));
+    for (let i = 0; i < 26; i++) {
+      const name = `Group ${String.fromCharCode(65 + i)}`;
+      if (!taken.has(name)) return name;
+    }
+    return `Group ${groups.length + 1}`;
+  }
+
+  const groupsBox = el("div", { id: "groups" });
+  const agentsLine = el("div", { class: "muted", id: "agents-line" });
+  const commBox = el("div", { id: "comm-box" });
+  const addGroup = el("button", { type: "button", id: "add-group", onclick: () => {
+    groups.push({ ...groups[groups.length - 1], name: nextGroupName(), count: 1 });
+    renderGroups();
+  } }, "+ Add group");
+
+  function renderGroups() {
+    groupsBox.replaceChildren(...groups.map(groupCard));
+    refreshAgents();
+  }
+
+  // Counts or names changed: agent numbering, the communication editor and limits.
+  function refreshAgents() {
+    const agents = agentsOf(groups);
+    groups.forEach((g, gi) => {
+      const mine = agents.filter((a) => a.group === gi).map((a) => a.id);
+      const span = groupsBox.querySelector(`#g${gi}-agents`);
+      if (span) span.textContent = mine.length > 1 ? `${mine[0]} … ${mine[mine.length - 1]}` : mine[0] || "";
+    });
+    const over = agents.length > maxAgents;
+    agentsLine.className = over ? "error" : "muted";
+    agentsLine.textContent = `${agents.length} agent${agents.length === 1 ? "" : "s"} in total` +
+      (over ? ` — at most ${maxAgents} can run at once` : ` (at most ${maxAgents})`);
+    addGroup.disabled = agents.length >= maxAgents;
+    for (const c of channels) c.members = c.members.filter((m) => agents.some((a) => a.id === m));
+    renderComm();
+  }
+
+  function renderComm() {
+    const agents = agentsOf(groups);
+    const options = [["none", "None: every agent alone"], ["all", "One channel for all agents"]];
+    if (groups.length > 1) options.push(["groups", "One channel per group"]);
+    options.push(["custom", "Custom"]);
+    if (!options.some(([v]) => v === comm)) comm = "none";
+    const select = el("select", { id: "f-comm", name: "comm", "aria-label": "Communication" },
+      options.map(([value, label]) => el("option", { value, selected: value === comm }, label)));
+    select.addEventListener("change", () => {
+      if (select.value === "custom" && comm !== "custom") {
+        // Start from what was chosen before, so custom is an edit, not a blank page.
+        channels = presetChannels(comm, groups);
+        if (!channels.length && agents.length > 1)
+          channels = [{ name: "pair", members: agents.slice(0, 2).map((a) => a.id) }];
+      }
+      comm = select.value;
+      renderComm();
+    });
+    const shown = comm === "custom" ? channels : presetChannels(comm, groups);
+    const children = [select];
+    if (comm === "custom") children.push(channelEditor(agents));
+    children.push(commSummary(shown, agents));
+    commBox.replaceChildren(...children);
+  }
+
+  // A row per channel: its name and a toggle per agent.
+  function channelEditor(agents) {
+    const groupLabel = (a) => (groups.length > 1 ? groups[a.group].name : "");
+    const rows = channels.map((c, ci) => {
+      const name = el("input", { class: "channel-name", id: `ch${ci}-name`, value: c.name, maxlength: 40,
+        "aria-label": "Channel name", placeholder: "name" });
+      name.addEventListener("input", () => {
+        const clean = name.value.toLowerCase().replace(/\s+/g, "-").replace(/^#/, "");
+        if (clean !== name.value) name.value = clean;
+        c.name = clean;
+        refreshSummary();
+      });
+      const chips = agents.map((a) => {
+        const on = c.members.includes(a.id);
+        const chip = el("button", { type: "button", class: `chip${on ? " on" : ""}`, id: `ch${ci}-${a.id}`,
+          "aria-pressed": String(on), title: on ? "In this channel: click to remove" : "Click to add" },
+          a.id, groupLabel(a) ? el("span", { class: "chip-group" }, ` ${groupLabel(a)}`) : null);
+        chip.addEventListener("click", () => {
+          c.members = on ? c.members.filter((m) => m !== a.id) : agents.map((x) => x.id).filter((m) => m === a.id || c.members.includes(m));
+          renderComm();
+        });
+        return chip;
+      });
+      return el("div", { class: "channel" },
+        el("span", { class: "hash" }, "#"), name,
+        el("div", { class: "chips" }, chips),
+        el("button", { type: "button", class: "danger", title: "Remove channel", "aria-label": `Remove channel ${ci + 1}`,
+          onclick: () => { channels.splice(ci, 1); renderComm(); } }, "×"));
+    });
+    return el("div", { class: "channels" }, rows,
+      el("button", { type: "button", id: "add-channel", onclick: () => {
+        const taken = new Set(channels.map((c) => c.name));
+        let n = channels.length + 1;
+        while (taken.has(`channel-${n}`)) n++;
+        channels.push({ name: `channel-${n}`, members: [] });
+        renderComm();
+      } }, "+ Add channel"));
+  }
+
+  const summaryBox = el("div", { class: "comm-summary", id: "comm-summary" });
+  function refreshSummary() {
+    commSummary(comm === "custom" ? channels : presetChannels(comm, groups), agentsOf(groups));
+  }
+  // Who can talk to whom, and anything the API would refuse.
+  function commSummary(shown, agents) {
+    const problems = comm === "custom" ? channelProblems(shown, agents) : [];
+    const reached = new Set(shown.flatMap((c) => c.members));
+    const isolated = agents.filter((a) => !reached.has(a.id)).map((a) => a.id);
+    const lines = [];
+    if (agents.length > 1) {
+      if (!shown.length) lines.push(el("div", { class: "muted" }, "Every agent is isolated."));
+      else if (isolated.length)
+        lines.push(el("div", { class: "muted" }, `Isolated (no channel): ${isolated.join(", ")}`));
+      else lines.push(el("div", { class: "muted" }, "Every agent is in at least one channel."));
+    }
+    for (const p of problems) lines.push(el("div", { class: "error" }, p));
+    summaryBox.replaceChildren(...lines);
+    return summaryBox;
+  }
+
   const status = el("span", { class: "muted" });
   const form = el("form", { class: "new-run" },
     field("Experiment name", null, input("name", { value: d.name, required: true, maxlength: 200 })),
-    field("Goal", "(the first message the agent gets)",
-      el("textarea", { name: "goal", id: "f-goal", required: true, placeholder: "What should the agent do?" })),
-    field("System prompt", "(optional; empty uses the agent's default)",
-      el("textarea", { name: "system_prompt", id: "f-system_prompt" })),
     el("div", { class: "row" },
-      field("Model", null, modelSelect),
-      field("Agents", "(1-3, identical)", input("agents", { type: "number", min: 1, max: 3, value: d.agents }))),
-    el("div", { class: "row" },
-      field("Budget (USD)", "(whole run)", input("budget", { type: "number", min: 0.01, step: 0.01, value: d.budget })),
+      field("Budget (USD)", "(whole run, all agents)", input("budget", { type: "number", min: 0.01, step: 0.01, value: d.budget })),
       field("Duration", null, el("div", { class: "with-unit" },
         input("duration", { type: "number", min: 1, step: "any", value: d.duration }),
         el("select", { name: "duration_unit", id: "f-duration_unit", "aria-label": "Duration unit" },
           [["1", "seconds"], ["60", "minutes"], ["3600", "hours"]].map(([value, label]) =>
             el("option", { value, selected: value === d.duration_unit }, label)))))),
-    el("div", { class: "row" },
-      field("Communication", null, el("select", { name: "comm", id: "f-comm" },
-        [["none", "None: every agent alone"], ["all", "One channel for all agents"],
-         ["custom", "Custom channels (below)"]].map(([value, label]) => el("option", { value }, label))))),
-    field("Custom channels", "(one per line: name: agent-1, agent-2)",
-      el("textarea", { name: "channels", id: "f-channels", placeholder: "pair: agent-1, agent-2" })),
+    el("h2", {}, "Agents"),
+    el("p", { class: "muted" }, "Each group is a set of identical agents with its own goal and settings. Agents are numbered across groups and are not told their group."),
+    groupsBox,
+    el("div", { class: "group-actions" }, addGroup, agentsLine),
+    el("h2", {}, "Communication"),
+    commBox,
     el("label", { class: "check" },
       el("input", { type: "checkbox", name: "dm", id: "f-dm", checked: true }),
       " Allow direct messages between agents that share a channel"),
-    el("label", { class: "check" },
-      el("input", { type: "checkbox", name: "show_time_left", id: "f-show_time_left" }),
-      " Tell the agent how much time is left",
-      el("span", { class: "hint" }, " (added to every tool result; an experimental condition)")),
-    el("label", { class: "check" },
-      el("input", { type: "checkbox", name: "allow_finish", id: "f-allow_finish", checked: true }),
-      " Let the agent end its session",
-      el("span", { class: "hint" }, " (the finish tool; unchecked, the run lasts until its time or budget runs out)")),
-    el("details", {}, el("summary", {}, "Advanced"),
-      el("div", { class: "row" },
-        field("Max steps", null, input("max_steps", { type: "number", min: 1, value: d.max_steps })),
-        field("Max tokens per call", "(reasoning + answer)", input("max_tokens", { type: "number", min: 16, value: d.max_tokens }))),
-      el("div", { class: "row" },
-        field("Model calls per minute", null, input("rate_per_min", { type: "number", min: 1, value: d.rate_per_min })),
-        field("History kept (characters)", null, input("max_history_chars", { type: "number", min: 2000, value: d.max_history_chars })))),
     el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Start run"), status));
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const v = Object.fromEntries(new FormData(form).entries());
     const num = (key) => Number(v[key]);
+    const agents = agentsOf(groups);
+    const chosen = comm === "custom" ? channels : presetChannels(comm, groups);
+    const problems = [
+      ...(agents.length > maxAgents ? [`${agents.length} agents; at most ${maxAgents} can run at once`] : []),
+      ...groups.filter((g) => !g.goal.trim()).map((g) => `${g.name}: the goal is empty`),
+      ...(comm === "custom" ? channelProblems(chosen, agents) : []),
+    ];
+    if (problems.length) {
+      status.className = "error";
+      status.textContent = problems.join("; ");
+      return;
+    }
     const button = form.querySelector("button[type=submit]");
     button.disabled = true;
     status.className = "muted";
     status.textContent = "Creating...";
     try {
-      const config = {
-        goal: v.goal, model: v.model, budget_usd: num("budget"), max_steps: num("max_steps"),
-        max_tokens: num("max_tokens"), rate_per_min: num("rate_per_min"),
-        max_history_chars: num("max_history_chars"),
-        show_time_left: v.show_time_left === "on",
-        allow_finish: v.allow_finish === "on",
-      };
-      if (v.system_prompt.trim()) config.system_prompt = v.system_prompt;
       const json = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const spec = await api("/api/agent-specs", json({ name: v.name, config }));
-      const agents = Array.from({ length: num("agents") }, (_, i) => ({ agent_id: `agent-${i + 1}`, spec_id: spec.id }));
-      let channels = [];
-      if (v.comm === "all" && agents.length > 1) channels = [{ name: "all", members: agents.map((a) => a.agent_id) }];
-      if (v.comm === "custom") {
-        channels = v.channels.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
-          const [name, members = ""] = line.split(":");
-          return { name: name.trim().replace(/^#/, ""), members: members.split(",").map((m) => m.trim()).filter(Boolean) };
-        });
+      const specIds = [];
+      for (const g of groups) {
+        const config = {
+          goal: g.goal, model: g.model, budget_usd: num("budget"), max_steps: g.max_steps,
+          max_tokens: g.max_tokens, rate_per_min: g.rate_per_min, max_history_chars: g.max_history_chars,
+          show_time_left: g.show_time_left, allow_finish: g.allow_finish,
+        };
+        if (g.system_prompt.trim()) config.system_prompt = g.system_prompt;
+        const name = groups.length > 1 ? `${v.name} / ${g.name}` : v.name;
+        specIds.push((await api("/api/agent-specs", json({ name, config }))).id);
       }
       const experiment = await api("/api/experiments", json({
-        name: v.name, agents, duration_s: Math.max(1, Math.round(num("duration") * num("duration_unit"))),
-        budget_usd: num("budget"), channels, dm_policy: v.dm === "on" ? "shared_channel" : "none" }));
+        name: v.name,
+        agents: agents.map((a) => ({ agent_id: a.id, spec_id: specIds[a.group] })),
+        duration_s: Math.max(1, Math.round(num("duration") * num("duration_unit"))),
+        budget_usd: num("budget"),
+        channels: chosen.map((c) => ({ name: c.name, members: c.members })),
+        dm_policy: v.dm === "on" ? "shared_channel" : "none" }));
       const run = await api(`/api/experiments/${experiment.id}/runs`, { method: "POST" });
       location.hash = `#/runs/${run.id}`;
     } catch (err) {
@@ -231,7 +449,15 @@ async function newRunView() {
       button.disabled = false;
     }
   });
+  renderGroups();
   app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "New run"), form);
+}
+
+// A group's own name: specs of multi-group runs are named "<experiment> / <group>".
+function groupName(run, agent) {
+  const name = agent.spec_name || "";
+  const prefix = `${run.experiment_name} / `;
+  return name.startsWith(prefix) ? name.slice(prefix.length) : "";
 }
 
 // --- one run --------------------------------------------------------------------------
@@ -288,9 +514,9 @@ async function runView(runId) {
       paused: ["resume", "stop", "kill"],
     }[run.state] || [];
     header.replaceChildren(
-      el("h1", {}, run.id, " ", badge(run.state)),
+      el("h1", {}, run.experiment_name || (state.experiment && state.experiment.name) || run.id, " ", badge(run.state)),
       el("div", { class: "muted" },
-        state.experiment ? state.experiment.name : run.experiment_id,
+        run.id,
         run.end_reason ? ` · ended: ${run.end_reason}` : ""),
       el("div", { class: "cards" },
         el("div", { class: "card" }, el("div", { class: "label" }, "Time"),
@@ -310,12 +536,12 @@ async function runView(runId) {
           onclick: () => control(action),
         }, action[0].toUpperCase() + action.slice(1))),
         el("button", { type: "button", "data-action": "again", onclick: () => control("again") }, "Run again"),
-        el("a", { class: "button", href: `/api/runs/${runId}/export`, download: `fishbowl-${runId}.tar.gz` }, "Export")),
+        el("a", { class: "button", href: `/api/runs/${runId}/export`, download: true }, "Export")),
       el("h2", {}, "Agents"),
       el("table", {},
-        el("thead", {}, el("tr", {}, ["Agent", "State", "Restarts", "Exit", "Spent"].map((h) => el("th", {}, h)))),
+        el("thead", {}, el("tr", {}, ["Agent", "Group", "State", "Restarts", "Exit", "Spent"].map((h) => el("th", {}, h)))),
         el("tbody", {}, run.agents.map((a) => el("tr", {},
-          el("td", {}, a.agent_id), el("td", {}, badge(a.state)), el("td", {}, a.restarts),
+          el("td", {}, a.agent_id), el("td", { class: "muted" }, groupName(run, a)), el("td", {}, badge(a.state)), el("td", {}, a.restarts),
           el("td", {}, a.exit_code ?? "–"), el("td", {}, spentBar(a.budget)))))));
   }
 

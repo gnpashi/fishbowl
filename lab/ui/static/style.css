@@ -92,3 +92,28 @@ tr.rejected td { color: var(--bad); }
 #toast { position: fixed; bottom: 20px; right: 20px; background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; }
 #toast.show { opacity: .92; }
+form.new-run h2 { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 14px; }
+form.new-run fieldset.group { border: 1px solid var(--line); border-radius: 8px; padding: 6px 14px 12px; margin: 10px 0; background: var(--bg); }
+form.new-run .group-head { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+form.new-run .group-head input.group-name { width: auto; flex: 0 1 220px; font-weight: 600; }
+form.new-run .group-head button { flex: none; }
+form.new-run .group-actions { display: flex; gap: 12px; align-items: center; }
+form.new-run .channels { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+form.new-run .channel { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+form.new-run .channel .hash { color: var(--muted); font-weight: 600; }
+form.new-run .channel input.channel-name { width: 160px; font-family: ui-monospace, monospace; }
+form.new-run .channel .chips { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; }
+form.new-run .channel button.danger { padding: 2px 9px; }
+form.new-run #add-channel { align-self: flex-start; }
+button.chip { white-space: nowrap; border-radius: 14px; padding: 2px 10px; font-size: 13px; color: var(--muted); }
+button.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.chip .chip-group { opacity: .75; font-size: 11px; }
+.comm-summary { margin: 8px 0; font-size: 13px; }
+@media (max-width: 600px) {
+  main { padding: 16px; }
+  form.new-run { padding: 12px 14px; }
+  form.new-run .group-head { flex-wrap: wrap; }
+  form.new-run .channel .chips { order: 3; flex-basis: 100%; }
+  form.new-run .channel input.channel-name { flex: 1; }
+}

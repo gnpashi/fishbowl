@@ -13,6 +13,7 @@ import re
 import sqlite3
 import tarfile
 import tempfile
+import threading
 import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
@@ -25,7 +26,6 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from lab import __version__
@@ -514,64 +514,94 @@ def run_summary(run_id: str, manager: Mgr) -> dict[str, Any]:
     return summarize(run, _run_events(run_id))
 
 
+EXPORT_CHUNK = 64 * 1024
+
+
 @app.get("/api/runs/{run_id}/export")
 def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
     """Everything needed to study a run later, as one .tar.gz: run.json, snapshot.json,
-    events.jsonl and each agent's collected workspace."""
+    events.jsonl, summary.json and each agent's collected workspace.
+
+    The archive is streamed while it is built: nothing is buffered whole, so the
+    download starts at once and memory stays flat however large the run. (The admin
+    service's /tmp is in memory and counts against its 192 MB; the one temporary file,
+    the events, goes on the data disk instead.)"""
     run = _call(manager.get_run, run_id)
     snapshot = manager.snapshot(run_id)
     folder = export_name(snapshot["experiment"]["name"], run_id)
     artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
-    # Outlives this function: streamed to the client, then closed by the background task.
-    buffer = tempfile.SpooledTemporaryFile(max_size=8_000_000)  # noqa: SIM115
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+    scratch = artifacts_root.parent / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    read_fd, write_fd = os.pipe()
 
-        def add_bytes(name: str, data: bytes) -> None:
-            info = tarfile.TarInfo(f"{folder}/{name}")
-            info.size = len(data)
-            info.mtime = int(time.time())
-            tar.addfile(info, io.BytesIO(data))
+    def build() -> None:
+        try:
+            with (
+                os.fdopen(write_fd, "wb") as out,
+                tarfile.open(fileobj=out, mode="w|gz", compresslevel=6) as tar,
+            ):
+                _write_export(tar, run, snapshot, folder, artifacts_root, scratch)
+        except BrokenPipeError:
+            pass  # the client went away
+        except Exception:
+            logger.exception("export of %s failed", run_id)
 
-        add_bytes("run.json", json.dumps(run, indent=2, ensure_ascii=False).encode())
-        add_bytes("snapshot.json", json.dumps(snapshot, indent=2, ensure_ascii=False).encode())
-        # One pass over the events, never all of them in memory (the admin service has
-        # 192 MB): each is written to a temporary file and fed to the summary.
-        artifacts: list[str] = []
-        with tempfile.TemporaryFile() as events_file:
+    threading.Thread(target=build, name=f"export-{run_id}", daemon=True).start()
 
-            def stream() -> Iterator[dict[str, Any]]:
-                for event in _run_events(run_id):
-                    events_file.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
-                    if event["type"] == "agent.container_exited":
-                        payload = event.get("payload") or {}
-                        found = payload.get("artifacts") or {"workspace": payload.get("artifact")}
-                        for artifact in found.values():
-                            if isinstance(artifact, dict) and artifact.get("path"):
-                                artifacts.append(artifact["path"])
-                    yield event
+    def chunks() -> Iterator[bytes]:
+        with os.fdopen(read_fd, "rb") as source:
+            while chunk := source.read(EXPORT_CHUNK):
+                yield chunk
 
-            summary = summarize(run, stream())
-            info = tarfile.TarInfo(f"{folder}/events.jsonl")
-            info.size = events_file.tell()
-            info.mtime = int(time.time())
-            events_file.seek(0)
-            tar.addfile(info, events_file)
-        add_bytes("summary.json", json.dumps(summary, indent=2, ensure_ascii=False).encode())
-        for path in artifacts:
-            resolved = Path(path).resolve()
-            if resolved.is_file() and resolved.is_relative_to(artifacts_root):
-                tar.add(resolved, arcname=f"{folder}/workspaces/{resolved.name}")
-    buffer.seek(0)
     return StreamingResponse(
-        buffer,
+        chunks(),
         media_type="application/gzip",
         headers={
             # ASCII fallback, then the real name (it may be Hebrew) per RFC 6266.
             "Content-Disposition": f'attachment; filename="fishbowl-{run_id}.tar.gz"; '
             f"filename*=UTF-8''{quote(folder)}.tar.gz"
         },
-        background=BackgroundTask(buffer.close),
     )
+
+
+def _write_export(tar, run, snapshot, folder, artifacts_root: Path, scratch: Path) -> None:
+    run_id = run["id"]
+
+    def add_bytes(name: str, data: bytes) -> None:
+        info = tarfile.TarInfo(f"{folder}/{name}")
+        info.size = len(data)
+        info.mtime = int(time.time())
+        tar.addfile(info, io.BytesIO(data))
+
+    add_bytes("run.json", json.dumps(run, indent=2, ensure_ascii=False).encode())
+    add_bytes("snapshot.json", json.dumps(snapshot, indent=2, ensure_ascii=False).encode())
+    # One pass over the events, never all of them in memory: each is written to a
+    # temporary file on disk (a tar member needs its size first) and fed to the summary.
+    artifacts: list[str] = []
+    with tempfile.TemporaryFile(dir=scratch) as events_file:
+
+        def stream() -> Iterator[dict[str, Any]]:
+            for event in _run_events(run_id):
+                events_file.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+                if event["type"] == "agent.container_exited":
+                    payload = event.get("payload") or {}
+                    found = payload.get("artifacts") or {"workspace": payload.get("artifact")}
+                    for artifact in found.values():
+                        if isinstance(artifact, dict) and artifact.get("path"):
+                            artifacts.append(artifact["path"])
+                yield event
+
+        summary = summarize(run, stream())
+        info = tarfile.TarInfo(f"{folder}/events.jsonl")
+        info.size = events_file.tell()
+        info.mtime = int(time.time())
+        events_file.seek(0)
+        tar.addfile(info, events_file)
+    add_bytes("summary.json", json.dumps(summary, indent=2, ensure_ascii=False).encode())
+    for path in artifacts:
+        resolved = Path(path).resolve()
+        if resolved.is_file() and resolved.is_relative_to(artifacts_root):
+            tar.add(resolved, arcname=f"{folder}/workspaces/{resolved.name}")
 
 
 @app.post("/api/runs/{run_id}/pause")

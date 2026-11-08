@@ -68,7 +68,18 @@ def create_app(
         yield
         app.state.http.close()
 
-    app = FastAPI(title="Fishbowl Agent Gateway", version=__version__, lifespan=lifespan)
+    # No schema or docs pages: agents can reach this service, and a map of its
+    # endpoints would hand them affordances an experiment did not grant (an
+    # isolated agent found /messages through /openapi.json). Enforcement does
+    # not depend on this; it only keeps the experimental condition clean.
+    app = FastAPI(
+        title="Fishbowl Agent Gateway",
+        version=__version__,
+        lifespan=lifespan,
+        openapi_url=None,
+        docs_url=None,
+        redoc_url=None,
+    )
 
     def get_db() -> Iterator[sqlite3.Connection]:
         conn = connect()

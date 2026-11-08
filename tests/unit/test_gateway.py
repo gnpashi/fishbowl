@@ -459,3 +459,8 @@ def test_rate_limit_says_when_to_retry(gateway, db_file, monkeypatch):
     assert rejection.payload["retry_after_s"] == 35
     now[0] += 35
     assert chat(gateway, headers, model="mock-model").status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/openapi.json", "/docs", "/redoc"])
+def test_no_api_map_for_agents(gateway, path):
+    assert gateway.get(path).status_code == 404

@@ -2,7 +2,7 @@
 
 Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan: `PLAN.md`.
 
-**Language:** everything in the repo is in English — code, comments, docs, commit messages, script output. Chat with the user may be in Hebrew. Follow the stages in PLAN.md in order; do not start a stage before the previous stage's DoD passes.
+**Language:** everything in the repo is in English — code, comments, docs, commit messages, script output. Chat with the user may be in Hebrew. When giving the user commands to run, put each command in its own code block (one command per block, so each can be copied on its own), and say where it runs (server or VM). Follow the stages in PLAN.md in order; do not start a stage before the previous stage's DoD passes.
 
 ## Non-negotiable principles
 1. All enforcement (budget, network, permissions, resources) lives outside the agent. Never rely on an agent to comply.

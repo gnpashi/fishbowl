@@ -18,6 +18,7 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     echo "Note: local uncommitted changes are NOT copied (copying commit $commit)."
 fi
 
+# shellcheck disable=SC2029  # $commit is meant to expand here, on the server
 git archive --format=tar HEAD | ssh "$VM_USER@$VM_IP" \
     "mkdir -p ~/fishbowl && tar -x -C ~/fishbowl && echo $commit > ~/fishbowl/DEPLOYED_COMMIT"
 echo "Copied commit $commit to $VM_USER@$VM_IP:~/fishbowl"

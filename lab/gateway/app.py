@@ -161,6 +161,12 @@ def _complete(
     if problem:
         return _reject(db, cred, 400, "invalid_request", problem)
 
+    # A run managed by the experiment manager gets service only while it runs: a
+    # paused or stopped run is refused even if a request slips through.
+    run = db.execute("SELECT state FROM runs WHERE id = ?", (cred.run_id,)).fetchone()
+    if run is not None and run["state"] not in ("starting", "running"):
+        return _reject(db, cred, 503, "run_not_running", f"the run is {run['state']}")
+
     lab_model = body["model"]
     model = config.models.get(lab_model)
     if lab_model not in cred.allowed_models or model is None:

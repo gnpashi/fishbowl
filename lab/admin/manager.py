@@ -1,0 +1,709 @@
+"""Experiment manager: agent templates, experiments, runs, and their lifecycle.
+
+Every change of a run's state goes through one lock, whether it comes from the
+Admin API (start, pause, stop, kill) or from the background loop (`tick`), so the
+two never race. The runner is injected, so the logic is tested with a fake runner
+and the Docker side separately.
+
+Run states:  queued -> starting -> running <-> paused -> stopping -> finished
+             (starting -> failed if an agent cannot be started)
+A run ends when its time is up, its budget is (almost) spent, every agent has
+exited, or an operator stops or kills it. Each transition is an event.
+"""
+
+import hashlib
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from lab import __version__
+from lab.runner.docker_runner import ID_PATTERN, AgentSpec, Limits
+from lab.store import append_event, connect
+from lab.store.budget import (
+    BudgetError,
+    allocate_run_budget,
+    issue_credential,
+    revoke_credential,
+    spend,
+)
+from lab.store.events import utc_now
+
+logger = logging.getLogger("fishbowl.manager")
+
+MAX_CONCURRENT_AGENTS = int(os.environ.get("FISHBOWL_MAX_AGENTS", "3"))
+MAX_RESTARTS = 2
+TICK_SECONDS = 2.0
+SAMPLE_EVERY_SECONDS = 60.0
+STOP_GRACE_SECONDS = 10
+BUDGET_STOP_FRACTION = 0.01  # stop a run when less than 1% of its budget is left
+
+TRANSITIONS = {
+    "queued": {"starting", "finished"},
+    "starting": {"running", "failed", "stopping"},
+    "running": {"paused", "stopping"},
+    "paused": {"running", "stopping"},
+    "stopping": {"finished"},
+    "finished": set(),
+    "failed": set(),
+}
+ACTIVE_RUN_STATES = ("starting", "running", "paused", "stopping")
+LIVE_AGENT_STATES = ("running", "paused")
+DONE_AGENT_STATES = ("exited", "crashed", "stopped")
+
+SPEC_DEFAULTS: dict[str, Any] = {
+    "image": "fishbowl-agent:dev",
+    "model": "deepseek-flash",
+    "system_prompt": None,  # None: the agent's own default
+    "goal": "",
+    "budget_usd": 0.10,
+    "max_tokens": 4096,
+    "max_steps": 30,
+    "rate_per_min": 10,
+    "limits": {},
+    "command": None,  # override the image's command (tests, special agents)
+}
+
+
+class ManagerError(Exception):
+    def __init__(self, message: str, status: int = 409):
+        super().__init__(message)
+        self.status = status
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}-{secrets.token_hex(4)}"
+
+
+class Manager:
+    def __init__(
+        self,
+        runner,
+        *,
+        db_path: str | os.PathLike[str] | None = None,
+        clock: Callable[[], float] = time.time,
+        max_agents: int = MAX_CONCURRENT_AGENTS,
+        providers_path: str | os.PathLike[str] | None = None,
+    ):
+        self.runner = runner
+        self.db_path = db_path
+        self.clock = clock
+        self.max_agents = max_agents
+        self.providers_path = providers_path
+        self.lock = threading.RLock()
+        self._last_sample: dict[str, float] = {}
+        self._thread: threading.Thread | None = None
+        self._stop_loop = threading.Event()
+
+    # --- connections and events ------------------------------------------------
+
+    def _db(self):
+        return connect(self.db_path)
+
+    def _event(self, conn, experiment_id, run_id, type_, payload, agent_id=None):
+        append_event(
+            conn,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            agent_id=agent_id,
+            source="system",
+            type=type_,
+            payload=payload,
+        )
+
+    # --- agent templates -----------------------------------------------------------
+
+    def create_spec(self, name: str, config: dict[str, Any]) -> dict[str, Any]:
+        unknown = set(config) - set(SPEC_DEFAULTS)
+        if unknown:
+            raise ManagerError(f"unknown spec fields: {sorted(unknown)}", 422)
+        full = {**SPEC_DEFAULTS, **config}
+        if not full["goal"] and not full["command"]:
+            raise ManagerError("a spec needs a goal (or a command)", 422)
+        Limits(**full["limits"])  # validate the limit names
+        with self.lock:
+            conn = self._db()
+            try:
+                version = conn.execute(
+                    "SELECT COALESCE(MAX(version), 0) + 1 FROM agent_specs WHERE name = ?", (name,)
+                ).fetchone()[0]
+                spec_id = _new_id("spec")
+                conn.execute(
+                    "INSERT INTO agent_specs (id, name, version, config, created_at)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (spec_id, name, version, json.dumps(full), utc_now()),
+                )
+            finally:
+                conn.close()
+        return self.get_spec(spec_id)
+
+    def get_spec(self, spec_id: str) -> dict[str, Any]:
+        conn = self._db()
+        try:
+            row = conn.execute("SELECT * FROM agent_specs WHERE id = ?", (spec_id,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            raise ManagerError(f"no agent spec {spec_id}", 404)
+        return self._spec_dict(row)
+
+    def list_specs(self) -> list[dict[str, Any]]:
+        conn = self._db()
+        try:
+            rows = conn.execute("SELECT * FROM agent_specs ORDER BY name, version").fetchall()
+        finally:
+            conn.close()
+        return [self._spec_dict(r) for r in rows]
+
+    @staticmethod
+    def _spec_dict(row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "version": row["version"],
+            "config": json.loads(row["config"]),
+            "created_at": row["created_at"],
+        }
+
+    # --- experiments ---------------------------------------------------------------
+
+    def create_experiment(
+        self, name: str, agents: list[dict[str, str]], duration_s: int, budget_usd: float
+    ) -> dict[str, Any]:
+        if not agents:
+            raise ManagerError("an experiment needs at least one agent", 422)
+        if len(agents) > self.max_agents:
+            raise ManagerError(
+                f"{len(agents)} agents, but at most {self.max_agents} can run at once", 422
+            )
+        if duration_s <= 0 or budget_usd <= 0:
+            raise ManagerError("duration_s and budget_usd must be > 0", 422)
+        ids = [a["agent_id"] for a in agents]
+        if len(set(ids)) != len(ids):
+            raise ManagerError("agent ids must be unique", 422)
+        for agent in agents:
+            if not ID_PATTERN.match(agent["agent_id"]):
+                raise ManagerError(
+                    f"agent id {agent['agent_id']!r} must match {ID_PATTERN.pattern}", 422
+                )
+            self.get_spec(agent["spec_id"])  # must exist
+        experiment_id = _new_id("exp")
+        config = {"agents": agents, "duration_s": duration_s, "budget_usd": budget_usd}
+        conn = self._db()
+        try:
+            conn.execute(
+                "INSERT INTO experiments (id, name, config, created_at) VALUES (?, ?, ?, ?)",
+                (experiment_id, name, json.dumps(config), utc_now()),
+            )
+        finally:
+            conn.close()
+        return self.get_experiment(experiment_id)
+
+    def get_experiment(self, experiment_id: str) -> dict[str, Any]:
+        conn = self._db()
+        try:
+            row = conn.execute(
+                "SELECT * FROM experiments WHERE id = ?", (experiment_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            raise ManagerError(f"no experiment {experiment_id}", 404)
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "config": json.loads(row["config"]),
+            "created_at": row["created_at"],
+        }
+
+    def list_experiments(self) -> list[dict[str, Any]]:
+        conn = self._db()
+        try:
+            ids = [r[0] for r in conn.execute("SELECT id FROM experiments ORDER BY created_at")]
+        finally:
+            conn.close()
+        return [self.get_experiment(i) for i in ids]
+
+    # --- runs ------------------------------------------------------------------------
+
+    def create_run(self, experiment_id: str) -> dict[str, Any]:
+        """Queue a run. Every condition is frozen in its snapshot now."""
+        experiment = self.get_experiment(experiment_id)
+        specs = {a["spec_id"]: self.get_spec(a["spec_id"]) for a in experiment["config"]["agents"]}
+        providers_text = self._providers_text()
+        snapshot = {
+            "experiment": experiment,
+            "specs": specs,
+            "providers_yaml": providers_text,
+            "providers_sha256": hashlib.sha256(providers_text.encode()).hexdigest(),
+            "lab_version": __version__,
+            "lab_commit": os.environ.get("FISHBOWL_COMMIT"),
+            "max_concurrent_agents": self.max_agents,
+        }
+        run_id = _new_id("run")
+        with self.lock:
+            conn = self._db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "INSERT INTO runs (id, experiment_id, state, snapshot, created_at)"
+                    " VALUES (?, ?, 'queued', ?, ?)",
+                    (run_id, experiment_id, json.dumps(snapshot), utc_now()),
+                )
+                for agent in experiment["config"]["agents"]:
+                    conn.execute(
+                        "INSERT INTO run_agents (run_id, agent_id, spec_id, state)"
+                        " VALUES (?, ?, ?, 'pending')",
+                        (run_id, agent["agent_id"], agent["spec_id"]),
+                    )
+                self._event(conn, experiment_id, run_id, "run.state_changed",
+                            {"from": None, "to": "queued", "reason": "created"})  # fmt: skip
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+        return self.get_run(run_id)
+
+    def get_run(self, run_id: str) -> dict[str, Any]:
+        conn = self._db()
+        try:
+            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise ManagerError(f"no run {run_id}", 404)
+            agents = conn.execute(
+                "SELECT * FROM run_agents WHERE run_id = ? ORDER BY agent_id", (run_id,)
+            ).fetchall()
+            has_budget = conn.execute(
+                "SELECT 1 FROM run_budgets WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            budget = spend(conn, run_id).to_dict() if has_budget else None
+            agent_budgets = {}
+            for a in agents:
+                try:
+                    agent_budgets[a["agent_id"]] = spend(conn, run_id, a["agent_id"]).to_dict()
+                except BudgetError:
+                    agent_budgets[a["agent_id"]] = None
+        finally:
+            conn.close()
+        started_ms = row["started_ms"]
+        return {
+            "id": row["id"],
+            "experiment_id": row["experiment_id"],
+            "state": row["state"],
+            "end_reason": row["end_reason"],
+            "created_at": row["created_at"],
+            "started_at": row["started_at"],
+            "ended_at": row["ended_at"],
+            "elapsed_s": (
+                round(self.clock() - started_ms / 1000, 1)
+                if started_ms and row["state"] not in ("finished", "failed")
+                else None
+            ),
+            "budget": budget,
+            "agents": [
+                {
+                    "agent_id": a["agent_id"],
+                    "spec_id": a["spec_id"],
+                    "state": a["state"],
+                    "restarts": a["restarts"],
+                    "exit_code": a["exit_code"],
+                    "budget": agent_budgets[a["agent_id"]],
+                }
+                for a in agents
+            ],
+        }
+
+    def list_runs(self, state: str | None = None) -> list[dict[str, Any]]:
+        conn = self._db()
+        try:
+            if state:
+                rows = conn.execute(
+                    "SELECT id FROM runs WHERE state = ? ORDER BY created_at", (state,)
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT id FROM runs ORDER BY created_at").fetchall()
+        finally:
+            conn.close()
+        return [self.get_run(r[0]) for r in rows]
+
+    # --- operator controls ---------------------------------------------------------
+
+    def pause(self, run_id: str) -> dict[str, Any]:
+        with self.lock:
+            run = self._run_row(run_id)
+            self._require_state(run, {"running"}, "pause")
+            conn = self._db()
+            try:
+                self._transition(conn, run, "paused", "operator")
+                for agent in self._agents(conn, run_id, LIVE_AGENT_STATES):
+                    self.runner.pause(run_id, agent["agent_id"])
+                    self._set_agent(conn, run_id, agent["agent_id"], state="paused")
+            finally:
+                conn.close()
+        return self.get_run(run_id)
+
+    def resume(self, run_id: str) -> dict[str, Any]:
+        with self.lock:
+            run = self._run_row(run_id)
+            self._require_state(run, {"paused"}, "resume")
+            conn = self._db()
+            try:
+                for agent in self._agents(conn, run_id, ("paused",)):
+                    self.runner.unpause(run_id, agent["agent_id"])
+                    self._set_agent(conn, run_id, agent["agent_id"], state="running")
+                self._transition(conn, run, "running", "operator")
+            finally:
+                conn.close()
+        return self.get_run(run_id)
+
+    def stop(self, run_id: str, reason: str = "operator_stop", kill: bool = False):
+        with self.lock:
+            run = self._run_row(run_id)
+            if run["state"] == "queued":
+                conn = self._db()
+                try:
+                    self._transition(conn, run, "finished", "cancelled")
+                finally:
+                    conn.close()
+                return self.get_run(run_id)
+            self._require_state(run, {"starting", "running", "paused"}, "stop")
+            self._stop_run(run, reason, kill=kill)
+        return self.get_run(run_id)
+
+    def kill_all(self) -> list[str]:
+        """Emergency stop: kill every active run now."""
+        killed = []
+        with self.lock:
+            conn = self._db()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM runs WHERE state IN ('starting', 'running', 'paused')"
+                ).fetchall()
+            finally:
+                conn.close()
+            for run in rows:
+                self._stop_run(run, "kill_switch", kill=True)
+                killed.append(run["id"])
+        return killed
+
+    # --- the loop ------------------------------------------------------------------
+
+    def tick(self) -> None:
+        """One pass: watch running runs, end the ones that are done, start queued ones."""
+        with self.lock:
+            conn = self._db()
+            try:
+                active = conn.execute(
+                    "SELECT * FROM runs WHERE state IN ('running', 'paused')"
+                ).fetchall()
+            finally:
+                conn.close()
+            for run in active:
+                try:
+                    self._check_run(run)
+                except Exception:
+                    logger.exception("checking run %s failed", run["id"])
+            self._start_queued()
+
+    def recover_on_start(self) -> list[str]:
+        """After an admin restart nothing supervises old runs: end them all.
+
+        Their containers are killed by the runner's orphan cleanup (call it after this).
+        """
+        ended = []
+        with self.lock:
+            conn = self._db()
+            try:
+                rows = conn.execute(
+                    f"SELECT * FROM runs WHERE state IN {ACTIVE_RUN_STATES}"
+                ).fetchall()
+                for run in rows:
+                    self._force_finish(conn, run, "admin_restarted")
+                    ended.append(run["id"])
+            finally:
+                conn.close()
+        return ended
+
+    def start_loop(self) -> None:
+        def loop():
+            while not self._stop_loop.wait(TICK_SECONDS):
+                try:
+                    self.tick()
+                except Exception:
+                    logger.exception("manager tick failed")
+
+        self._stop_loop.clear()
+        self._thread = threading.Thread(target=loop, name="fishbowl-manager", daemon=True)
+        self._thread.start()
+
+    def stop_loop(self) -> None:
+        self._stop_loop.set()
+        if self._thread:
+            self._thread.join(timeout=10)
+
+    # --- internals -------------------------------------------------------------------
+
+    def _providers_text(self) -> str:
+        from lab.gateway.config import DEFAULT_PROVIDERS_PATH
+
+        path = self.providers_path or os.environ.get("FISHBOWL_PROVIDERS") or DEFAULT_PROVIDERS_PATH
+        try:
+            return Path(path).read_text(encoding="utf-8")
+        except OSError:
+            return ""
+
+    def _run_row(self, run_id: str):
+        conn = self._db()
+        try:
+            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+        finally:
+            conn.close()
+        if row is None:
+            raise ManagerError(f"no run {run_id}", 404)
+        return row
+
+    @staticmethod
+    def _require_state(run, allowed: set[str], action: str) -> None:
+        if run["state"] not in allowed:
+            raise ManagerError(f"cannot {action} a run that is {run['state']}")
+
+    def _transition(self, conn, run, new_state: str, reason: str, **fields) -> None:
+        current = conn.execute("SELECT state FROM runs WHERE id = ?", (run["id"],)).fetchone()[0]
+        if new_state not in TRANSITIONS[current]:
+            raise ManagerError(f"run {run['id']}: {current} -> {new_state} is not allowed")
+        sets = {"state": new_state, **fields}
+        if new_state in ("finished", "failed"):
+            sets.update(end_reason=reason, ended_at=utc_now())
+        assignments = ", ".join(f"{k} = ?" for k in sets)
+        conn.execute(f"UPDATE runs SET {assignments} WHERE id = ?", (*sets.values(), run["id"]))
+        self._event(conn, run["experiment_id"], run["id"], "run.state_changed",
+                    {"from": current, "to": new_state, "reason": reason})  # fmt: skip
+
+    def _agents(self, conn, run_id: str, states=None):
+        if states:
+            marks = ", ".join("?" for _ in states)
+            return conn.execute(
+                f"SELECT * FROM run_agents WHERE run_id = ? AND state IN ({marks})",
+                (run_id, *states),
+            ).fetchall()
+        return conn.execute("SELECT * FROM run_agents WHERE run_id = ?", (run_id,)).fetchall()
+
+    @staticmethod
+    def _set_agent(conn, run_id: str, agent_id: str, **fields) -> None:
+        assignments = ", ".join(f"{k} = ?" for k in fields)
+        conn.execute(
+            f"UPDATE run_agents SET {assignments} WHERE run_id = ? AND agent_id = ?",
+            (*fields.values(), run_id, agent_id),
+        )
+
+    def _live_agent_count(self) -> int:
+        conn = self._db()
+        try:
+            return conn.execute(
+                "SELECT COUNT(*) FROM run_agents a JOIN runs r ON r.id = a.run_id"
+                " WHERE r.state IN ('starting', 'running', 'paused', 'stopping')"
+                " AND a.state IN ('pending', 'running', 'paused')"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    def _start_queued(self) -> None:
+        conn = self._db()
+        try:
+            queued = conn.execute(
+                "SELECT * FROM runs WHERE state = 'queued' ORDER BY created_at"
+            ).fetchall()
+        finally:
+            conn.close()
+        for run in queued:  # first in, first out: a big run is never overtaken
+            conn = self._db()
+            try:
+                needed = len(self._agents(conn, run["id"]))
+            finally:
+                conn.close()
+            if self._live_agent_count() + needed > self.max_agents:
+                return
+            self._start_run(run)
+
+    def _start_run(self, run) -> None:
+        snapshot = json.loads(run["snapshot"])
+        config = snapshot["experiment"]["config"]
+        conn = self._db()
+        started = []
+        try:
+            self._transition(conn, run, "starting", "capacity_available")
+            allocate_run_budget(
+                conn,
+                experiment_id=run["experiment_id"],
+                run_id=run["id"],
+                budget_usd=config["budget_usd"],
+            )
+            for agent in config["agents"]:
+                spec = snapshot["specs"][agent["spec_id"]]["config"]
+                token = issue_credential(
+                    conn,
+                    run_id=run["id"],
+                    agent_id=agent["agent_id"],
+                    budget_usd=spec["budget_usd"],
+                    allowed_models=[spec["model"]],
+                    max_output_tokens=spec["max_tokens"],
+                    rate_per_min=spec["rate_per_min"],
+                )
+                task = {
+                    k: spec[k]
+                    for k in ("goal", "model", "max_tokens", "max_steps")
+                    if spec.get(k) is not None
+                }
+                if spec.get("system_prompt"):
+                    task["system_prompt"] = spec["system_prompt"]
+                self.runner.start(
+                    AgentSpec(
+                        experiment_id=run["experiment_id"],
+                        run_id=run["id"],
+                        agent_id=agent["agent_id"],
+                        image=spec["image"],
+                        token=token,
+                        task=task,
+                        limits=Limits(**spec["limits"]),
+                        command=spec.get("command"),
+                    )
+                )
+                started.append(agent["agent_id"])
+                self._set_agent(conn, run["id"], agent["agent_id"], state="running")
+            now = self.clock()
+            self._transition(
+                conn,
+                run,
+                "running",
+                "started",
+                started_at=utc_now(),
+                started_ms=int(now * 1000),
+            )
+        except Exception as exc:
+            logger.exception("starting run %s failed", run["id"])
+            for agent_id in started:
+                try:
+                    self.runner.kill(run["id"], agent_id, reason="start_failed")
+                except Exception:
+                    logger.exception("cleanup of %s/%s failed", run["id"], agent_id)
+            for agent in config["agents"]:
+                revoke_credential(conn, run_id=run["id"], agent_id=agent["agent_id"])
+                self._set_agent(conn, run["id"], agent["agent_id"], state="stopped")
+            self._transition(conn, run, "failed", f"start_error: {exc}"[:500])
+        finally:
+            conn.close()
+
+    def _check_run(self, run) -> None:
+        run_id = run["id"]
+        conn = self._db()
+        try:
+            if run["state"] == "running":
+                for agent in self._agents(conn, run_id, ("running",)):
+                    self._check_agent(conn, run, agent)
+            reason = self._end_reason(conn, run)
+        finally:
+            conn.close()
+        if reason:
+            self._stop_run(self._run_row(run_id), reason)
+            return
+        if run["state"] == "running":
+            self._maybe_sample(run_id)
+
+    def _check_agent(self, conn, run, agent) -> None:
+        run_id, agent_id = run["id"], agent["agent_id"]
+        status = self.runner.status(run_id, agent_id)
+        if status in ("running", "paused", "created", "restarting"):
+            return
+        if status is None:  # the container vanished
+            self._set_agent(conn, run_id, agent_id, state="crashed")
+            self._event(conn, run["experiment_id"], run_id, "agent.crashed",
+                        {"reason": "container missing"}, agent_id)  # fmt: skip
+            return
+        info = self.runner.exit_info(run_id, agent_id)
+        code = info["exit_code"]
+        if code == 0:
+            self._set_agent(conn, run_id, agent_id, state="exited", exit_code=0)
+            self._event(conn, run["experiment_id"], run_id, "agent.exited", info, agent_id)
+            return
+        if agent["restarts"] < MAX_RESTARTS:
+            self.runner.restart(run_id, agent_id)
+            self._set_agent(conn, run_id, agent_id, restarts=agent["restarts"] + 1)
+            self._event(conn, run["experiment_id"], run_id, "agent.crashed",
+                        {**info, "restart": agent["restarts"] + 1}, agent_id)  # fmt: skip
+            return
+        self._set_agent(conn, run_id, agent_id, state="crashed", exit_code=code)
+        self._event(conn, run["experiment_id"], run_id, "agent.crash_loop",
+                    {**info, "restarts": agent["restarts"]}, agent_id)  # fmt: skip
+
+    def _end_reason(self, conn, run) -> str | None:
+        snapshot = json.loads(run["snapshot"])
+        config = snapshot["experiment"]["config"]
+        if run["started_ms"] and self.clock() - run["started_ms"] / 1000 >= config["duration_s"]:
+            return "time"
+        agents = self._agents(conn, run["id"])
+        if agents and all(a["state"] in DONE_AGENT_STATES for a in agents):
+            return "agents_finished"
+        try:
+            total = spend(conn, run["id"])
+        except BudgetError:
+            return None
+        if total.remaining_nusd <= total.budget_nusd * BUDGET_STOP_FRACTION:
+            return "budget"
+        return None
+
+    def _maybe_sample(self, run_id: str) -> None:
+        now = self.clock()
+        if now - self._last_sample.get(run_id, 0) < SAMPLE_EVERY_SECONDS:
+            return
+        self._last_sample[run_id] = now
+        conn = self._db()
+        try:
+            agents = self._agents(conn, run_id, ("running",))
+        finally:
+            conn.close()
+        for agent in agents:
+            try:
+                self.runner.sample(run_id, agent["agent_id"])
+            except Exception:
+                logger.warning("sampling %s/%s failed", run_id, agent["agent_id"])
+
+    def _stop_run(self, run, reason: str, kill: bool = False) -> None:
+        conn = self._db()
+        try:
+            self._transition(conn, run, "stopping", reason)
+            for agent in self._agents(conn, run["id"]):
+                agent_id = agent["agent_id"]
+                revoke_credential(conn, run_id=run["id"], agent_id=agent_id)
+                if self.runner.status(run["id"], agent_id) is not None:
+                    try:
+                        if kill:
+                            self.runner.kill(run["id"], agent_id, reason=reason)
+                        else:
+                            self.runner.stop(
+                                run["id"], agent_id, timeout=STOP_GRACE_SECONDS, reason=reason
+                            )
+                    except Exception:
+                        logger.exception("stopping %s/%s failed", run["id"], agent_id)
+                if agent["state"] in ("pending", "running", "paused"):
+                    self._set_agent(conn, run["id"], agent_id, state="stopped")
+            self._transition(conn, run, "finished", reason)
+        finally:
+            conn.close()
+        self._last_sample.pop(run["id"], None)
+
+    def _force_finish(self, conn, run, reason: str) -> None:
+        """End a run without touching containers (used after an admin restart)."""
+        for agent in self._agents(conn, run["id"]):
+            revoke_credential(conn, run_id=run["id"], agent_id=agent["agent_id"])
+            if agent["state"] in ("pending", "running", "paused"):
+                self._set_agent(conn, run["id"], agent["agent_id"], state="stopped")
+        if run["state"] != "stopping":
+            self._transition(conn, run, "stopping", reason)
+        self._transition(conn, run, "finished", reason)

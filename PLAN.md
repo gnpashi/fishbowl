@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stages 0–4 done (Nov 8, 2026). Next: stage 5 (experiment manager + control).
+**Status:** Stages 0–4 done (Nov 8, 2026). Stage 5 built and verified in Docker here; the check on the VM is pending.
 
 ---
 
@@ -318,6 +318,7 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
 - **DoD:** an agent given the task "create hello.py that prints 42 and run it" succeeds, and every step shows up in events.
 
 ### Stage 5 — Experiment Manager + control (medium)
+> **Status (Nov 8, 2026):** built. `lab/admin/manager.py` + Admin API (`/api/agent-specs`, `/api/experiments`, `/api/experiments/{id}/runs`, `/api/runs/{id}/pause|resume|stop|kill`, `/api/kill-all`); migration `0003` (agent specs and experiments immutable by trigger; runs with a full snapshot: experiment, spec versions, providers.yaml text and hash, lab version). One lock serializes API actions and the 2-second background loop. Ends a run on time, budget (<1% left), all agents exited, operator stop/kill or the kill switch; restarts a crashed agent up to 2 times in the same container (workspace kept), then records `agent.crash_loop`; FIFO queue within `MAX_CONCURRENT_AGENTS` (a small run never overtakes a big one); samples resources every 60 s. Pause = `docker pause` **and** the gateway refuses calls for runs not starting/running (503), so a request that slips through is still refused; stopped runs also lose their credentials (401). After an admin restart, active runs are ended (`admin_restarted`) and their containers killed. Duration is wall-clock time (pauses count toward it). Tests: 22 manager tests with a fake runner and clock (deliberately breaking the pause check or the FIFO rule fails them); in Docker here, `manager_check` passed (20 s run ended by `time` after 21 s; stop in 0.3 s; 0 model calls during an 8 s pause, calls resumed after) and an admin restart left no containers or networks. **Remaining for DoD:** the same on the VM (`infra/README.md` step 9).
 - **Deliverables:** API to create agent_spec, experiment, run; state machine; Start / Pause (`docker pause` + the gateway returns 503 to the agent) / Stop (SIGTERM, then kill after a grace period) / global kill switch; stop conditions: time, budget, `status=done` report from all agents; crash handling (limited restart policy + an `agent.crash_loop` event); a run queue honoring `MAX_CONCURRENT_AGENTS`.
 - **DoD:** a 10-minute run stops on time; Stop mid-run stops within seconds; Pause really freezes (no LLM calls while paused); restarting the Admin leaves no containers running unsupervised.
 

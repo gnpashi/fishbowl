@@ -273,6 +273,17 @@ class DockerRunner:
         container = self._find_container(run_id, agent_id)
         return container.status if container else None
 
+    def exit_info(self, run_id: str, agent_id: str) -> dict[str, Any]:
+        container = self._require(run_id, agent_id)
+        state = self.client.api.inspect_container(container.id)["State"]
+        return {"exit_code": state.get("ExitCode"), "oom_killed": state.get("OOMKilled", False)}
+
+    def restart(self, run_id: str, agent_id: str) -> None:
+        """Start an exited container again. Same container, so /workspace is kept."""
+        container = self._require(run_id, agent_id)
+        container.start()
+        self._event(container.labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.restarted", {})
+
     # --- cleanup --------------------------------------------------------------
 
     def cleanup_orphans(self, keep: set[tuple[str, str]] = frozenset()) -> list[str]:

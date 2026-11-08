@@ -36,7 +36,7 @@ services:
     group_add: ["${DOCKER_GID:?set DOCKER_GID in .env (getent group docker | cut -d: -f3)}"]
     environment:
       FISHBOWL_GATEWAY_CONTAINER: fishbowl-gateway
-      FISHBOWL_CLEANUP_ON_START: "1"   # kill agents left over from before a restart
+      FISHBOWL_MANAGER: "1"   # run the experiment manager (ends and kills runs left from before a restart)
     ports:
       - "127.0.0.1:8000:8000"   # loopback of the VM only
     networks: [fishbowl-control]

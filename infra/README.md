@@ -174,6 +174,36 @@ This runs the stage-4 task ("create hello.py that prints 42 and run it") with De
 
 Rebuild the agent image (`docker build ... agent/`) whenever `agent/` changes.
 
+## 9. The experiment manager (stage 5)
+
+The admin service now runs the experiment manager: agent templates, experiments and runs are created through the Admin API (`/api/agent-specs`, `/api/experiments`, `/api/experiments/{id}/runs`), and runs are controlled with `/api/runs/{id}/pause|resume|stop|kill` and `/api/kill-all`. After syncing the code, inside the VM:
+```bash
+cd ~/fishbowl
+docker compose up -d --build
+docker build -t fishbowl-agent:dev agent/
+docker compose exec admin python -m lab.tools.escape_check     # the gateway changed
+docker compose exec admin python -m lab.tools.manager_check    # time limit, stop, pause
+```
+`manager_check` uses the mock model (no cost) and must end with `Manager check passed.`
+
+Then check that restarting the admin service leaves no agent running unsupervised:
+```bash
+docker compose exec admin python - <<'PY'
+import httpx
+api = httpx.Client(base_url="http://127.0.0.1:8000")
+spec = api.post("/api/agent-specs", json={"name": "restart-test", "config": {
+    "model": "mock-model", "command": ["sleep", "3600"], "budget_usd": 0.01}}).json()
+exp = api.post("/api/experiments", json={"name": "restart", "duration_s": 3600, "budget_usd": 0.01,
+    "agents": [{"agent_id": "a", "spec_id": spec["id"]}]}).json()
+print(api.post(f"/api/experiments/{exp['id']}/runs").json()["id"])
+PY
+sleep 5; docker ps --filter label=fishbowl.managed=true --format '{{.Names}}'   # one agent
+docker compose restart admin; sleep 5
+docker ps -a --filter label=fishbowl.managed=true --format '{{.Names}}'         # nothing
+curl -s http://127.0.0.1:8000/api/runs | python3 -m json.tool | grep -E '"(state|end_reason)"' | tail -2
+```
+The last command must show `"finished"` and `"admin_restarted"`.
+
 ## Access from your own computer
 
 The Admin API is reachable only inside the VM. From your computer, through the server:

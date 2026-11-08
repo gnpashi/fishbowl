@@ -195,11 +195,23 @@ It must end with `Restart check passed.`
 
 ## 10. The web UI (stage 6)
 
-The UI is served by the admin service at `/ui/` and, like the API, only on the VM's `127.0.0.1`. Open it from your own computer through an SSH tunnel (with the `fishbowl-vm` entry from "Access from your own computer" below):
-```bash
-ssh -N -L 8000:127.0.0.1:8000 fishbowl-vm
+The UI is served by the admin service at `/ui/` and, like the API, only on the VM's `127.0.0.1`. Open it from your own computer through an SSH tunnel. Add this entry to your computer's SSH config (`~/.ssh/config`; on Windows `C:\Users\<you>\.ssh\config`), next to `hermes` and `fishbowl-vm` from "Access from your own computer" below:
 ```
-Leave it running and open http://localhost:8000 in your browser.
+Host fishbowl-ui
+  HostName 172.30.77.10
+  User lab
+  ProxyJump hermes
+  LocalForward 8000 127.0.0.1:8000
+  ExitOnForwardFailure yes
+  ServerAliveInterval 30
+  RequestTTY yes
+  RemoteCommand echo "Fishbowl UI tunnel is up: open http://localhost:8000  (Ctrl+C to close)"; exec sleep infinity
+```
+Then:
+```bash
+ssh fishbowl-ui
+```
+It prints `Fishbowl UI tunnel is up` once the tunnel works (with `ExitOnForwardFailure`, a tunnel that cannot open, e.g. because port 8000 is taken on your computer, exits with an error instead). Leave it running, open http://localhost:8000, and close it with Ctrl+C.
 
 Start runs from the UI with **New run** (goal, system prompt, model, budget, duration, number of agents; long-run defaults under Advanced), or **Run again** on an existing run. A run page has **Export** (a `.tar.gz` with `run.json`, `snapshot.json`, `events.jsonl` and the agents' workspaces) and a **Pace** card that turns red when, at the current pace, the budget runs out before the time limit.
 

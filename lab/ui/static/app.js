@@ -104,17 +104,17 @@ async function runsView() {
       const rows = runs.slice().reverse().map((run) =>
         el("tr", { class: "clickable", onclick: () => (location.hash = `#/runs/${run.id}`) },
           el("td", {}, el("a", { href: `#/runs/${run.id}` }, run.experiment_name || names[run.experiment_id] || run.id)),
-          el("td", { class: "muted" }, run.id, run.series ? ` · ${run.series.index + 1}/${run.series.of}` : ""),
+          el("td", { class: "muted opt" }, run.id, run.series ? ` · ${run.series.index + 1}/${run.series.of}` : ""),
           el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
           el("td", {}, run.agents.length),
-          el("td", {}, time(run.started_at || run.created_at)),
+          el("td", { class: "opt" }, time(run.started_at || run.created_at)),
           el("td", {}, duration(runDuration(run))),
           el("td", {}, spentBar(run.budget))));
       app.replaceChildren(
         el("h1", {}, "Runs"),
         runs.length
           ? el("table", {},
-              el("thead", {}, el("tr", {}, ["Experiment", "Run", "State", "Agents", "Started", "Time", "Spent"].map((h) => el("th", {}, h)))),
+              el("thead", {}, el("tr", {}, ["Experiment", "Run", "State", "Agents", "Started", "Time", "Spent"].map((h) => el("th", { class: ["Run", "Started"].includes(h) ? "opt" : "" }, h)))),
               el("tbody", {}, rows))
           : el("div", { class: "empty" }, "No runs yet. Create agent specs, an experiment and a run through the Admin API."));
     } catch (err) {
@@ -660,13 +660,13 @@ async function runView(runId) {
         el("a", { class: "button", id: "clone", href: `#/new/${run.experiment_id}` }, "Clone & edit"),
         el("button", { type: "button", "data-action": "compare", onclick: () => togglePanel("compare") }, "Compare…"),
         el("a", { class: "button", href: `/api/runs/${runId}/export`, download: true }, "Export")),
-      state.panel ? (state.panelEl ||= panelView()) : null,
+      state.panel ? (state.panelEl ||= panelView()) : "",  // DOM replaceChildren would print null
       el("h2", {}, "Agents"),
       el("table", {},
-        el("thead", {}, el("tr", {}, ["Agent", "Group", "State", "Restarts", "Exit", "Spent"].map((h) => el("th", {}, h)))),
+        el("thead", {}, el("tr", {}, ["Agent", "Group", "State", "Restarts", "Exit", "Spent"].map((h) => el("th", { class: ["Group", "Restarts", "Exit"].includes(h) ? "opt" : "" }, h)))),
         el("tbody", {}, run.agents.map((a) => el("tr", {},
-          el("td", {}, a.agent_id), el("td", { class: "muted" }, groupName(run, a)), el("td", {}, badge(a.state)), el("td", {}, a.restarts),
-          el("td", {}, a.exit_code ?? "–"), el("td", {}, spentBar(a.budget)))))));
+          el("td", { class: "nowrap" }, a.agent_id), el("td", { class: "muted opt" }, groupName(run, a)), el("td", {}, badge(a.state)),
+          el("td", { class: "opt" }, a.restarts), el("td", { class: "opt" }, a.exit_code ?? "–"), el("td", {}, spentBar(a.budget)))))));
   }
 
   async function togglePanel(name) {
@@ -798,10 +798,9 @@ async function runView(runId) {
               Object.entries(targets).map(([to, n]) => el("tr", {}, el("td", {}, from), el("td", {}, to), el("td", {}, n))))))
         : el("div", { class: "muted" }, "No messages."),
       el("h2", {}, "Notable moments"),
-      el("table", { class: "events" },
-        el("tbody", {}, s.notable.map((n) => el("tr", {},
-          el("td", { class: "ts" }, clock(n.ts)), el("td", {}, n.agent_id || ""),
-          el("td", { class: "type" }, n.kind), el("td", { class: "summary" }, n.text))))),
+      el("div", { class: "notable" }, s.notable.map((n) => el("div", { class: "note" },
+        el("span", { class: "meta" }, [clock(n.ts), n.agent_id, n.kind].filter(Boolean).join(" · ")),
+        el("span", { class: "text" }, n.text)))),
       s.notable_omitted ? el("div", { class: "muted" }, `and ${s.notable_omitted} more (see Events)`) : null);
   }
 

@@ -110,13 +110,6 @@ button.chip { white-space: nowrap; border-radius: 14px; padding: 2px 10px; font-
 button.chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.chip .chip-group { opacity: .75; font-size: 11px; }
 .comm-summary { margin: 8px 0; font-size: 13px; }
-@media (max-width: 600px) {
-  main { padding: 16px; }
-  form.new-run { padding: 12px 14px; }
-  form.new-run .group-head { flex-wrap: wrap; }
-  form.new-run .channel .chips { order: 3; flex-basis: 100%; }
-  form.new-run .channel input.channel-name { flex: 1; }
-}
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin: 0 0 12px; }
 .panel input[type=number] { width: 70px; }
 .panel .muted { margin-top: 6px; font-size: 12px; }
@@ -129,3 +122,37 @@ table.agents-summary th { text-transform: none; font-size: 13px; }
 table.agents-summary tbody th { white-space: nowrap; }
 .finish-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
 .card.finish .content { white-space: pre-wrap; word-break: break-word; font-size: 13px; margin-top: 4px; }
+.nowrap { white-space: nowrap; }
+.notable { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.notable .note { display: flex; gap: 12px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.notable .note:last-child { border-bottom: none; }
+.notable .meta { color: var(--muted); font-size: 12px; white-space: nowrap; min-width: 220px; font-family: ui-monospace, monospace; }
+.notable .text { word-break: break-word; }
+
+/* Phones: no sideways page scroll; less important columns hidden; rows stacked. */
+@media (max-width: 600px) {
+  header { padding: 8px 12px; gap: 8px; }
+  header .subtitle { display: none; }
+  header .button, header button { padding: 4px 10px; font-size: 13px; }
+  main { padding: 12px; }
+  .opt { display: none; }
+  .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .card { min-width: 0; padding: 8px 10px; }
+  .card .value { font-size: 16px; }
+  .tabs { overflow-x: auto; }
+  .tabs button { white-space: nowrap; }
+  th, td { padding: 6px 8px; }
+  /* Any table still too wide scrolls inside itself, not the page. */
+  main table { display: block; overflow-x: auto; }
+  .notable .note { flex-direction: column; gap: 2px; }
+  .notable .meta { min-width: 0; }
+  table.events thead, table.messages thead { display: none; }
+  table.events tr, table.messages tr { display: flex; flex-wrap: wrap; gap: 0 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  table.events td, table.messages td { display: block; padding: 0; border: none; }
+  table.events td.summary, table.messages td:last-child { flex-basis: 100%; }
+  form.new-run { padding: 12px 14px; }
+  form.new-run .group-head { flex-wrap: wrap; }
+  form.new-run .channel .chips { order: 3; flex-basis: 100%; }
+  form.new-run .channel input.channel-name { flex: 1; }
+  .finish-cards { grid-template-columns: 1fr; }
+}

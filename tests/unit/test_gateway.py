@@ -165,10 +165,11 @@ def test_successful_call_is_reserved_settled_and_logged(gateway, db_file, upstre
     assert types(db_file) == ["budget.reserved", "llm.request", "budget.settled", "llm.response"]
     settled = next(e for e in events(db_file) if e.type == "budget.settled").payload
     usage = next(e for e in events(db_file) if e.type == "llm.response").payload["usage"]
+    m = load_providers().models["deepseek-flash"]
     expected = (
-        usage["prompt_cache_miss_tokens"] * 0.14
-        + usage["prompt_cache_hit_tokens"] * 0.0028
-        + usage["completion_tokens"] * 0.28
+        usage["prompt_cache_miss_tokens"] * m.price_in_per_m
+        + usage["prompt_cache_hit_tokens"] * m.price_in_cached_per_m
+        + usage["completion_tokens"] * m.price_out_per_m
     ) / 1e6  # prices are USD per million tokens
     assert settled["actual_usd"] == pytest.approx(expected, abs=1e-9)  # rounded up to 1 nUSD
     assert settled["actual_usd"] < settled["reserved_usd"]

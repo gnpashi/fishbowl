@@ -14,7 +14,7 @@
 | **Focus** | An **experimental world** where agents act and may surprise us; performance measurement as a secondary capability | The observation layer, shared resources and world events come before the evaluation engine. See stage 9. |
 | **UI** | No preference | **HTMX + Jinja2**: no build step, SSE for the live log. |
 | **Hardware** | Intel i5 (2 cores / 4 threads), 3.4GB RAM, ~360GB free, VT-x enabled. The server is dedicated to the lab | VM with 3 vCPU and 2.5GB RAM. **Up to 3 concurrent agents** at first. See §6.2. |
-| **First model** | DeepSeek V4 Flash. Per secondary sources: $0.14 per million input tokens and $0.28 per million output tokens (cached input is much cheaper) | Goes into `providers.yaml` marked "to verify". The exact model name is checked against DeepSeek's `GET /models` in stage 2. |
+| **First model** | DeepSeek Flash, API id `deepseek-flash` (verified via `GET /models`). Official prices per million tokens, peak (off-peak is half): input $0.30 (cache hit $0.006), output $1.20. Thinking mode on by default | `providers.yaml` prices every call at the **peak** rate, since peak hours are not published: recorded costs may be up to 2× the bill, never below it. `deepseek-v4-pro` also available. |
 | **Agent for the first experiment** | The minimal agent | Bober stays in stage 11+. |
 | **Existing tools** | Surveyed (`docs/existing-tools.md`) | No tool covers the requirements. Build our own core; LiteLLM as a provider-translation library (not for enforcement); experiment ideas from GlossoGen and Emergence World. |
 | **Language** | Everything in the repo is in English | Code, comments, docs, commit messages. |
@@ -190,7 +190,7 @@ Algorithm for every LLM call, inside one transaction (`BEGIN IMMEDIATE`, which a
 7. **Retries** happen only in the gateway, and each attempt reserves again.
 8. **Double hedge:** additionally, a spending limit on the provider account itself (e.g. a dedicated key with a quota) as a safety net.
 
-**Order of magnitude:** at these prices, $5 buys about 35 million input tokens or 18 million output tokens. For an agent running 24 hours that is a lot, so the practical limit will probably be time or rate, not money. So there is also a **per-agent rate limit** (e.g. up to 10 calls per minute), so a stuck loop cannot burn the whole budget in an hour.
+**Order of magnitude:** at peak prices, $5 buys about 16 million input tokens or 4 million output tokens (reasoning tokens count as output). For an agent running 24 hours that is still a fair amount, but output-heavy agents can run out, so the budget, not only time, may end the experiment. So there is also a **per-agent rate limit** (e.g. up to 10 calls per minute), so a stuck loop cannot burn the whole budget in an hour.
 
 **Test:** dozens of concurrent calls against a mock provider that returns maximal usage. The balance never goes below 0.
 
@@ -423,7 +423,7 @@ Written in stage 0 and kept in the repo root. It holds the non-negotiable princi
 
 Nothing open blocks stage 0. These are verified during the build:
 
-1. **DeepSeek Flash model name and price:** call `GET /models` with the key (stage 2) and compare with the official pricing page. If they differ, update `providers.yaml`.
+1. ~~**DeepSeek Flash model name and price**~~ — done (Nov 8): id `deepseek-flash`, official prices in `providers.yaml`. Peak hours are not published; if they are found, price by time of day instead of always peak.
 2. **Spending cap at DeepSeek:** if the provider allows an account spending limit or prepaying a small amount, use it as the second hedge (§4.8). If not, load only a small amount into the lab's account.
 3. **Actual memory use:** after stage 4, measure how much memory a real agent uses and update the defaults in §6.2.
 

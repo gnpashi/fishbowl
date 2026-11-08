@@ -85,3 +85,10 @@ def test_event_stream_headers(client, db_file):
     response = client.get("/api/events/stream", params={"follow": "false"})
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["cache-control"] == "no-cache"
+
+
+def test_models_endpoint(client):
+    models = {m["name"]: m for m in client.get("/api/models").json()}
+    assert models["mock-model"]["mock"] is True
+    assert models["deepseek-flash"]["mock"] is False
+    assert models["deepseek-flash"]["price_out_per_m"] > 0

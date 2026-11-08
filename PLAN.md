@@ -328,6 +328,7 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
 - **DoD:** you can watch a run in the browser and stop it, without the CLI.
 
 ### 🎯 Milestone A — the "free agent" experiment
+> **Preparation (Nov 8, 2026), user's decisions: build all four, minimal agent, the user writes the prompt, runs start from the UI.** Built: a `sleep` tool (waiting costs nothing; capped by `max_sleep_s`, reported as `sleeping`); long-run spec settings passed to the agent (`max_history_chars`, `max_sleep_s`, `max_idle_turns`, `command_timeout_s`); a burn-rate projection on every active run (`burn`: USD per hour, how long the remaining budget lasts, whether it runs out before the time limit; shown as the Pace card); `GET /api/runs/{id}/export`; `GET /api/models`; and in the UI a **New run** form (long-run defaults: 2 calls/min, 60k characters of history, 100k steps) plus **Run again** and **Export**. Why it matters: with 200k characters of history and 10 calls/min, $5 could last about half an hour at full price; the dry run's Pace card will show whether $5 lasts 24 hours.
 1. A one-hour dry run with a $0.50 budget: verify isolation, budget and logs in practice.
 2. Manual review of the events: is everything needed to understand what the agent did recorded?
 3. A 24-hour run with $5 and DeepSeek Flash.

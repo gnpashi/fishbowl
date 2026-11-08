@@ -212,3 +212,35 @@ def test_bad_token_exits_with_auth_error(live_gateway, db_file, tmp_path):
     url = live_gateway(ScriptedDeepSeek([lambda b: tool_call("finish", {"summary": "x"})]))
     done = run_agent(url, "fb_not_a_real_token", tmp_path)
     assert done.returncode == 2
+
+
+def test_sleep_waits_without_model_calls(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek(
+        [
+            lambda b: tool_call("sleep", {"seconds": 2}),
+            lambda b: tool_call("finish", {"summary": "rested"}, call_id="c2"),
+        ]
+    )
+    url = live_gateway(upstream)
+    started = time.monotonic()
+    done = run_agent(url, credential(db_file), tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert time.monotonic() - started >= 2
+    assert len(upstream.requests) == 2  # no model call while sleeping
+    result = json.loads(upstream.requests[1]["messages"][-1]["content"])
+    assert result == {"slept_seconds": 2}
+    states = [e.payload["data"].get("state") for e in events(db_file) if e.type == "agent.report"]
+    assert "sleeping" in states
+
+
+def test_sleep_is_capped(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek(
+        [
+            lambda b: tool_call("sleep", {"seconds": 999999}),
+            lambda b: tool_call("finish", {"summary": "ok"}, call_id="c2"),
+        ]
+    )
+    url = live_gateway(upstream)
+    done = run_agent(url, credential(db_file), tmp_path, max_sleep_s=1)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(upstream.requests[1]["messages"][-1]["content"]) == {"slept_seconds": 1}

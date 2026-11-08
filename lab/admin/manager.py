@@ -67,7 +67,15 @@ SPEC_DEFAULTS: dict[str, Any] = {
     "rate_per_min": 10,
     "limits": {},
     "command": None,  # override the image's command (tests, special agents)
+    # Agent loop settings; None keeps the agent's own default.
+    "max_history_chars": None,
+    "max_idle_turns": None,
+    "max_sleep_s": None,
+    "command_timeout_s": None,
 }
+# Spec fields handed to the agent in its task (LAB_TASK_JSON).
+TASK_FIELDS = ("goal", "system_prompt", "model", "max_tokens", "max_steps", "max_history_chars",
+               "max_idle_turns", "max_sleep_s", "command_timeout_s")  # fmt: skip
 
 
 class ManagerError(Exception):
@@ -293,6 +301,9 @@ class Manager:
         finally:
             conn.close()
         started_ms = row["started_ms"]
+        active = started_ms and row["state"] not in ("finished", "failed")
+        elapsed = round(self.clock() - started_ms / 1000, 1) if active else None
+        duration_s = json.loads(row["snapshot"])["experiment"]["config"]["duration_s"]
         return {
             "id": row["id"],
             "experiment_id": row["experiment_id"],
@@ -301,12 +312,10 @@ class Manager:
             "created_at": row["created_at"],
             "started_at": row["started_at"],
             "ended_at": row["ended_at"],
-            "elapsed_s": (
-                round(self.clock() - started_ms / 1000, 1)
-                if started_ms and row["state"] not in ("finished", "failed")
-                else None
-            ),
+            "elapsed_s": elapsed,
+            "duration_s": duration_s,
             "budget": budget,
+            "burn": self._burn(budget, elapsed, duration_s),
             "agents": [
                 {
                     "agent_id": a["agent_id"],
@@ -318,6 +327,29 @@ class Manager:
                 }
                 for a in agents
             ],
+        }
+
+    def snapshot(self, run_id: str) -> dict[str, Any]:
+        return json.loads(self._run_row(run_id)["snapshot"])
+
+    @staticmethod
+    def _burn(budget, elapsed, duration_s) -> dict[str, Any] | None:
+        """Spending pace of an active run, and whether the budget outlasts the time left.
+
+        Needs a minute of history to mean anything. `budget_lasts_s` is how long the
+        remaining budget lasts at the average pace so far.
+        """
+        if not budget or not elapsed or elapsed < 60:
+            return None
+        used = budget["spent_usd"] + budget["reserved_usd"]
+        per_hour = used / (elapsed / 3600)
+        time_left_s = max(0.0, duration_s - elapsed)
+        lasts_s = budget["remaining_usd"] / per_hour * 3600 if per_hour > 0 else None
+        return {
+            "usd_per_hour": round(per_hour, 6),
+            "budget_lasts_s": round(lasts_s) if lasts_s is not None else None,
+            "time_left_s": round(time_left_s),
+            "budget_runs_out_first": lasts_s is not None and lasts_s < time_left_s,
         }
 
     def list_runs(self, state: str | None = None) -> list[dict[str, Any]]:
@@ -556,13 +588,7 @@ class Manager:
                     max_output_tokens=spec["max_tokens"],
                     rate_per_min=spec["rate_per_min"],
                 )
-                task = {
-                    k: spec[k]
-                    for k in ("goal", "model", "max_tokens", "max_steps")
-                    if spec.get(k) is not None
-                }
-                if spec.get("system_prompt"):
-                    task["system_prompt"] = spec["system_prompt"]
+                task = {k: spec[k] for k in TASK_FIELDS if spec.get(k) not in (None, "")}
                 self.runner.start(
                     AgentSpec(
                         experiment_id=run["experiment_id"],

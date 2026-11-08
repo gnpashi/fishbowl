@@ -338,3 +338,77 @@ def test_api_without_manager(db_file):
     with TestClient(admin_app, headers={"X-Fishbowl-Request": "1"}) as client:
         admin_app.state.manager = None
         assert client.get("/api/runs").status_code == 503
+
+
+def test_long_run_settings_reach_the_agent(manager, runner):
+    exp = make_experiment(manager, max_history_chars=60000, max_sleep_s=600, max_steps=100000,
+                          system_prompt="be curious")  # fmt: skip
+    run_id = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    task = runner.containers[(run_id, "a")]["spec"].task
+    assert task["max_history_chars"] == 60000 and task["max_sleep_s"] == 600
+    assert task["max_steps"] == 100000 and task["system_prompt"] == "be curious"
+    assert "max_idle_turns" not in task  # unset: the agent keeps its own default
+
+
+def test_burn_rate(manager, runner, clock, db_file):
+    spec_id = manager.create_spec("w", {"goal": "x", "budget_usd": 5.0})["id"]
+    exp = manager.create_experiment("e", [{"agent_id": "a", "spec_id": spec_id}], 24 * 3600, 5.0)
+    run_id = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    assert manager.get_run(run_id)["burn"] is None  # no meaningful pace yet
+    conn = connect(db_file)
+    cred = lookup_credential(conn, runner.token(run_id, "a"))
+    rid = reserve(conn, cred, request_id="r", amount_nusd=500_000_000, event_payload={})
+    settle(conn, cred, reservation_id=rid, request_id="r", amount_nusd=500_000_000,
+           event_type="llm.response", event_payload={})  # fmt: skip
+    conn.close()
+    clock.now += 3600  # $0.50 in the first hour
+    burn = manager.get_run(run_id)["burn"]
+    assert burn["usd_per_hour"] == pytest.approx(0.5)
+    assert burn["budget_lasts_s"] == pytest.approx(9 * 3600, rel=0.01)  # $4.50 left
+    assert burn["time_left_s"] == 23 * 3600
+    assert burn["budget_runs_out_first"] is True
+
+
+def test_export(api, manager, runner, db_file, tmp_path, monkeypatch):
+    import io
+    import json as _json
+    import tarfile
+
+    artifacts = tmp_path / "artifacts"
+    (artifacts / "r").mkdir(parents=True)
+    monkeypatch.setenv("FISHBOWL_ARTIFACTS", str(artifacts))
+    run_id = manager.create_run(make_experiment(manager)["id"])["id"]
+    manager.tick()
+    workspace = artifacts / "r" / "a-workspace.tar"
+    workspace.write_bytes(b"pretend tar")
+    conn = connect(db_file)
+    from lab.store import append_event
+
+    append_event(conn, experiment_id="e", run_id=run_id, agent_id="a", source="runner",
+                 type="agent.container_exited",
+                 payload={"artifact": {"path": str(workspace)}})  # fmt: skip
+    append_event(
+        conn,
+        experiment_id="e",
+        run_id=run_id,
+        agent_id="a",
+        source="runner",
+        type="agent.container_exited",
+        payload={"artifact": {"path": "/etc/passwd"}},
+    )  # outside: must be skipped
+    conn.close()
+
+    response = api.get(f"/api/runs/{run_id}/export")
+    assert response.status_code == 200
+    assert f"fishbowl-{run_id}.tar.gz" in response.headers["content-disposition"]
+    with tarfile.open(fileobj=io.BytesIO(response.content)) as tar:
+        names = tar.getnames()
+        events = tar.extractfile(f"{run_id}/events.jsonl").read().decode().splitlines()
+        snapshot = _json.loads(tar.extractfile(f"{run_id}/snapshot.json").read())
+    assert f"{run_id}/run.json" in names
+    assert f"{run_id}/workspaces/a-workspace.tar" in names
+    assert not any("passwd" in n for n in names)
+    assert any('"run.state_changed"' in line for line in events)
+    assert "providers_sha256" in snapshot

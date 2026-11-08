@@ -66,6 +66,22 @@ pre { margin: 6px 0 0; padding: 8px 10px; background: var(--code); border-radius
 .tool .name { font-weight: 600; font-family: ui-monospace, monospace; font-size: 12px; }
 .report { border-left: 3px solid var(--warn); }
 .empty { padding: 30px; text-align: center; color: var(--muted); }
+a.button { display: inline-block; padding: 5px 12px; border-radius: 6px; text-decoration: none;
+  border: 1px solid var(--line); color: var(--text); background: var(--panel); }
+a.button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+form.new-run { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px 20px; max-width: 760px; }
+form.new-run label { display: block; margin: 12px 0 4px; font-weight: 600; }
+form.new-run .hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+form.new-run textarea { width: 100%; min-height: 90px; font: 13px/1.45 ui-monospace, monospace;
+  padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+form.new-run .row { display: flex; gap: 16px; flex-wrap: wrap; }
+form.new-run .row > div { flex: 1; min-width: 150px; }
+form.new-run input, form.new-run select { width: 100%; }
+form.new-run details { margin-top: 14px; }
+form.new-run .actions { margin-top: 18px; display: flex; gap: 10px; align-items: center; }
+.card.warn { border-color: var(--bad); }
+.card.warn .value { color: var(--bad); }
+.error { color: var(--bad); }
 #toast { position: fixed; bottom: 20px; right: 20px; background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 6px; opacity: 0; transition: opacity .2s; pointer-events: none; }
 #toast.show { opacity: .92; }

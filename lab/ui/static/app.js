@@ -77,6 +77,7 @@ function route() {
   cleanup = () => {};
   const match = location.hash.match(/^#\/runs\/([a-z0-9-]+)$/);
   if (match) runView(match[1]);
+  else if (location.hash === "#/new") newRunView();
   else runsView();
 }
 window.addEventListener("hashchange", route);
@@ -124,6 +125,83 @@ async function runsView() {
   cleanup = () => clearInterval(timer);
 }
 
+// --- new run ----------------------------------------------------------------------------
+
+// Defaults suit a long open-ended run: slow pace, short history, no practical step limit.
+const NEW_RUN_DEFAULTS = {
+  name: "free agent", agents: 1, budget: 5, hours: 24, max_steps: 100000,
+  max_tokens: 4096, rate_per_min: 2, max_history_chars: 60000,
+};
+
+async function newRunView() {
+  let models = [];
+  try {
+    models = await api("/api/models");
+  } catch (err) {
+    app.replaceChildren(el("div", { class: "empty" }, `Cannot load models: ${err.message}`));
+    return;
+  }
+  const d = NEW_RUN_DEFAULTS;
+  const input = (name, attrs) => el("input", { name, id: `f-${name}`, ...attrs });
+  const field = (label, hint, control) =>
+    el("div", {}, el("label", { for: control.id }, label, hint ? el("span", { class: "hint" }, ` ${hint}`) : null), control);
+  const modelSelect = el("select", { name: "model", id: "f-model" },
+    models.map((m) => el("option", { value: m.name, selected: m.name === "deepseek-flash" },
+      m.mock ? `${m.name} (fake, free)`
+             : `${m.name} ($${m.price_in_per_m} in / $${m.price_out_per_m} out per M tokens)`)));
+  const status = el("span", { class: "muted" });
+  const form = el("form", { class: "new-run" },
+    field("Experiment name", null, input("name", { value: d.name, required: true, maxlength: 200 })),
+    field("Goal", "(the first message the agent gets)",
+      el("textarea", { name: "goal", id: "f-goal", required: true, placeholder: "What should the agent do?" })),
+    field("System prompt", "(optional; empty uses the agent's default)",
+      el("textarea", { name: "system_prompt", id: "f-system_prompt" })),
+    el("div", { class: "row" },
+      field("Model", null, modelSelect),
+      field("Agents", "(1-3, identical)", input("agents", { type: "number", min: 1, max: 3, value: d.agents }))),
+    el("div", { class: "row" },
+      field("Budget (USD)", "(whole run)", input("budget", { type: "number", min: 0.01, step: 0.01, value: d.budget })),
+      field("Duration (hours)", null, input("hours", { type: "number", min: 0.01, step: 0.01, value: d.hours }))),
+    el("details", {}, el("summary", {}, "Advanced"),
+      el("div", { class: "row" },
+        field("Max steps", null, input("max_steps", { type: "number", min: 1, value: d.max_steps })),
+        field("Max tokens per call", "(reasoning + answer)", input("max_tokens", { type: "number", min: 16, value: d.max_tokens }))),
+      el("div", { class: "row" },
+        field("Model calls per minute", null, input("rate_per_min", { type: "number", min: 1, value: d.rate_per_min })),
+        field("History kept (characters)", null, input("max_history_chars", { type: "number", min: 2000, value: d.max_history_chars })))),
+    el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Start run"), status));
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const v = Object.fromEntries(new FormData(form).entries());
+    const num = (key) => Number(v[key]);
+    const button = form.querySelector("button[type=submit]");
+    button.disabled = true;
+    status.className = "muted";
+    status.textContent = "Creating...";
+    try {
+      const config = {
+        goal: v.goal, model: v.model, budget_usd: num("budget"), max_steps: num("max_steps"),
+        max_tokens: num("max_tokens"), rate_per_min: num("rate_per_min"),
+        max_history_chars: num("max_history_chars"),
+      };
+      if (v.system_prompt.trim()) config.system_prompt = v.system_prompt;
+      const json = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const spec = await api("/api/agent-specs", json({ name: v.name, config }));
+      const agents = Array.from({ length: num("agents") }, (_, i) => ({ agent_id: `agent-${i + 1}`, spec_id: spec.id }));
+      const experiment = await api("/api/experiments", json({
+        name: v.name, agents, duration_s: Math.round(num("hours") * 3600), budget_usd: num("budget") }));
+      const run = await api(`/api/experiments/${experiment.id}/runs`, { method: "POST" });
+      location.hash = `#/runs/${run.id}`;
+    } catch (err) {
+      status.className = "error";
+      status.textContent = `Could not start: ${err.message}`;
+      button.disabled = false;
+    }
+  });
+  app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "New run"), form);
+}
+
 // --- one run --------------------------------------------------------------------------
 
 async function runView(runId) {
@@ -156,6 +234,11 @@ async function runView(runId) {
                     kill: "Kill this run now?" }[action];
     if (risky && !confirm(risky)) return;
     try {
+      if (action === "again") {
+        const next = await api(`/api/experiments/${state.run.experiment_id}/runs`, { method: "POST" });
+        location.hash = `#/runs/${next.id}`;
+        return;
+      }
       state.run = await api(`/api/runs/${runId}/${action}`, { method: "POST" });
       toast(`Run ${state.run.state}`);
       renderHeader();
@@ -185,6 +268,7 @@ async function runView(runId) {
           el("div", { class: "value" }, spentBar(run.budget))),
         el("div", { class: "card" }, el("div", { class: "label" }, "Model calls"),
           el("div", { class: "value" }, calls)),
+        burnCard(run.burn),
         el("div", { class: "card" }, el("div", { class: "label" }, "Started"),
           el("div", {}, time(run.started_at)))),
       el("div", { class: "controls" },
@@ -192,13 +276,27 @@ async function runView(runId) {
           type: "button", "data-action": action,
           class: action === "kill" || action === "stop" ? "danger" : "primary",
           onclick: () => control(action),
-        }, action[0].toUpperCase() + action.slice(1)))),
+        }, action[0].toUpperCase() + action.slice(1))),
+        el("button", { type: "button", "data-action": "again", onclick: () => control("again") }, "Run again"),
+        el("a", { class: "button", href: `/api/runs/${runId}/export`, download: `fishbowl-${runId}.tar.gz` }, "Export")),
       el("h2", {}, "Agents"),
       el("table", {},
         el("thead", {}, el("tr", {}, ["Agent", "State", "Restarts", "Exit", "Spent"].map((h) => el("th", {}, h)))),
         el("tbody", {}, run.agents.map((a) => el("tr", {},
           el("td", {}, a.agent_id), el("td", {}, badge(a.state)), el("td", {}, a.restarts),
           el("td", {}, a.exit_code ?? "–"), el("td", {}, spentBar(a.budget)))))));
+  }
+
+  function burnCard(burn) {
+    if (!burn) return el("div", { class: "card" }, el("div", { class: "label" }, "Pace"),
+      el("div", { class: "muted" }, "after the first minute"));
+    const lasts = burn.budget_lasts_s;
+    return el("div", { class: `card${burn.budget_runs_out_first ? " warn" : ""}`, "data-burn": "" },
+      el("div", { class: "label" }, "Pace"),
+      el("div", { class: "value" }, `${usd(burn.usd_per_hour)}/h`),
+      el("div", {}, lasts === null ? "no spending yet"
+        : burn.budget_runs_out_first ? `budget runs out in ${duration(lasts)}, before the time limit`
+        : `budget lasts ${duration(lasts)} at this pace`));
   }
 
   function renderBody() {

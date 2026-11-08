@@ -201,7 +201,9 @@ ssh -N -L 8000:127.0.0.1:8000 fishbowl-vm
 ```
 Leave it running and open http://localhost:8000 in your browser.
 
-Start a real run to watch (inside the VM; DeepSeek, a few cents at most):
+Start runs from the UI with **New run** (goal, system prompt, model, budget, duration, number of agents; long-run defaults under Advanced), or **Run again** on an existing run. A run page has **Export** (a `.tar.gz` with `run.json`, `snapshot.json`, `events.jsonl` and the agents' workspaces) and a **Pace** card that turns red when, at the current pace, the budget runs out before the time limit.
+
+Or from the command line (inside the VM; DeepSeek, a few cents at most):
 ```bash
 cd ~/fishbowl && docker compose exec admin python -m lab.tools.new_run --goal "Write a Python script that prints the first 20 prime numbers, run it, and check the output." --budget 0.05 --duration 600
 ```

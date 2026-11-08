@@ -75,6 +75,44 @@ try {
   await page.waitForSelector("h1 .state-finished", { timeout: 10000 });
   check((await main()).includes("operator_stop"), "Stop (after confirm): run finished, reason shown");
 
+  // Export and Run again
+  const exported = await page.evaluate(async (id) => {
+    const r = await fetch(`/api/runs/${id}/export`);
+    return { status: r.status, type: r.headers.get("content-type"), size: (await r.arrayBuffer()).byteLength };
+  }, runId);
+  check(exported.status === 200 && exported.type.includes("gzip") && exported.size > 0,
+        `Export downloads a .tar.gz (${JSON.stringify(exported)})`);
+  await page.click("button[data-action=again]");
+  await page.waitForFunction((id) => location.hash.startsWith("#/runs/") && !location.hash.endsWith(id), runId);
+  check(true, "Run again opened a new run of the same experiment");
+
+  // New run from the form
+  await page.click("#new-run");
+  await page.waitForSelector("form.new-run");
+  await page.fill("#f-name", "from the ui");
+  await page.fill("#f-goal", "Explore and keep a journal.");
+  await page.fill("#f-system_prompt", "You are free.");
+  await page.selectOption("#f-model", "mock-model");
+  await page.fill("#f-budget", "0.5");
+  await page.fill("#f-hours", "0.5");
+  await page.click("form.new-run button[type=submit]");
+  await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
+  await page.waitForSelector("h1 .badge", { timeout: 5000 });
+  const created = await page.evaluate(async () => {
+    const id = location.hash.split("/").pop();
+    const run = await (await fetch(`/api/runs/${id}`)).json();
+    const exp = await (await fetch(`/api/experiments/${run.experiment_id}`)).json();
+    const spec = await (await fetch(`/api/agent-specs/${exp.config.agents[0].spec_id}`)).json();
+    return { state: run.state, name: exp.name, duration: exp.config.duration_s,
+             budget: exp.config.budget_usd, spec: spec.config };
+  });
+  check(created.name === "from the ui" && created.duration === 1800 && created.budget === 0.5,
+        `New run: experiment created (${JSON.stringify({ name: created.name, d: created.duration, b: created.budget })})`);
+  check(created.spec.model === "mock-model" && created.spec.system_prompt === "You are free." &&
+        created.spec.goal === "Explore and keep a journal." && created.spec.rate_per_min === 2 &&
+        created.spec.max_history_chars === 60000,
+        "New run: agent spec carries the form's values and the long-run defaults");
+
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
 } catch (err) {
   check(false, `unexpected: ${err.message}`);

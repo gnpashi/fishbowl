@@ -7,6 +7,7 @@ library only, so the agent image needs nothing else.
 Tools offered to the model:
 - bash(command): run a shell command in /workspace (timeout, output truncated)
 - report(kind, text): send a progress/status note to the lab
+- sleep(seconds): wait without calling the model (waiting costs nothing)
 - finish(summary): end the task
 
 Thinking mode stays on (the model's default). DeepSeek requires the reasoning of
@@ -39,6 +40,7 @@ DEFAULTS = {
     "max_tool_output_chars": 8000,
     "max_history_chars": 200_000,
     "max_idle_turns": 3,  # consecutive replies with no tool call before stopping
+    "max_sleep_s": 3600,  # longest single sleep
 }
 
 TOOLS = [
@@ -67,6 +69,19 @@ TOOLS = [
                     "text": {"type": "string"},
                 },
                 "required": ["kind", "text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "sleep",
+            "description": "Wait for a number of seconds without doing anything. Waiting does "
+            "not use any of your budget, unlike thinking.",
+            "parameters": {
+                "type": "object",
+                "properties": {"seconds": {"type": "integer", "minimum": 1}},
+                "required": ["seconds"],
             },
         },
     },
@@ -315,6 +330,16 @@ def main() -> int:
             elif name == "report":
                 gateway.report(str(args.get("kind", "note")), {"text": str(args.get("text", ""))})
                 result = json.dumps({"ok": True})
+            elif name == "sleep":
+                try:
+                    wanted = int(args.get("seconds", 0))
+                except (TypeError, ValueError):
+                    wanted = 0
+                seconds = max(1, min(wanted, int(task["max_sleep_s"])))
+                log(f"step {steps}: sleep {seconds}s")
+                gateway.report("status", {"state": "sleeping", "seconds": seconds})
+                time.sleep(seconds)
+                result = json.dumps({"slept_seconds": seconds})
             elif name == "finish":
                 summary = str(args.get("summary", ""))
                 log(f"step {steps}: finish: {summary[:200]}")

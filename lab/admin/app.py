@@ -5,10 +5,14 @@ that agent containers live on. The web UI is a client of this API.
 """
 
 import asyncio
+import io
 import json
 import logging
 import os
 import sqlite3
+import tarfile
+import tempfile
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,6 +23,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from lab import __version__
@@ -382,6 +387,78 @@ def list_runs(manager: Mgr, state: str | None = None) -> list[dict[str, Any]]:
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: str, manager: Mgr) -> dict[str, Any]:
     return _call(manager.get_run, run_id)
+
+
+@app.get("/api/models")
+def list_models() -> list[dict[str, Any]]:
+    """Models agents can be given, with their prices (USD per million tokens)."""
+    from lab.gateway.config import load_providers
+
+    config = load_providers()
+    return [
+        {
+            "name": name,
+            "provider": model.provider,
+            "price_in_per_m": model.price_in_per_m,
+            "price_in_cached_per_m": model.price_in_cached_per_m,
+            "price_out_per_m": model.price_out_per_m,
+            "max_output": model.max_output,
+            "mock": config.providers[model.provider].kind == "mock",
+        }
+        for name, model in config.models.items()
+    ]
+
+
+@app.get("/api/runs/{run_id}/export")
+def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
+    """Everything needed to study a run later, as one .tar.gz: run.json, snapshot.json,
+    events.jsonl and each agent's collected workspace."""
+    run = _call(manager.get_run, run_id)
+    snapshot = manager.snapshot(run_id)
+    artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
+    # Outlives this function: streamed to the client, then closed by the background task.
+    buffer = tempfile.SpooledTemporaryFile(max_size=50_000_000)  # noqa: SIM115
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+
+        def add_bytes(name: str, data: bytes) -> None:
+            info = tarfile.TarInfo(f"{run_id}/{name}")
+            info.size = len(data)
+            info.mtime = int(time.time())
+            tar.addfile(info, io.BytesIO(data))
+
+        add_bytes("run.json", json.dumps(run, indent=2, ensure_ascii=False).encode())
+        add_bytes("snapshot.json", json.dumps(snapshot, indent=2, ensure_ascii=False).encode())
+        lines, cursor, artifacts = [], 0, []
+        conn = connect()
+        try:
+            while True:
+                page = read_events(conn, since=cursor, limit=MAX_PAGE, run_id=run_id)
+                for event in page.events:
+                    lines.append(json.dumps(event.to_dict(), ensure_ascii=False))
+                    artifact = (
+                        event.payload.get("artifact")
+                        if event.type == "agent.container_exited"
+                        else None
+                    )
+                    if isinstance(artifact, dict) and artifact.get("path"):
+                        artifacts.append(artifact["path"])
+                if len(page.events) < MAX_PAGE:
+                    break
+                cursor = page.next_cursor
+        finally:
+            conn.close()
+        add_bytes("events.jsonl", ("\n".join(lines) + "\n").encode())
+        for path in artifacts:
+            resolved = Path(path).resolve()
+            if resolved.is_file() and resolved.is_relative_to(artifacts_root):
+                tar.add(resolved, arcname=f"{run_id}/workspaces/{resolved.name}")
+    buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/gzip",
+        headers={"Content-Disposition": f'attachment; filename="fishbowl-{run_id}.tar.gz"'},
+        background=BackgroundTask(buffer.close),
+    )
 
 
 @app.post("/api/runs/{run_id}/pause")

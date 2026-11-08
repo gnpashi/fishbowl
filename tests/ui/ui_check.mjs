@@ -94,7 +94,8 @@ try {
   await page.fill("#f-system_prompt", "You are free.");
   await page.selectOption("#f-model", "mock-model");
   await page.fill("#f-budget", "0.5");
-  await page.fill("#f-hours", "0.5");
+  await page.fill("#f-duration", "30");
+  await page.selectOption("#f-duration_unit", "60");  // 30 minutes
   await page.click("form.new-run button[type=submit]");
   await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
   await page.waitForSelector("h1 .badge", { timeout: 5000 });

@@ -129,7 +129,7 @@ async function runsView() {
 
 // Defaults suit a long open-ended run: slow pace, short history, no practical step limit.
 const NEW_RUN_DEFAULTS = {
-  name: "free agent", agents: 1, budget: 5, hours: 24, max_steps: 100000,
+  name: "free agent", agents: 1, budget: 5, duration: 24, duration_unit: "3600", max_steps: 100000,
   max_tokens: 4096, rate_per_min: 2, max_history_chars: 60000,
 };
 
@@ -161,7 +161,11 @@ async function newRunView() {
       field("Agents", "(1-3, identical)", input("agents", { type: "number", min: 1, max: 3, value: d.agents }))),
     el("div", { class: "row" },
       field("Budget (USD)", "(whole run)", input("budget", { type: "number", min: 0.01, step: 0.01, value: d.budget })),
-      field("Duration (hours)", null, input("hours", { type: "number", min: 0.01, step: 0.01, value: d.hours }))),
+      field("Duration", null, el("div", { class: "with-unit" },
+        input("duration", { type: "number", min: 1, step: "any", value: d.duration }),
+        el("select", { name: "duration_unit", id: "f-duration_unit", "aria-label": "Duration unit" },
+          [["1", "seconds"], ["60", "minutes"], ["3600", "hours"]].map(([value, label]) =>
+            el("option", { value, selected: value === d.duration_unit }, label)))))),
     el("details", {}, el("summary", {}, "Advanced"),
       el("div", { class: "row" },
         field("Max steps", null, input("max_steps", { type: "number", min: 1, value: d.max_steps })),
@@ -190,7 +194,7 @@ async function newRunView() {
       const spec = await api("/api/agent-specs", json({ name: v.name, config }));
       const agents = Array.from({ length: num("agents") }, (_, i) => ({ agent_id: `agent-${i + 1}`, spec_id: spec.id }));
       const experiment = await api("/api/experiments", json({
-        name: v.name, agents, duration_s: Math.round(num("hours") * 3600), budget_usd: num("budget") }));
+        name: v.name, agents, duration_s: Math.max(1, Math.round(num("duration") * num("duration_unit"))), budget_usd: num("budget") }));
       const run = await api(`/api/experiments/${experiment.id}/runs`, { method: "POST" });
       location.hash = `#/runs/${run.id}`;
     } catch (err) {

@@ -134,9 +134,16 @@ else
     ts serve --bg --https=443 "http://127.0.0.1:$PORT"
     URL="https://$DNS_NAME/ui/"
     echo "Getting the HTTPS certificate (the first time can take a minute)..."
-    if ! ts cert --cert-file - --key-file - "$DNS_NAME" >/dev/null; then
-        echo "No HTTPS certificate. Enable HTTPS in the Tailscale admin console (DNS ->" >&2
-        echo "HTTPS Certificates) and run this again, or use: sudo $0 --http" >&2
+    if ! cert_error="$(ts cert --cert-file - --key-file - "$DNS_NAME" 2>&1 >/dev/null)"; then
+        echo "No HTTPS certificate: $cert_error" >&2
+        if [[ "$cert_error" == *TailscaleVarRoot* ]]; then
+            echo "tailscaled has nowhere to keep certificates: it was started without" >&2
+            echo "--statedir (e.g. a per-user install with --state=FILE). Restart it with" >&2
+            echo "--statedir=<its state directory>, or use: sudo $0 --http" >&2
+        else
+            echo "Enable HTTPS in the Tailscale admin console (DNS -> HTTPS Certificates)" >&2
+            echo "and run this again, or use: sudo $0 --http" >&2
+        fi
         exit 1
     fi
 fi

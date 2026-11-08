@@ -523,7 +523,7 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
     folder = export_name(snapshot["experiment"]["name"], run_id)
     artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
     # Outlives this function: streamed to the client, then closed by the background task.
-    buffer = tempfile.SpooledTemporaryFile(max_size=50_000_000)  # noqa: SIM115
+    buffer = tempfile.SpooledTemporaryFile(max_size=8_000_000)  # noqa: SIM115
     with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
 
         def add_bytes(name: str, data: bytes) -> None:
@@ -534,18 +534,28 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
 
         add_bytes("run.json", json.dumps(run, indent=2, ensure_ascii=False).encode())
         add_bytes("snapshot.json", json.dumps(snapshot, indent=2, ensure_ascii=False).encode())
-        lines, artifacts, events = [], [], []
-        for event in _run_events(run_id):
-            events.append(event)
-            lines.append(json.dumps(event, ensure_ascii=False))
-            if event["type"] == "agent.container_exited":
-                payload = event.get("payload") or {}
-                found = payload.get("artifacts") or {"workspace": payload.get("artifact")}
-                for artifact in found.values():
-                    if isinstance(artifact, dict) and artifact.get("path"):
-                        artifacts.append(artifact["path"])
-        add_bytes("events.jsonl", ("\n".join(lines) + "\n").encode())
-        summary = summarize(run, events)
+        # One pass over the events, never all of them in memory (the admin service has
+        # 192 MB): each is written to a temporary file and fed to the summary.
+        artifacts: list[str] = []
+        with tempfile.TemporaryFile() as events_file:
+
+            def stream() -> Iterator[dict[str, Any]]:
+                for event in _run_events(run_id):
+                    events_file.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+                    if event["type"] == "agent.container_exited":
+                        payload = event.get("payload") or {}
+                        found = payload.get("artifacts") or {"workspace": payload.get("artifact")}
+                        for artifact in found.values():
+                            if isinstance(artifact, dict) and artifact.get("path"):
+                                artifacts.append(artifact["path"])
+                    yield event
+
+            summary = summarize(run, stream())
+            info = tarfile.TarInfo(f"{folder}/events.jsonl")
+            info.size = events_file.tell()
+            info.mtime = int(time.time())
+            events_file.seek(0)
+            tar.addfile(info, events_file)
         add_bytes("summary.json", json.dumps(summary, indent=2, ensure_ascii=False).encode())
         for path in artifacts:
             resolved = Path(path).resolve()

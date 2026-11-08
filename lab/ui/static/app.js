@@ -962,17 +962,38 @@ async function runView(runId) {
         el("tbody", {}, rows)));
   }
 
+  // History first, in pages of 1000 (one render), then the live stream from where it ends.
+  // Streaming the whole history refetched the run for every budget event and made the
+  // numbers climb slowly.
   await loadRun();
+  body.replaceChildren(el("div", { class: "empty" }, "Loading events…"));
+  let cursor = 0;
+  try {
+    for (;;) {
+      const page = await api(`/api/events?run_id=${encodeURIComponent(runId)}&since=${cursor}&limit=1000`);
+      state.events.push(...page.events);
+      cursor = page.next_cursor;
+      if (page.events.length < 1000) break;
+    }
+  } catch (err) {
+    toast(`Cannot load events: ${err.message}`);
+  }
+  if (state.run) renderHeader();
   renderBody();
-  const stream = new EventSource(`/api/events/stream?run_id=${encodeURIComponent(runId)}`);
+  let runTimer = null;
+  const scheduleRun = () => {  // at most one run refresh per second
+    if (runTimer) return;
+    runTimer = setTimeout(() => { runTimer = null; loadRun(); }, 1000);
+  };
+  const stream = new EventSource(`/api/events/stream?run_id=${encodeURIComponent(runId)}&since=${cursor}`);
   stream.onmessage = (message) => {
     const event = JSON.parse(message.data);
     state.events.push(event);
-    if (/^(run|agent|budget)\./.test(event.type)) loadRun();
+    if (/^(run|agent|budget)\./.test(event.type)) scheduleRun();
     scheduleRender();
   };
   const timer = setInterval(loadRun, 5000);
-  cleanup = () => { stream.close(); clearInterval(timer); };
+  cleanup = () => { stream.close(); clearInterval(timer); clearTimeout(runTimer); };
 }
 
 route();

@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stage 0 written; awaiting verification on the server.
+**Status:** Stage 0 done (verified on the server, Nov 8, 2026). Stage 1 in progress.
 
 ---
 
@@ -274,7 +274,7 @@ Implications for the plan:
 Each stage: **goal → deliverables → definition of done (DoD)**. Size estimates are rough and only meant as relative magnitude.
 
 ### Stage 0 — Project skeleton + VM (small)
-> **Status (Nov 7, 2026):** code written and checked here: tests, lint, the Docker stack (both `/health` endpoints), and a functional firewall test in simulation (`infra/test-firewall.sh`). `host-setup.sh` updated for Ubuntu 26.04. **Still to verify on the server:** `host-setup.sh` and `create-vm.sh` (libvirt cannot run here), `verify-isolation.sh` from inside the VM, and `docker compose up` inside the VM.
+> **Status: done (Nov 8, 2026).** Verified on the server: VM created (cloud-init applied, Docker installed), `verify-isolation.sh` passed all 11 checks with the firewall's drop counters confirming the blocks (11 packets to the host, 7 to the home LAN), and `docker compose up` inside the VM answers `/health`. Lesson learned: the Ubuntu minimal image does not see a SATA CD-ROM, so the cloud-init seed is attached as a virtio disk.
 - **Deliverables:**
   - Repo structure (§8), `pyproject.toml`, `CLAUDE.md` with the principles, `SPEC.md`, basic CI (ruff + pytest), initial `docker-compose.yml`.
   - `infra/`: VM creation script (virt-install + cloud-init), host nftables rules, and setup instructions (§6.1). You run these scripts by hand on the server, after reading them.

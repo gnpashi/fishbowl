@@ -18,6 +18,21 @@ jobs:
       # GitHub's Docker has no XFS quotas, so the disk-quota check is skipped there;
       # it is required in the lab VM (python -m lab.tools.escape_check).
 
+  ui:
+    runs-on: ubuntu-24.04
+    env:
+      FISHBOWL_REQUIRE_UI_TESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm install --no-save --no-package-lock playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - run: uv sync --locked
+      - run: uv run pytest -q -rs tests/ui
+
   stack:
     runs-on: ubuntu-24.04
     steps:

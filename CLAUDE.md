@@ -16,12 +16,13 @@ Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan:
 - `lab/gateway/` — Agent Gateway (FastAPI; the agents' only reachable endpoint)
 - `lab/store/` — the only access layer to SQLite: `connect()`, `migrate()`, `append_event()`, `read_events()`. Schema changes go in a new `lab/store/migrations/NNNN_*.sql`; never edit an applied migration.
 - `lab/gateway/` details: `config.py` (providers.yaml), `pricing.py` (nano-dollar costs, reservation bound), `providers.py` (upstream calls; `mock` provider for tests). Budget ledger in `lab/store/budget.py`.
+- `lab/ui/static/` — the web UI: static HTML/CSS/JS that only calls the Admin API. Agent-written text is untrusted: insert it as text only (never `innerHTML`); the CSP forbids inline scripts. Mutating API calls need the `X-Fishbowl-Request: 1` header.
 - `lab/runner/` — `docker_runner.py` (agent containers: per-agent internal network with `inhibit_ipv4`, uid 1000, no caps, memory/CPU/pids/disk caps) and `escape.py` (sandbox escape checks)
 - `agent/` — the minimal agent (`fishbowl_agent.py`, standard library only) and its image. Thinking mode on; keep `reasoning_content` in history (DeepSeek returns 400 without it when tools are used).
-- `lab/tools/` — operator tools run inside containers (`smoke_llm.py`, `escape_check.py`, `run_agent.py`, `manager_check.py`)
+- `lab/tools/` — operator tools run inside containers (`smoke_llm.py`, `escape_check.py`, `run_agent.py`, `manager_check.py`, `new_run.py`)
 - `providers.yaml` — providers, models, prices. API keys only via `.env` → gateway env, never in files committed or baked into images.
 - `infra/` — host and VM setup scripts; run by the user on the home server, never by the lab
-- `tests/unit`, `tests/integration` (gateway + agent over HTTP, no Docker) and `tests/escape` (sandbox escape tests, need Docker)
+- `tests/unit`, `tests/integration` (gateway + agent over HTTP, no Docker), `tests/escape` (sandbox escape tests, need Docker) and `tests/ui` (Chromium via Node Playwright; skipped without it)
 
 ## Commands
 - `uv sync` — install

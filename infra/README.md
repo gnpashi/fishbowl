@@ -193,6 +193,21 @@ cd ~/fishbowl && ./infra/vm-restart-check.sh
 ```
 It must end with `Restart check passed.`
 
+## 10. The web UI (stage 6)
+
+The UI is served by the admin service at `/ui/` and, like the API, only on the VM's `127.0.0.1`. Open it from your own computer through an SSH tunnel (with the `fishbowl-vm` entry from "Access from your own computer" below):
+```bash
+ssh -N -L 8000:127.0.0.1:8000 fishbowl-vm
+```
+Leave it running and open http://localhost:8000 in your browser.
+
+Start a real run to watch (inside the VM; DeepSeek, a few cents at most):
+```bash
+cd ~/fishbowl && docker compose exec admin python -m lab.tools.new_run --goal "Write a Python script that prints the first 20 prime numbers, run it, and check the output." --budget 0.05 --duration 600
+```
+
+Security: the UI shows text written by agents, so it is always inserted as text and a strict Content-Security-Policy allows only the lab's own scripts. Through the tunnel the API is reachable from your own browser, so state-changing requests need an `X-Fishbowl-Request` header (blocks other web pages, CSRF) and only `localhost`/`127.0.0.1` host names are accepted (blocks DNS rebinding). Scripts that call the API must send that header.
+
 ## Access from your own computer
 
 The Admin API is reachable only inside the VM. From your computer, through the server:

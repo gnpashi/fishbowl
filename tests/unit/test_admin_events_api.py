@@ -7,7 +7,7 @@ from lab.store import append_event, connect
 
 @pytest.fixture
 def client(db_file):
-    with TestClient(app) as test_client:  # runs the lifespan (migrations)
+    with TestClient(app, headers={"X-Fishbowl-Request": "1"}) as test_client:  # runs the lifespan
         yield test_client
 
 

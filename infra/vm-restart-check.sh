@@ -8,7 +8,7 @@
 set -euo pipefail
 
 API=http://127.0.0.1:8000
-post() { curl -sf -X POST "$API$1" -H 'content-type: application/json' -d "${2:-{\}}"; }
+post() { curl -sf -X POST "$API$1" -H 'content-type: application/json' -H 'X-Fishbowl-Request: 1' -d "${2:-{\}}"; }
 field() { python3 -c "import sys, json; print(json.load(sys.stdin)$1)"; }
 agents() { docker ps -a --filter label=fishbowl.managed=true --format '{{.Names}}'; }
 networks() { docker network ls --filter label=fishbowl.managed=true --format '{{.Name}}'; }

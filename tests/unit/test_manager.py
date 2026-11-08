@@ -12,58 +12,7 @@ from lab.gateway.app import create_app as create_gateway
 from lab.gateway.config import load_providers
 from lab.store import connect, read_events
 from lab.store.budget import lookup_credential, reserve, settle
-
-
-class FakeRunner:
-    def __init__(self):
-        self.containers = {}
-        self.calls = []
-        self.fail_start_for = set()
-
-    def start(self, spec):
-        key = (spec.run_id, spec.agent_id)
-        self.calls.append(("start", key))
-        if spec.agent_id in self.fail_start_for:
-            raise RuntimeError("docker said no")
-        self.containers[key] = {"status": "running", "exit_code": None, "spec": spec}
-        return f"cid-{spec.agent_id}"
-
-    def stop(self, run_id, agent_id, *, timeout=10, reason="stopped"):
-        self.calls.append(("stop", (run_id, agent_id)))
-        self.containers.pop((run_id, agent_id))
-        return {"reason": reason}
-
-    def kill(self, run_id, agent_id, *, reason="killed"):
-        self.calls.append(("kill", (run_id, agent_id)))
-        self.containers.pop((run_id, agent_id))
-        return {"reason": reason}
-
-    def pause(self, run_id, agent_id):
-        self.containers[(run_id, agent_id)]["status"] = "paused"
-
-    def unpause(self, run_id, agent_id):
-        self.containers[(run_id, agent_id)]["status"] = "running"
-
-    def status(self, run_id, agent_id):
-        c = self.containers.get((run_id, agent_id))
-        return c["status"] if c else None
-
-    def exit_info(self, run_id, agent_id):
-        return {"exit_code": self.containers[(run_id, agent_id)]["exit_code"], "oom_killed": False}
-
-    def restart(self, run_id, agent_id):
-        self.calls.append(("restart", (run_id, agent_id)))
-        self.containers[(run_id, agent_id)].update(status="running", exit_code=None)
-
-    def sample(self, run_id, agent_id):
-        self.calls.append(("sample", (run_id, agent_id)))
-        return {}
-
-    def exit(self, run_id, agent_id, code):
-        self.containers[(run_id, agent_id)].update(status="exited", exit_code=code)
-
-    def token(self, run_id, agent_id):
-        return self.containers[(run_id, agent_id)]["spec"].token
+from tests.fakes import FakeRunner
 
 
 class Clock:
@@ -356,7 +305,7 @@ def test_sampling_is_periodic(manager, runner, clock):
 
 @pytest.fixture
 def api(db_file, manager):
-    with TestClient(admin_app) as client:
+    with TestClient(admin_app, headers={"X-Fishbowl-Request": "1"}) as client:
         admin_app.state.manager = manager
         yield client
 
@@ -386,6 +335,6 @@ def test_api_flow(api, runner):
 
 
 def test_api_without_manager(db_file):
-    with TestClient(admin_app) as client:
+    with TestClient(admin_app, headers={"X-Fishbowl-Request": "1"}) as client:
         admin_app.state.manager = None
         assert client.get("/api/runs").status_code == 503

@@ -4,15 +4,22 @@ Listens only on 127.0.0.1 of the lab VM and is never attached to the network
 that agent containers live on. The web UI is a client of this API.
 """
 
+import asyncio
+import json
 import logging
 import os
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from lab import __version__
 from lab.admin.manager import Manager, ManagerError
@@ -66,6 +73,53 @@ logger = logging.getLogger("fishbowl.admin")
 
 app = FastAPI(title="Fishbowl Admin API", version=__version__, lifespan=lifespan)
 
+# --- browser-facing protections ------------------------------------------------------
+# Through an SSH tunnel the API is on the operator's own computer at localhost:8000,
+# where any web page they visit could send it requests.
+# - DNS rebinding: an attacker's page can make the browser treat its domain as
+#   127.0.0.1; the Host header still carries the attacker's name, so accept only
+#   local names.
+# - CSRF: a page can POST to localhost without any custom header; mutating requests
+#   must carry X-Fishbowl-Request, which a foreign page cannot add (no CORS here).
+# - The UI shows text written by agents: a strict CSP lets only the lab's own
+#   scripts run, as a second line of defence behind always inserting text as text.
+ALLOWED_HOSTS = os.environ.get("FISHBOWL_ALLOWED_HOSTS", "127.0.0.1,localhost,testserver").split(
+    ","
+)
+CSRF_HEADER = "x-fishbowl-request"
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+}
+
+
+@app.middleware("http")
+async def protect(request: Request, call_next):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get(CSRF_HEADER) != "1":
+        return JSONResponse(
+            {"detail": f"missing {CSRF_HEADER} header (required on state-changing requests)"},
+            status_code=403,
+        )
+    response = await call_next(request)
+    response.headers.update(SECURITY_HEADERS)
+    return response
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+
+UI_DIR = Path(__file__).resolve().parents[1] / "ui" / "static"
+app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
+
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    return RedirectResponse("/ui/")
+
 
 def get_db() -> Iterator[sqlite3.Connection]:
     conn = connect()
@@ -108,6 +162,63 @@ def list_events(
         type=type,
     )
     return {"events": [e.to_dict() for e in page.events], "next_cursor": page.next_cursor}
+
+
+STREAM_POLL_SECONDS = 1.0
+STREAM_HEARTBEAT_SECONDS = 15.0
+
+
+@app.get("/api/events/stream")
+async def stream_events(
+    request: Request,
+    run_id: str | None = None,
+    experiment_id: str | None = None,
+    since: Annotated[int, Query(ge=0)] = 0,
+    follow: bool = True,
+) -> StreamingResponse:
+    """Server-Sent Events: every event after `since`, then new ones as they happen.
+
+    Each SSE message carries the event id, so a reconnecting EventSource resumes
+    exactly where it stopped (Last-Event-ID). With follow=false the stream ends
+    after the events that exist now.
+    """
+    last_id = request.headers.get("last-event-id")
+    cursor = int(last_id) if last_id and last_id.isdigit() else since
+
+    def read(after: int):
+        conn = connect()
+        try:
+            return read_events(
+                conn, since=after, limit=MAX_PAGE, run_id=run_id, experiment_id=experiment_id
+            )
+        finally:
+            conn.close()
+
+    async def generate() -> AsyncIterator[str]:
+        nonlocal cursor
+        quiet = 0.0
+        while True:
+            page = await run_in_threadpool(read, cursor)
+            for event in page.events:
+                yield f"id: {event.id}\ndata: {json.dumps(event.to_dict(), ensure_ascii=False)}\n\n"
+            cursor = page.next_cursor
+            if len(page.events) == MAX_PAGE:
+                continue  # more waiting; read on without sleeping
+            if not follow:
+                return
+            if await request.is_disconnected():
+                return
+            await asyncio.sleep(STREAM_POLL_SECONDS)
+            quiet = 0.0 if page.events else quiet + STREAM_POLL_SECONDS
+            if quiet >= STREAM_HEARTBEAT_SECONDS:
+                quiet = 0.0
+                yield ": keep-alive\n\n"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # --- budgets and agent credentials -------------------------------------------

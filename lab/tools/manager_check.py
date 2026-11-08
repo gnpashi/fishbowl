@@ -37,7 +37,7 @@ while True:
 
 class Check:
     def __init__(self, image: str):
-        self.http = httpx.Client(base_url=API, timeout=60)
+        self.http = httpx.Client(base_url=API, timeout=60, headers={"X-Fishbowl-Request": "1"})
         self.image = image
         self.failures = 0
 

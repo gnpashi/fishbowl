@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stages 0–5 done (Nov 8, 2026). Next: stage 6 (web UI).
+**Status:** Stages 0–5 done (Nov 8, 2026). Stage 6 built and tested in a browser here; the check on the VM is pending.
 
 ---
 
@@ -323,6 +323,7 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
 - **DoD:** a 10-minute run stops on time; Stop mid-run stops within seconds; Pause really freezes (no LLM calls while paused); restarting the Admin leaves no containers running unsupervised.
 
 ### Stage 6 — Read-only Web UI + control (medium)
+> **Status (Nov 8, 2026):** built. **Design change:** instead of HTMX + Jinja2, a static page (`lab/ui/static/`: HTML, CSS, plain JavaScript, no build step, no CDN) that only reads the Admin API's JSON, so principle 4 holds by construction. Runs list (state, agents, time, spend; refreshes every 3 s); run page with cards (time vs. limit, budget bar, model calls), agents table, Pause/Resume/Stop/Kill buttons (confirm on Stop/Kill), and two tabs: **Conversation** (per agent: goal, then each step with its reasoning collapsed, content, tool calls and their results taken from the gateway's own records, and the agent's reports) and **Events** (filters by agent/source/type, click for full JSON, newest 500). Live updates through `GET /api/events/stream` (Server-Sent Events, resumable with Last-Event-ID). **Security:** agent-written text is untrusted, so it is only ever inserted as text (no `innerHTML`), behind a strict CSP (`script-src 'self'`, no inline); through the SSH tunnel the API is reachable from the operator's own browser, so mutating requests need an `X-Fishbowl-Request` header (CSRF) and only localhost host names are accepted (DNS rebinding). Tests: protections and the stream (pytest); the UI in Chromium via Playwright with agent output that attempts HTML/JS injection — 17 checks including live update and the controls; inserting the reply as HTML on purpose makes the test fail (the CSP still kept the injected code from running). CI has a `ui` job. `lab/tools/new_run.py` queues a one-agent run from the command line. **Remaining for DoD:** watch and stop a real run in the browser through the tunnel (`infra/README.md` step 10).
 - **Deliverables:** list of experiments/runs; run page: status, budget used/remaining per agent, live log (SSE over `events`), filters by agent/type, view of the conversation with the model, Start / Pause / Stop buttons. Every button = a call to the Admin API.
 - **DoD:** you can watch a run in the browser and stop it, without the CLI.
 

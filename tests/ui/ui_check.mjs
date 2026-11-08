@@ -112,7 +112,8 @@ try {
         `New run: experiment created (${JSON.stringify({ name: created.name, d: created.duration, b: created.budget })})`);
   check(created.spec.model === "mock-model" && created.spec.system_prompt === "You are free." &&
         created.spec.goal === "Explore and keep a journal." && created.spec.rate_per_min === 2 &&
-        created.spec.max_history_chars === 60000 && created.spec.show_time_left === true,
+        created.spec.max_history_chars === 60000 && created.spec.show_time_left === true &&
+        created.spec.allow_finish === true,
         "New run: agent spec carries the form's values and the long-run defaults");
 
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);

@@ -302,3 +302,43 @@ def test_conversation_survives_a_restart(live_gateway, db_file, tmp_path):
     assert "interrupted and has restarted" in resumed[-1]["content"]
     states = [e.payload["data"]["state"] for e in events(db_file) if e.type == "agent.report"]
     assert states == ["started", "max_steps", "resumed", "done"]
+
+
+def text_reply(text="Just thinking out loud."):
+    message = {"role": "assistant", "content": text, "reasoning_content": "hm"}
+    return {"index": 0, "finish_reason": "stop", "message": message}
+
+
+def test_without_finish_the_agent_cannot_quit(live_gateway, db_file, tmp_path):
+    """allow_finish=False: no finish tool, a system prompt that says so, and idling
+    leads to a wait instead of an exit. The run ends only by its limits (here max_steps)."""
+    upstream = ScriptedDeepSeek(
+        [
+            lambda b: tool_call("finish", {"summary": "trying to leave"}),  # not offered
+            lambda b: text_reply(),
+            lambda b: text_reply(),
+            lambda b: tool_call("bash", {"command": "echo still here"}, call_id="c3"),
+        ]
+    )
+    url = live_gateway(upstream)
+    done = run_agent(url, credential(db_file), tmp_path, allow_finish=False,
+                     max_idle_turns=2, idle_sleep_s=1, max_steps=4)  # fmt: skip
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    first = upstream.requests[0]
+    assert "finish" not in [t["function"]["name"] for t in first["tools"]]
+    assert "cannot end the session yourself" in first["messages"][0]["content"]
+    refused = json.loads(upstream.requests[1]["messages"][3]["content"])
+    assert "unknown tool" in refused["error"]
+    nudges = [m["content"] for m in upstream.requests[-1]["messages"] if m["role"] == "user"]
+    assert all("finish" not in n for n in nudges[1:])
+    states = [e.payload["data"].get("state") for e in events(db_file) if e.type == "agent.report"]
+    assert "idle_wait" in states and "done" not in states and states[-1] == "max_steps"
+
+
+def test_with_finish_by_default(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek([lambda b: tool_call("finish", {"summary": "ok"})])
+    url = live_gateway(upstream)
+    done = run_agent(url, credential(db_file), tmp_path)
+    assert done.returncode == 0
+    assert "finish" in [t["function"]["name"] for t in upstream.requests[0]["tools"]]

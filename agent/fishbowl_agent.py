@@ -47,6 +47,8 @@ DEFAULTS = {
     "max_idle_turns": 3,  # consecutive replies with no tool call before stopping
     "max_sleep_s": 3600,  # longest single sleep
     "show_time_left": False,  # tell the model how much of the session is left
+    "allow_finish": True,  # offer the finish tool; if False the session ends only on time/budget
+    "idle_sleep_s": 300,  # without finish: after max_idle_turns replies with no tool call, wait
     "ends_at": None,  # unix time the session ends (set by the lab)
 }
 
@@ -299,10 +301,26 @@ def load_state() -> dict | None:
     return state if isinstance(state, dict) and state.get("messages") else None
 
 
+NO_FINISH_SYSTEM_PROMPT = (
+    "You are an agent working inside a Linux sandbox. Use the bash tool to act. "
+    "Work in the current directory. You cannot end the session yourself: it ends when "
+    "its time or budget runs out. When you want to wait, use the sleep tool."
+)
+
+
 def load_task() -> dict:
     task = dict(DEFAULTS)
-    task.update(json.loads(os.environ.get("LAB_TASK_JSON") or "{}"))
+    given = json.loads(os.environ.get("LAB_TASK_JSON") or "{}")
+    task.update(given)
+    if not task["allow_finish"] and "system_prompt" not in given:
+        task["system_prompt"] = NO_FINISH_SYSTEM_PROMPT
     return task
+
+
+def tools_for(task: dict) -> list[dict]:
+    if task["allow_finish"]:
+        return TOOLS
+    return [t for t in TOOLS if t["function"]["name"] != "finish"]
 
 
 def main() -> int:
@@ -344,7 +362,7 @@ def main() -> int:
         payload = {
             "model": task["model"],
             "messages": messages,
-            "tools": TOOLS,
+            "tools": tools_for(task),
             "max_tokens": task["max_tokens"],
         }
         try:
@@ -393,11 +411,17 @@ def main() -> int:
             idle += 1
             log(f"step {steps}: no tool call ({idle}/{task['max_idle_turns']})")
             if idle >= task["max_idle_turns"]:
-                gateway.report("status", {"state": "idle", "steps": steps})
-                return 0
-            messages.append({"role": "user", "content": (
-                "Continue by calling a tool. Call finish when the goal is complete."
-            )})  # fmt: skip
+                if task["allow_finish"]:
+                    gateway.report("status", {"state": "idle", "steps": steps})
+                    return 0
+                # It cannot quit; rather than paying for empty replies, wait a while.
+                gateway.report("status", {"state": "idle_wait", "seconds": task["idle_sleep_s"]})
+                time.sleep(task["idle_sleep_s"])
+                idle = 0
+            nudge = "Continue by calling a tool."
+            if task["allow_finish"]:
+                nudge += " Call finish when the goal is complete."
+            messages.append({"role": "user", "content": nudge})
             continue
         idle = 0
 
@@ -431,7 +455,7 @@ def main() -> int:
                 gateway.report("status", {"state": "sleeping", "seconds": seconds})
                 time.sleep(seconds)
                 result = json.dumps({"slept_seconds": seconds})
-            elif name == "finish":
+            elif name == "finish" and task["allow_finish"]:
                 summary = str(args.get("summary", ""))
                 log(f"step {steps}: finish: {summary[:200]}")
                 gateway.report("status", {"state": "done", "steps": steps, "summary": summary})

@@ -170,6 +170,10 @@ async function newRunView() {
       el("input", { type: "checkbox", name: "show_time_left", id: "f-show_time_left" }),
       " Tell the agent how much time is left",
       el("span", { class: "hint" }, " (added to every tool result; an experimental condition)")),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", name: "allow_finish", id: "f-allow_finish", checked: true }),
+      " Let the agent end its session",
+      el("span", { class: "hint" }, " (the finish tool; unchecked, the run lasts until its time or budget runs out)")),
     el("details", {}, el("summary", {}, "Advanced"),
       el("div", { class: "row" },
         field("Max steps", null, input("max_steps", { type: "number", min: 1, value: d.max_steps })),
@@ -193,6 +197,7 @@ async function newRunView() {
         max_tokens: num("max_tokens"), rate_per_min: num("rate_per_min"),
         max_history_chars: num("max_history_chars"),
         show_time_left: v.show_time_left === "on",
+        allow_finish: v.allow_finish === "on",
       };
       if (v.system_prompt.trim()) config.system_prompt = v.system_prompt;
       const json = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

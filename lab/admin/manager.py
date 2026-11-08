@@ -73,10 +73,12 @@ SPEC_DEFAULTS: dict[str, Any] = {
     "max_sleep_s": None,
     "command_timeout_s": None,
     "show_time_left": False,  # experimental condition: tell the agent its time left
+    "allow_finish": True,  # False: the agent cannot end its session itself
 }
 # Spec fields handed to the agent in its task (LAB_TASK_JSON).
 TASK_FIELDS = ("goal", "system_prompt", "model", "max_tokens", "max_steps", "max_history_chars",
-               "max_idle_turns", "max_sleep_s", "command_timeout_s", "show_time_left")  # fmt: skip
+               "max_idle_turns", "max_sleep_s", "command_timeout_s", "show_time_left",
+               "allow_finish")  # fmt: skip
 
 
 class ManagerError(Exception):

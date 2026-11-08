@@ -15,6 +15,9 @@ Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan:
 - `lab/admin/` — Admin API (FastAPI, bound to 127.0.0.1 of the lab VM)
 - `lab/gateway/` — Agent Gateway (FastAPI; the agents' only reachable endpoint)
 - `lab/store/` — the only access layer to SQLite: `connect()`, `migrate()`, `append_event()`, `read_events()`. Schema changes go in a new `lab/store/migrations/NNNN_*.sql`; never edit an applied migration.
+- `lab/gateway/` details: `config.py` (providers.yaml), `pricing.py` (nano-dollar costs, reservation bound), `providers.py` (upstream calls; `mock` provider for tests). Budget ledger in `lab/store/budget.py`.
+- `lab/tools/` — operator tools run inside containers (e.g. `smoke_llm.py`)
+- `providers.yaml` — providers, models, prices. API keys only via `.env` → gateway env, never in files committed or baked into images.
 - `infra/` — host and VM setup scripts; run by the user on the home server, never by the lab
 - `tests/unit`, later `tests/integration` (Docker) and `tests/escape` (sandbox escape tests)
 

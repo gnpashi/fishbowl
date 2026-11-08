@@ -7,7 +7,7 @@ A lab for controlled experiments with AI agents: create agents, split them into 
 - **Server and VM setup:** [`infra/README.md`](infra/README.md)
 - **Survey of existing tools:** [`docs/existing-tools.md`](docs/existing-tools.md)
 
-**Status:** Stages 0–1 done (VM infrastructure, append-only event store). No agents, working gateway or enforcement yet. Do not run agent code until the stage 3 escape tests pass.
+**Status:** Stages 0–2 built (VM infrastructure, append-only event store, model gateway with budget enforcement). No agents or sandboxed runner yet. Do not run agent code until the stage 3 escape tests pass.
 
 ## Development
 

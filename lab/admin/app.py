@@ -10,9 +10,17 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from lab import __version__
 from lab.store import connect, migrate, read_events
+from lab.store.budget import (
+    BudgetError,
+    allocate_run_budget,
+    issue_credential,
+    revoke_credential,
+    spend,
+)
 from lab.store.events import MAX_PAGE, SOURCES
 
 
@@ -70,3 +78,76 @@ def list_events(
         type=type,
     )
     return {"events": [e.to_dict() for e in page.events], "next_cursor": page.next_cursor}
+
+
+# --- budgets and agent credentials -------------------------------------------
+# Scaffolding until the experiment manager (stage 5) creates these when a run starts.
+
+
+class RunBudgetIn(BaseModel):
+    experiment_id: str = Field(min_length=1)
+    budget_usd: float = Field(ge=0)
+
+
+class AgentCredentialIn(BaseModel):
+    budget_usd: float = Field(ge=0)
+    allowed_models: list[str] = Field(min_length=1)
+    max_output_tokens: int = Field(default=4096, gt=0)
+    rate_per_min: int = Field(default=10, gt=0)
+
+
+@app.post("/api/runs/{run_id}/budget", status_code=201)
+def create_run_budget(run_id: str, body: RunBudgetIn, db: Db) -> dict[str, Any]:
+    try:
+        allocate_run_budget(
+            db, experiment_id=body.experiment_id, run_id=run_id, budget_usd=body.budget_usd
+        )
+    except BudgetError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"run_id": run_id, **spend(db, run_id).to_dict()}
+
+
+@app.get("/api/runs/{run_id}/budget")
+def get_run_budget(run_id: str, db: Db) -> dict[str, Any]:
+    try:
+        total = spend(db, run_id)
+    except BudgetError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    agents = [
+        row["agent_id"]
+        for row in db.execute(
+            "SELECT agent_id FROM agent_credentials WHERE run_id = ? ORDER BY agent_id", (run_id,)
+        )
+    ]
+    return {
+        "run_id": run_id,
+        **total.to_dict(),
+        "agents": {agent: spend(db, run_id, agent).to_dict() for agent in agents},
+    }
+
+
+@app.post("/api/runs/{run_id}/agents/{agent_id}/credential", status_code=201)
+def create_agent_credential(
+    run_id: str, agent_id: str, body: AgentCredentialIn, db: Db
+) -> dict[str, Any]:
+    """Issue the agent's gateway token. It is returned once and never stored in clear."""
+    try:
+        token = issue_credential(
+            db,
+            run_id=run_id,
+            agent_id=agent_id,
+            budget_usd=body.budget_usd,
+            allowed_models=body.allowed_models,
+            max_output_tokens=body.max_output_tokens,
+            rate_per_min=body.rate_per_min,
+        )
+    except BudgetError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"run_id": run_id, "agent_id": agent_id, "token": token}
+
+
+@app.delete("/api/runs/{run_id}/agents/{agent_id}/credential")
+def delete_agent_credential(run_id: str, agent_id: str, db: Db) -> dict[str, Any]:
+    if not revoke_credential(db, run_id=run_id, agent_id=agent_id):
+        raise HTTPException(404, "no active credential")
+    return {"run_id": run_id, "agent_id": agent_id, "revoked": True}

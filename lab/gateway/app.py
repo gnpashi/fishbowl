@@ -1,16 +1,319 @@
 """Agent Gateway: the only endpoint an agent container can reach.
 
-It will proxy LLM calls (with budget enforcement), broker messages between
-agents and accept reports. Provider API keys live here, never in agents.
+It proxies LLM calls with budget enforcement, and later will broker messages
+between agents and accept reports. Provider API keys live here, never in agents.
+
+Every model call goes: authenticate -> validate -> cap max_tokens -> reserve the
+worst-case cost (budget + rate checked atomically) -> call the provider ->
+settle the actual cost. Each step is recorded as an event.
 """
 
-from fastapi import FastAPI
+import hashlib
+import json
+import os
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from typing import Annotated, Any
+
+import httpx
+from fastapi import Depends, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 
 from lab import __version__
+from lab.gateway.config import ProvidersConfig, load_providers
+from lab.gateway.pricing import actual_nusd, input_tokens_upper_bound, reservation_nusd
+from lab.gateway.providers import call_provider
+from lab.store import connect, migrate
+from lab.store.budget import (
+    BudgetExceeded,
+    Credential,
+    RateLimited,
+    lookup_credential,
+    nusd_to_usd,
+    record_rejection,
+    reserve,
+    settle,
+    spend,
+)
+from lab.store.events import MAX_PAYLOAD_BYTES
 
-app = FastAPI(title="Fishbowl Agent Gateway", version=__version__)
+MAX_REQUEST_BYTES = 2_000_000
+# Leave room in the event payload for the fields around the messages.
+MAX_LOGGED_MESSAGES_BYTES = MAX_PAYLOAD_BYTES - 50_000
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "gateway", "version": __version__}
+def create_app(
+    providers: ProvidersConfig | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> FastAPI:
+    """Build the gateway. Tests pass a config and a mock HTTP transport."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.providers = providers or load_providers()
+        app.state.http = httpx.Client(transport=transport)
+        conn = connect()
+        try:
+            migrate(conn)
+        finally:
+            conn.close()
+        yield
+        app.state.http.close()
+
+    app = FastAPI(title="Fishbowl Agent Gateway", version=__version__, lifespan=lifespan)
+
+    def get_db() -> Iterator[sqlite3.Connection]:
+        conn = connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    Db = Annotated[sqlite3.Connection, Depends(get_db)]
+
+    def authenticate(request: Request, db: Db) -> Credential | JSONResponse:
+        header = request.headers.get("authorization", "")
+        scheme, _, token = header.partition(" ")
+        cred = lookup_credential(db, token.strip()) if scheme.lower() == "bearer" else None
+        if cred is None:
+            return _error(401, "invalid or missing gateway token", "authentication_error")
+        return cred
+
+    Auth = Annotated[Credential | JSONResponse, Depends(authenticate)]
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok", "service": "gateway", "version": __version__}
+
+    @app.get("/v1/models")
+    def list_models(cred: Auth, request: Request):
+        if isinstance(cred, JSONResponse):
+            return cred
+        config: ProvidersConfig = request.app.state.providers
+        return {
+            "object": "list",
+            "data": [
+                {"id": name, "object": "model", "owned_by": "fishbowl"}
+                for name in cred.allowed_models
+                if name in config.models
+            ],
+        }
+
+    @app.get("/self")
+    def whoami(cred: Auth, db: Db):
+        if isinstance(cred, JSONResponse):
+            return cred
+        return {
+            "agent_id": cred.agent_id,
+            "run_id": cred.run_id,
+            "allowed_models": list(cred.allowed_models),
+            "max_output_tokens": cred.max_output_tokens,
+            "rate_per_min": cred.rate_per_min,
+            "budget": spend(db, cred.run_id, cred.agent_id).to_dict(),
+        }
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(request: Request, cred: Auth, db: Db):
+        if isinstance(cred, JSONResponse):
+            return cred
+        raw = await request.body()
+        # The DB and the provider call block; run them off the event loop so one slow
+        # model call does not stall every other agent.
+        return await run_in_threadpool(
+            _complete, request.app.state.providers, request.app.state.http, db, cred, raw
+        )
+
+    return app
+
+
+def _complete(
+    config: ProvidersConfig,
+    http: httpx.Client,
+    db: sqlite3.Connection,
+    cred: Credential,
+    raw: bytes,
+) -> JSONResponse:
+    if len(raw) > MAX_REQUEST_BYTES:
+        return _reject(db, cred, 413, "request_too_large", "request body too large")
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        return _reject(db, cred, 400, "invalid_json", "request body is not valid JSON")
+    problem = _validate(body)
+    if problem:
+        return _reject(db, cred, 400, "invalid_request", problem)
+
+    lab_model = body["model"]
+    model = config.models.get(lab_model)
+    if lab_model not in cred.allowed_models or model is None:
+        return _reject(db, cred, 403, "model_not_allowed", f"model {lab_model!r} is not allowed")
+    provider = config.providers[model.provider]
+    if provider.kind == "openai" and not os.environ.get(provider.key_env):
+        return _reject(
+            db, cred, 503, "provider_unavailable", f"provider {model.provider!r} not configured"
+        )
+
+    requested = body.get("max_completion_tokens") or body.get("max_tokens")
+    caps = [cred.max_output_tokens, model.max_output]
+    if isinstance(requested, int) and requested > 0:
+        caps.append(requested)
+    max_tokens = min(caps)
+
+    upstream_body = {
+        k: v for k, v in body.items() if k not in ("max_completion_tokens", "stream_options")
+    }
+    upstream_body.update({"model": model.upstream, "max_tokens": max_tokens, "stream": False})
+
+    request_id = uuid.uuid4().hex
+    input_upper = input_tokens_upper_bound(upstream_body)
+    reserved = reservation_nusd(model, input_upper, max_tokens)
+    try:
+        reservation_id = reserve(
+            db,
+            cred,
+            request_id=request_id,
+            amount_nusd=reserved,
+            event_payload={
+                "model": lab_model,
+                "provider": model.provider,
+                "upstream_model": model.upstream,
+                "max_tokens": max_tokens,
+                "input_tokens_upper_bound": input_upper,
+                "reserved_usd": nusd_to_usd(reserved),
+                "params": {
+                    k: v for k, v in upstream_body.items() if k not in ("messages", "model")
+                },
+                **_loggable_messages(upstream_body.get("messages")),
+            },
+        )
+    except RateLimited as exc:
+        return _reject(db, cred, 429, "rate", str(exc))
+    except BudgetExceeded as exc:
+        return _reject(
+            db,
+            cred,
+            402,
+            "budget",
+            str(exc),
+            extra={"scope": exc.scope, "needed_usd": nusd_to_usd(exc.needed_nusd)},
+        )
+
+    result = call_provider(http, provider, model.provider, upstream_body)
+
+    if result.ok:
+        cost = actual_nusd(model, result.body.get("usage") or {})
+        usage_known = cost is not None
+        after = settle(
+            db,
+            cred,
+            reservation_id=reservation_id,
+            request_id=request_id,
+            amount_nusd=cost if usage_known else reserved,
+            event_type="llm.response",
+            event_payload={
+                "choices": result.body.get("choices"),
+                "usage": result.body.get("usage"),
+                "usage_known": usage_known,
+                "actual_usd": nusd_to_usd(cost if usage_known else reserved),
+                "latency_ms": result.latency_ms,
+            },
+        )
+        response = JSONResponse(result.body)
+        response.headers["x-fishbowl-remaining-usd"] = f"{nusd_to_usd(after.remaining_nusd):.9f}"
+        return response
+
+    # Failure. A 4xx error response is the provider refusing the request, so nothing
+    # was charged. Anything else (5xx, timeout, broken response) may have been
+    # charged: settle the full reservation to stay on the safe side.
+    refused = result.error is None and 400 <= result.status_code < 500
+    charged = 0 if refused else reserved
+    settle(
+        db,
+        cred,
+        reservation_id=reservation_id,
+        request_id=request_id,
+        amount_nusd=charged,
+        event_type="llm.error",
+        event_payload={
+            "status_code": result.status_code,
+            "error": result.error or _provider_error_message(result.body),
+            "charged_usd": nusd_to_usd(charged),
+            "assumed_charged": not refused,
+            "latency_ms": result.latency_ms,
+        },
+    )
+    if refused:
+        return JSONResponse(result.body, status_code=result.status_code)
+    return _error(502, result.error or "provider error", "provider_error")
+
+
+def _validate(body: Any) -> str | None:
+    if not isinstance(body, dict):
+        return "request body must be a JSON object"
+    if not isinstance(body.get("model"), str):
+        return "'model' is required"
+    messages = body.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return "'messages' must be a non-empty list"
+    if body.get("stream"):
+        return "streaming is not supported by the gateway yet"
+    if body.get("n") not in (None, 1):
+        return "only n=1 is supported"
+    for key in ("max_tokens", "max_completion_tokens"):
+        value = body.get(key)
+        if value is not None and (not isinstance(value, int) or value <= 0):
+            return f"'{key}' must be a positive integer"
+    return None
+
+
+def _loggable_messages(messages: Any) -> dict[str, Any]:
+    """The messages for the llm.request event, shortened if they would not fit."""
+    encoded = json.dumps(messages, ensure_ascii=False)
+    if len(encoded.encode("utf-8")) <= MAX_LOGGED_MESSAGES_BYTES:
+        return {"messages": messages}
+    tail, size = [], 0
+    for message in reversed(messages):
+        item = json.dumps(message, ensure_ascii=False)
+        if size + len(item.encode("utf-8")) > MAX_LOGGED_MESSAGES_BYTES // 2:
+            break
+        tail.insert(0, message)
+        size += len(item.encode("utf-8"))
+    return {
+        "messages": tail,
+        "messages_truncated": True,
+        "message_count": len(messages),
+        "messages_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
+    }
+
+
+def _provider_error_message(body: dict[str, Any] | None) -> str:
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        return str(body["error"].get("message", ""))[:500]
+    return ""
+
+
+def _error(status: int, message: str, error_type: str, code: str | None = None) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"message": message, "type": error_type, "code": code or error_type}},
+        status_code=status,
+    )
+
+
+def _reject(
+    db: sqlite3.Connection,
+    cred: Credential,
+    status: int,
+    reason: str,
+    message: str,
+    extra: dict[str, Any] | None = None,
+) -> JSONResponse:
+    record_rejection(db, cred, {"reason": reason, "message": message, **(extra or {})})
+    return _error(
+        status, message, "invalid_request_error" if status < 500 else "server_error", reason
+    )
+
+
+app = create_app()

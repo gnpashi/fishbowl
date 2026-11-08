@@ -1,0 +1,52 @@
+"""Provider and model configuration (providers.yaml)."""
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+DEFAULT_PROVIDERS_PATH = Path(__file__).resolve().parents[2] / "providers.yaml"
+
+
+class Provider(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["openai", "mock"]
+    base_url: str = ""
+    key_env: str = ""
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider: str
+    upstream: str
+    price_in_per_m: float = Field(ge=0)
+    price_in_cached_per_m: float = Field(ge=0)
+    price_out_per_m: float = Field(ge=0)
+    max_output: int = Field(gt=0)
+    prices_checked: str = ""
+
+
+class ProvidersConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    providers: dict[str, Provider]
+    models: dict[str, Model]
+
+    @model_validator(mode="after")
+    def _check_references(self) -> "ProvidersConfig":
+        for name, model in self.models.items():
+            if model.provider not in self.providers:
+                raise ValueError(f"model {name!r} uses unknown provider {model.provider!r}")
+            if model.price_in_cached_per_m > model.price_in_per_m:
+                raise ValueError(f"model {name!r}: cached input price exceeds input price")
+        for name, provider in self.providers.items():
+            if provider.kind == "openai" and not (provider.base_url and provider.key_env):
+                raise ValueError(f"provider {name!r} needs base_url and key_env")
+        return self
+
+
+def load_providers(path: str | os.PathLike[str] | None = None) -> ProvidersConfig:
+    target = path or os.environ.get("FISHBOWL_PROVIDERS") or DEFAULT_PROVIDERS_PATH
+    with open(target, encoding="utf-8") as fh:
+        return ProvidersConfig.model_validate(yaml.safe_load(fh))

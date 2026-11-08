@@ -1,0 +1,37 @@
+# Model providers and models available to agents through the gateway.
+#
+# Agents ask for a model by its lab name (the key under `models`); the gateway maps it
+# to the provider and the provider's own model name (`upstream`), and prices the call.
+# Prices are USD per million tokens. A run's snapshot records this file's contents.
+#
+# API keys are never written here: `key_env` names the environment variable the
+# gateway reads the key from (set in the VM's .env file).
+
+providers:
+  deepseek:
+    kind: openai            # OpenAI-compatible chat completions API
+    base_url: https://api.deepseek.com
+    key_env: DEEPSEEK_API_KEY
+  mock:
+    kind: mock              # in-process fake provider: no network, no cost to anyone
+    base_url: ""
+    key_env: ""
+
+models:
+  deepseek-flash:
+    provider: deepseek
+    upstream: deepseek-v4-flash    # TO VERIFY against GET https://api.deepseek.com/models
+    price_in_per_m: 0.14           # cache miss. TO VERIFY against the official pricing page
+    price_in_cached_per_m: 0.0028  # cache hit. TO VERIFY
+    price_out_per_m: 0.28
+    max_output: 8192               # our cap, not the provider's
+    prices_checked: "2026-11-07 (secondary sources)"
+
+  mock-model:
+    provider: mock
+    upstream: mock
+    price_in_per_m: 0.14
+    price_in_cached_per_m: 0.0028
+    price_out_per_m: 0.28
+    max_output: 8192
+    prices_checked: "n/a (mock)"

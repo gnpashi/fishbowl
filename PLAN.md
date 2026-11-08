@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stages 0–1 done (Nov 8, 2026). Next: stage 2 (model gateway with budget enforcement).
+**Status:** Stages 0–1 done (Nov 8, 2026). Stage 2 built and tested against a fake provider; the real DeepSeek call is pending on the server.
 
 ---
 
@@ -287,6 +287,7 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
 - **DoD:** a test that tries to update/delete an event and fails; a cursor-based read test.
 
 ### Stage 2 — Model Gateway with budget enforcement (medium) ★ critical
+> **Status (Nov 8, 2026):** built. `POST /v1/chat/completions`, `GET /v1/models`, `GET /self`; token auth (hash stored only); `providers.yaml` with an in-process `mock` provider; append-only reserve/settle ledger in integer nano-dollars; per-agent and per-run budgets; per-agent rate limit; `llm.*` and `budget.*` events. Input-token bound = prompt bytes (a token is never smaller than a byte), so the reservation covers the worst case in any language. Failure policy: provider 4xx = not charged, 5xx/timeout/broken response/missing usage = charged the full reservation. If a provider ever bills more than reserved, it is recorded as `overrun` and the agent's next calls are refused. 70 tests (concurrency included) pass repeatedly; Docker stack checked (key only in the gateway, `.env` not in the image). **Remaining for DoD:** the real call on the server (`lab/tools/smoke_llm.py`, see `infra/README.md` step 6).
 - **Deliverables:** `POST /v1/chat/completions`, token auth, `providers.yaml` (providers, models and prices), ledger (§4), `llm.*` and `budget.*` events, a mock provider for tests, a connection to one real provider.
 - **DoD:**
   - Concurrent load test against the mock: no budget overrun.

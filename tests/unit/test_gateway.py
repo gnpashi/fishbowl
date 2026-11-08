@@ -1,0 +1,427 @@
+import json
+import threading
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from lab.gateway.app import create_app
+from lab.gateway.config import load_providers
+from lab.store import connect, read_events
+from lab.store.budget import (
+    BudgetExceeded,
+    allocate_run_budget,
+    issue_credential,
+    lookup_credential,
+    reserve,
+    revoke_credential,
+    settle,
+    spend,
+)
+
+SECRET = "sk-test-SECRET-do-not-leak-123"
+
+
+class FakeDeepSeek:
+    """Stands in for api.deepseek.com behind httpx.MockTransport."""
+
+    def __init__(self):
+        self.requests = []
+        self.mode = "ok"
+        self.delay = 0.0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.requests.append({"headers": dict(request.headers), "body": body})
+        if self.delay:
+            time.sleep(self.delay)
+        if self.mode == "timeout":
+            raise httpx.ReadTimeout("timed out", request=request)
+        if self.mode == "500":
+            return httpx.Response(500, json={"error": {"message": "boom"}})
+        if self.mode == "400":
+            return httpx.Response(400, json={"error": {"message": "bad request"}})
+        if self.mode == "not_json":
+            return httpx.Response(200, text="<html>oops</html>")
+        if self.mode == "overbill":  # reports more than any request could use
+            prompt, completion = 10_000_000, body["max_tokens"]
+        else:  # realistic: ~4 bytes per token, at most max_tokens of output
+            prompt = len(json.dumps(body["messages"]).encode()) // 4 + 1
+            completion = min(200, body["max_tokens"])
+        hit = prompt * 6 // 10
+        usage = {
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": prompt + completion,
+            "prompt_cache_hit_tokens": hit,
+            "prompt_cache_miss_tokens": prompt - hit,
+        }
+        reply = {
+            "id": "c1",
+            "object": "chat.completion",
+            "model": body["model"],
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}],
+        }
+        if self.mode != "no_usage":
+            reply["usage"] = usage
+        return httpx.Response(200, json=reply)
+
+
+@pytest.fixture
+def upstream():
+    return FakeDeepSeek()
+
+
+@pytest.fixture
+def gateway(db_file, upstream, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", SECRET)
+    app = create_app(providers=load_providers(), transport=httpx.MockTransport(upstream))
+    with TestClient(app) as client:
+        yield client
+
+
+def make_agent(db_file, agent="agent-a", agent_budget=1.0, run_budget=1.0, run="run-1", **kw):
+    conn = connect(db_file)
+    if conn.execute("SELECT 1 FROM run_budgets WHERE run_id = ?", (run,)).fetchone() is None:
+        allocate_run_budget(conn, experiment_id="exp-1", run_id=run, budget_usd=run_budget)
+    kw.setdefault("allowed_models", ["deepseek-flash", "mock-model"])
+    token = issue_credential(conn, run_id=run, agent_id=agent, budget_usd=agent_budget, **kw)
+    conn.close()
+    return {"Authorization": f"Bearer {token}"}
+
+
+def chat(client, headers, model="deepseek-flash", content="hello", **extra):
+    body = {"model": model, "messages": [{"role": "user", "content": content}], **extra}
+    return client.post("/v1/chat/completions", json=body, headers=headers)
+
+
+def events(db_file, **filters):
+    conn = connect(db_file)
+    page = read_events(conn, limit=1000, **filters)
+    conn.close()
+    return page.events
+
+
+def types(db_file):
+    return [e.type for e in events(db_file, source="gateway")]
+
+
+def agent_spend(db_file, agent="agent-a", run="run-1"):
+    conn = connect(db_file)
+    result = spend(conn, run, agent)
+    conn.close()
+    return result
+
+
+# --- authentication ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        {"Authorization": "Bearer nope"},
+        {"Authorization": "Bearer fb_wrong"},
+        {"Authorization": "Basic x"},
+    ],
+)
+def test_requests_without_a_valid_token_are_rejected(gateway, headers):
+    assert chat(gateway, headers).status_code == 401
+    assert gateway.get("/self", headers=headers).status_code == 401
+
+
+def test_revoked_token_is_rejected(gateway, db_file):
+    headers = make_agent(db_file)
+    assert chat(gateway, headers, model="mock-model").status_code == 200
+    conn = connect(db_file)
+    revoke_credential(conn, run_id="run-1", agent_id="agent-a")
+    conn.close()
+    assert chat(gateway, headers, model="mock-model").status_code == 401
+
+
+def test_token_is_stored_only_as_a_hash(db_file):
+    headers = make_agent(db_file)
+    token = headers["Authorization"].split()[1]
+    raw = db_file.read_bytes()
+    assert token.encode() not in raw
+
+
+# --- a successful call ------------------------------------------------------
+
+
+def test_successful_call_is_reserved_settled_and_logged(gateway, db_file, upstream):
+    headers = make_agent(db_file)
+    response = chat(gateway, headers)
+    assert response.status_code == 200
+    assert response.json()["choices"][0]["message"]["content"] == "hi"
+
+    sent = upstream.requests[0]
+    assert sent["headers"]["authorization"] == f"Bearer {SECRET}"
+    assert sent["body"]["model"] == "deepseek-v4-flash"  # lab name mapped to upstream
+    assert sent["body"]["stream"] is False
+
+    assert types(db_file) == ["budget.reserved", "llm.request", "budget.settled", "llm.response"]
+    settled = next(e for e in events(db_file) if e.type == "budget.settled").payload
+    usage = next(e for e in events(db_file) if e.type == "llm.response").payload["usage"]
+    expected = (
+        usage["prompt_cache_miss_tokens"] * 0.14
+        + usage["prompt_cache_hit_tokens"] * 0.0028
+        + usage["completion_tokens"] * 0.28
+    ) / 1e6  # prices are USD per million tokens
+    assert settled["actual_usd"] == pytest.approx(expected, abs=1e-9)  # rounded up to 1 nUSD
+    assert settled["actual_usd"] < settled["reserved_usd"]
+    request_event = next(e for e in events(db_file) if e.type == "llm.request").payload
+    assert request_event["messages"] == [{"role": "user", "content": "hello"}]
+
+    s = agent_spend(db_file)
+    assert s.open_reserved_nusd == 0
+    remaining = float(response.headers["x-fishbowl-remaining-usd"])
+    assert remaining == pytest.approx(s.remaining_nusd / 1e9)
+
+
+def test_max_tokens_is_capped(gateway, db_file, upstream):
+    headers = make_agent(db_file, max_output_tokens=300)
+    chat(gateway, headers, max_tokens=100_000)
+    chat(gateway, headers, max_completion_tokens=50)
+    chat(gateway, headers)  # none requested: the gateway still sets one
+    sent = [r["body"] for r in upstream.requests]
+    assert [b["max_tokens"] for b in sent] == [300, 50, 300]
+    assert all("max_completion_tokens" not in b for b in sent)
+
+
+def test_mock_provider_needs_no_network(gateway, db_file, upstream):
+    headers = make_agent(db_file)
+    response = chat(gateway, headers, model="mock-model", content="ping")
+    assert response.status_code == 200
+    assert "ping" in response.json()["choices"][0]["message"]["content"]
+    assert upstream.requests == []
+
+
+def test_models_and_self(gateway, db_file):
+    headers = make_agent(db_file, allowed_models=["mock-model"], agent_budget=0.5)
+    assert [m["id"] for m in gateway.get("/v1/models", headers=headers).json()["data"]] == [
+        "mock-model"
+    ]
+    me = gateway.get("/self", headers=headers).json()
+    assert me["agent_id"] == "agent-a"
+    assert me["budget"]["budget_usd"] == 0.5
+
+
+# --- rejections -------------------------------------------------------------
+
+
+def test_model_not_allowed(gateway, db_file, upstream):
+    headers = make_agent(db_file, allowed_models=["mock-model"])
+    assert chat(gateway, headers, model="deepseek-flash").status_code == 403
+    assert chat(gateway, headers, model="gpt-9").status_code == 403
+    assert upstream.requests == []
+    rejected = [e.payload["reason"] for e in events(db_file, type="llm.rejected")]
+    assert rejected == ["model_not_allowed", "model_not_allowed"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"stream": True}, "streaming"),
+        ({"n": 2}, "n=1"),
+        ({"max_tokens": -5}, "positive integer"),
+    ],
+)
+def test_invalid_requests(gateway, db_file, upstream, extra, reason):
+    headers = make_agent(db_file)
+    response = chat(gateway, headers, **extra)
+    assert response.status_code == 400
+    assert reason in response.json()["error"]["message"]
+    assert upstream.requests == []
+
+
+def test_not_json_and_empty_messages(gateway, db_file):
+    headers = make_agent(db_file)
+    assert gateway.post("/v1/chat/completions", content=b"{", headers=headers).status_code == 400
+    body = {"model": "mock-model", "messages": []}
+    assert gateway.post("/v1/chat/completions", json=body, headers=headers).status_code == 400
+
+
+def test_missing_provider_key(db_file, monkeypatch):
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    app = create_app(providers=load_providers(), transport=httpx.MockTransport(FakeDeepSeek()))
+    with TestClient(app) as client:
+        headers = make_agent(db_file)
+        assert chat(client, headers).status_code == 503
+    assert agent_spend(db_file).committed_nusd == 0
+
+
+def test_agent_budget_exhausted(gateway, db_file, upstream):
+    # Enough for a few small calls, not for an 8192-token reservation.
+    headers = make_agent(db_file, agent_budget=0.0003)
+    ok = sum(chat(gateway, headers, max_tokens=100).status_code == 200 for _ in range(10))
+    assert 1 <= ok < 10
+    response = chat(gateway, headers, max_tokens=100)
+    assert response.status_code == 402
+    assert response.json()["error"]["code"] == "budget"
+    assert agent_spend(db_file).remaining_nusd >= 0
+    assert len(upstream.requests) == ok  # rejected calls never reach the provider
+
+
+def test_run_budget_is_shared_by_agents(gateway, db_file):
+    a = make_agent(db_file, agent="a", agent_budget=1.0, run_budget=0.0005)
+    b = make_agent(db_file, agent="b", agent_budget=1.0)
+    statuses = [chat(gateway, h, max_tokens=100).status_code for _ in range(10) for h in (a, b)]
+    assert 402 in statuses
+    rejection = next(e for e in events(db_file, type="llm.rejected"))
+    assert rejection.payload["scope"] == "run"
+    conn = connect(db_file)
+    assert spend(conn, "run-1").remaining_nusd >= 0
+    conn.close()
+
+
+def test_rate_limit(gateway, db_file):
+    headers = make_agent(db_file, rate_per_min=3)
+    statuses = [chat(gateway, headers, model="mock-model").status_code for _ in range(5)]
+    assert statuses == [200, 200, 200, 429, 429]
+
+
+# --- provider failures ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("mode", "status", "charged_full"),
+    [
+        ("500", 502, True),
+        ("timeout", 502, True),
+        ("not_json", 502, True),
+        ("400", 400, False),
+    ],
+)
+def test_provider_failures(gateway, db_file, upstream, mode, status, charged_full):
+    headers = make_agent(db_file)
+    upstream.mode = mode
+    response = chat(gateway, headers)
+    assert response.status_code == status
+    error = next(e for e in events(db_file) if e.type == "llm.error").payload
+    reserved = next(e for e in events(db_file) if e.type == "budget.reserved").payload
+    s = agent_spend(db_file)
+    assert s.open_reserved_nusd == 0
+    if charged_full:
+        assert error["assumed_charged"] is True
+        assert s.settled_nusd / 1e9 == pytest.approx(reserved["reserved_usd"])
+    else:
+        assert s.settled_nusd == 0
+
+
+def test_overbilling_is_recorded_and_blocks_further_calls(gateway, db_file, upstream):
+    """If a provider ever bills more than the reservation, the money is real: record it
+    as an overrun, and the agent's next calls are refused because its balance is gone."""
+    headers = make_agent(db_file, agent_budget=0.01)
+    upstream.mode = "overbill"
+    assert chat(gateway, headers, max_tokens=100).status_code == 200
+    settled = next(e for e in events(db_file) if e.type == "budget.settled").payload
+    assert settled["overrun"] is True
+    assert settled["actual_usd"] > settled["reserved_usd"]
+    assert agent_spend(db_file).remaining_nusd < 0
+    upstream.mode = "ok"
+    assert chat(gateway, headers, max_tokens=100).status_code == 402
+
+
+def test_missing_usage_is_charged_in_full(gateway, db_file, upstream):
+    headers = make_agent(db_file)
+    upstream.mode = "no_usage"
+    assert chat(gateway, headers).status_code == 200
+    response_event = next(e for e in events(db_file) if e.type == "llm.response").payload
+    reserved = next(e for e in events(db_file) if e.type == "budget.reserved").payload
+    assert response_event["usage_known"] is False
+    assert response_event["actual_usd"] == reserved["reserved_usd"]
+
+
+def test_api_key_never_leaks(gateway, db_file, upstream):
+    headers = make_agent(db_file)
+    seen = []
+    for mode in ("ok", "500", "400", "timeout", "not_json", "no_usage"):
+        upstream.mode = mode
+        seen.append(chat(gateway, headers).text)
+    seen.append(gateway.get("/self", headers=headers).text)
+    seen.append(gateway.get("/v1/models", headers=headers).text)
+    for text in seen:
+        assert SECRET not in text
+    for event in events(db_file):
+        assert SECRET not in json.dumps(event.to_dict())
+    assert SECRET.encode() not in db_file.read_bytes()
+
+
+# --- concurrency ------------------------------------------------------------
+
+
+def test_concurrent_calls_never_overspend(gateway, db_file, upstream):
+    """Many parallel calls against a small budget: committed spend stays within it."""
+    upstream.delay = 0.05  # keep calls in flight at the same time
+    headers = make_agent(db_file, agent_budget=0.002, run_budget=0.002, rate_per_min=1000)
+    statuses, lock = [], threading.Lock()
+
+    def worker():
+        # One client per thread, sharing the app started by the `gateway` fixture
+        # (no `with`: entering it would rerun startup/shutdown under the others).
+        client = TestClient(gateway.app)
+        for _ in range(5):
+            code = chat(client, headers, max_tokens=1000).status_code
+            with lock:
+                statuses.append(code)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert set(statuses) <= {200, 402}
+    assert 200 in statuses and 402 in statuses
+    s = agent_spend(db_file)
+    assert s.open_reserved_nusd == 0
+    assert s.committed_nusd <= s.budget_nusd
+
+
+def test_store_level_reservations_are_serialized(db_file):
+    """Direct reserve() from many threads: never more reserved than the budget."""
+    conn = connect(db_file)
+    allocate_run_budget(conn, experiment_id="e", run_id="r", budget_usd=1)
+    token = issue_credential(
+        conn, run_id="r", agent_id="a", budget_usd=0.001, allowed_models=["m"], rate_per_min=10**6
+    )
+    cred = lookup_credential(conn, token)
+    conn.close()
+    amount = 30_000  # nUSD; budget 1,000,000 nUSD -> at most 33 reservations
+    granted, refused, lock = [], [], threading.Lock()
+
+    def worker():
+        c = connect(db_file)
+        for _ in range(10):
+            try:
+                rid = reserve(c, cred, request_id="x", amount_nusd=amount, event_payload={})
+                with lock:
+                    granted.append(rid)
+            except BudgetExceeded:
+                with lock:
+                    refused.append(1)
+        c.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(granted) == 1_000_000 // amount == 33
+    assert len(refused) == 100 - 33
+
+    c = connect(db_file)
+    for rid in granted[:5]:  # settling for less frees budget for new reservations
+        settle(
+            c,
+            cred,
+            reservation_id=rid,
+            request_id="x",
+            amount_nusd=0,
+            event_type="llm.response",
+            event_payload={},
+        )
+    assert spend(c, "r", "a").remaining_nusd == 1_000_000 - 28 * amount
+    c.close()

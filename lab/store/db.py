@@ -6,6 +6,7 @@ the same settings (WAL, busy timeout, foreign keys).
 
 import os
 import sqlite3
+import time
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
@@ -27,10 +28,29 @@ def connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
     conn = sqlite3.connect(target, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
-    conn.execute("PRAGMA journal_mode = WAL")
+    _ensure_wal(conn)
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+def _ensure_wal(conn: sqlite3.Connection) -> None:
+    """Switch the database file to WAL mode (persistent, so this happens once per file).
+
+    SQLite does not apply busy_timeout to the journal-mode switch, so when several
+    processes open a brand-new database at once (e.g. admin and gateway starting
+    together), all but one get "database is locked". Retry for up to BUSY_TIMEOUT_MS.
+    """
+    deadline = time.monotonic() + BUSY_TIMEOUT_MS / 1000
+    while True:
+        try:
+            if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal":
+                return
+            conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
 
 
 def _migration_files() -> list[tuple[int, str, str]]:

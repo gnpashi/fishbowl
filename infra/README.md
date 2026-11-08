@@ -116,6 +116,28 @@ curl http://127.0.0.1:8000/health
 # {"status":"ok","service":"admin","version":"0.0.1"}
 ```
 
+## 6. Connect the model provider (stage 2)
+
+The provider key lives only in the VM, in a file that only the gateway container reads. Use a **dedicated key for the lab**, with a small balance on the account.
+
+Inside the VM:
+```bash
+cd ~/fishbowl
+cp .env.example .env
+chmod 600 .env
+nano .env                         # set DEEPSEEK_API_KEY=...
+docker compose up -d --build
+```
+
+Check the model name, then make one real call (costs a fraction of a cent):
+```bash
+docker compose exec gateway python -m lab.tools.smoke_llm --list-upstream-models
+docker compose exec gateway python -m lab.tools.smoke_llm --model deepseek-flash
+```
+The second command must end with `Smoke test passed.` If the first shows a different model name than `providers.yaml`, update `upstream:` there.
+
+`.env` is excluded from git and from the Docker image. Copying the repo into the VM again (`scp -r`) does not overwrite it, because it does not exist on the server.
+
 ## Access from your own computer
 
 The Admin API is reachable only inside the VM. From your computer, through the server:

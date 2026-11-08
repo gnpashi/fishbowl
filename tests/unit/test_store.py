@@ -5,7 +5,10 @@ import threading
 import pytest
 
 from lab.store import InvalidEvent, append_event, connect, migrate, read_events
+from lab.store.db import _migration_files
 from lab.store.events import MAX_PAYLOAD_BYTES
+
+ALL_MIGRATIONS = [name for _, name, _ in _migration_files()]
 
 
 def add(db, n=1, **overrides):
@@ -25,7 +28,8 @@ def add(db, n=1, **overrides):
 
 def test_migrate_creates_schema_once(tmp_path):
     conn = connect(tmp_path / "x.db")
-    assert migrate(conn) == ["0001_events.sql"]
+    assert migrate(conn) == ALL_MIGRATIONS
+    assert ALL_MIGRATIONS[0] == "0001_events.sql"
     assert migrate(conn) == []
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"events", "schema_migrations"} <= tables
@@ -50,7 +54,7 @@ def test_concurrent_migrate_applies_once(tmp_path):
     for t in threads:
         t.join()
     assert errors == []
-    assert sorted(results, key=len) == [[], [], [], [], ["0001_events.sql"]]
+    assert sorted(results, key=len) == [[], [], [], [], ALL_MIGRATIONS]
 
 
 # --- append-only ------------------------------------------------------------

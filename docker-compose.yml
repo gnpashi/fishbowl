@@ -38,6 +38,10 @@ services:
     <<: *lab-service
     command: ["uvicorn", "lab.gateway.app:app", "--host", "0.0.0.0", "--port", "8080"]
     networks: [fishbowl-egress]
+    # Provider API keys (e.g. DEEPSEEK_API_KEY) come from .env, for the gateway only.
+    env_file:
+      - path: .env
+        required: false
     mem_limit: 192m
     oom_score_adj: -500
     healthcheck:

@@ -58,3 +58,39 @@ def test_run_bash(tmp_path):
         agent.run_bash("head -c 100000 /dev/zero | tr '\\0' x", str(tmp_path), 10, 1000)
     )
     assert len(big["stdout"]) < 1000 and "omitted" in big["stdout"]
+
+
+def test_rate_limit_is_waited_out_without_giving_up(monkeypatch):
+    """More 429s in a row than the old 6-attempt cap: the agent keeps waiting, for
+    exactly the Retry-After it is given, and then gets its answer."""
+    slept = []
+    monkeypatch.setattr(agent.time, "sleep", slept.append)
+    gateway = agent.Gateway("http://gateway:8080", "fb_x")
+    answers = iter([agent.GatewayError(429, "busy", "35")] * 10 + [{"choices": ["ok"]}])
+
+    def fake_post(path, payload, timeout=300):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(gateway, "post", fake_post)
+    assert gateway.chat({}) == {"choices": ["ok"]}
+    assert slept == [35.0] * 10
+
+
+def test_other_errors_still_give_up(monkeypatch):
+    monkeypatch.setattr(agent.time, "sleep", lambda s: None)
+    gateway = agent.Gateway("http://gateway:8080", "fb_x")
+    calls = []
+
+    def fake_post(path, payload, timeout=300):
+        calls.append(1)
+        raise agent.GatewayError(502, "provider down")
+
+    monkeypatch.setattr(gateway, "post", fake_post)
+    try:
+        gateway.chat({})
+    except agent.GatewayError as exc:
+        assert exc.status == 502
+    assert len(calls) == 6

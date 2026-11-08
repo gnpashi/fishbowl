@@ -48,7 +48,9 @@ class BudgetExceeded(BudgetError):
 
 
 class RateLimited(BudgetError):
-    pass
+    def __init__(self, message: str, retry_after_s: int):
+        super().__init__(message)
+        self.retry_after_s = retry_after_s
 
 
 @dataclass(frozen=True)
@@ -292,13 +294,19 @@ def reserve(
     now_ms = int(time.time() * 1000)
     conn.execute("BEGIN IMMEDIATE")
     try:
-        recent = conn.execute(
-            "SELECT COUNT(*) FROM budget_ledger WHERE run_id = ? AND agent_id = ?"
-            " AND kind = 'reserve' AND created_ms > ?",
+        window = conn.execute(
+            "SELECT created_ms FROM budget_ledger WHERE run_id = ? AND agent_id = ?"
+            " AND kind = 'reserve' AND created_ms > ? ORDER BY created_ms",
             (cred.run_id, cred.agent_id, now_ms - 60_000),
-        ).fetchone()[0]
-        if recent >= cred.rate_per_min:
-            raise RateLimited(f"rate limit: {cred.rate_per_min} calls per minute")
+        ).fetchall()
+        if len(window) >= cred.rate_per_min:
+            # A slot frees when the oldest call that still counts leaves the 60 s window.
+            frees_at = window[len(window) - cred.rate_per_min][0] + 60_000
+            retry_after = max(1, -(-(frees_at - now_ms) // 1000))  # ceil, seconds
+            raise RateLimited(
+                f"rate limit: {cred.rate_per_min} calls per minute; retry in {retry_after}s",
+                retry_after,
+            )
         for scope, current in (
             ("agent", spend(conn, cred.run_id, cred.agent_id)),
             ("run", spend(conn, cred.run_id)),

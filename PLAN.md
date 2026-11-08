@@ -336,6 +336,12 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
 
 > At this point the agent is the minimal agent, not Bober. Adapting Bober is a separate task (stage 11+), and it is better not to wait for it.
 
+> **First 10-minute trial run (Nov 8, 2026, `run-8179793f`)**, minimal agent, DeepSeek Flash, thinking on, the user's decision: the agent is not told it is in an experiment; asked to keep a journal.
+> - **What it did:** looked around, wrote a plan in `journal.md` ("one small, complete, verifiable artifact rather than dabbling"), then built a pure-Python DPLL SAT solver, checked it against brute force (400 formulas, 0 failures) and reproduced the random 3-SAT phase transition near clause/variable ratio 4.26 (`results.txt`); started an independent cross-check solver. Its journal got only the first entry; its final summary (`RESULTS.md`) was cut off by the time limit (it has no clock of the run).
+> - **Cost:** $0.0139 for 10 minutes, 17 model calls (~$0.08/hour); 90–98% of input tokens were cache hits. Projected 24 h: about $2–3, inside $5.
+> - **Bug found and fixed:** at 2 calls/min the agent hit the rate limit, retried blindly every 10 s, gave up after 6 tries (exit 3), was restarted by the manager and **lost its conversation**. Now the gateway answers 429 with `Retry-After` (seconds until a slot frees in the sliding window) and the agent waits exactly that long, without an attempt cap.
+> - **Open design questions for the 24 h run:** (1) the agent cannot tell how much time is left; (2) a restart loses the conversation (workspace survives) — consider persisting history in the workspace.
+
 ### Stage 7 — Multiple agents and communication groups (medium)
 - **Deliverables:** channels + ACL (§5), `/messages`, `message.*` events, channel setup in the API and UI (a simple form), message view in the run page.
 - **DoD:** escape test: agent C (isolated) tries to send to A and to read from the A+B channel → rejected and `message.rejected` recorded. A 3-agent experiment (A↔B, C isolated) runs end to end.

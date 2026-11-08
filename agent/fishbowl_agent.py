@@ -101,10 +101,11 @@ TOOLS = [
 
 
 class GatewayError(Exception):
-    def __init__(self, status: int, body: str):
+    def __init__(self, status: int, body: str, retry_after: str | None = None):
         super().__init__(f"HTTP {status}: {body[:300]}")
         self.status = status
         self.body = body
+        self.retry_after = retry_after
 
 
 class Gateway:
@@ -123,29 +124,41 @@ class Gateway:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read() or b"{}")
         except urllib.error.HTTPError as exc:
-            raise GatewayError(exc.code, exc.read().decode(errors="replace")) from exc
+            body = exc.read().decode(errors="replace")
+            raise GatewayError(exc.code, body, exc.headers.get("Retry-After")) from exc
 
     def chat(self, payload: dict) -> dict:
-        """POST /v1/chat/completions with retries for transient failures."""
+        """POST /v1/chat/completions with retries for transient failures.
+
+        A rate limit (429) is waited out as long as it takes, for exactly the time the
+        gateway says (Retry-After): waiting costs nothing, and the lab ends the run when
+        its time is up. Other transient errors get a few retries with backoff.
+        """
         delay = 2.0
-        for attempt in range(6):
+        attempt = 0
+        while True:
             try:
                 return self.post("/v1/chat/completions", payload)
             except GatewayError as exc:
-                if exc.status == 429:  # rate limit: wait for the window to move
-                    time.sleep(10)
+                if exc.status == 429:
+                    try:
+                        wait = float(exc.retry_after) if exc.retry_after else 10.0
+                    except ValueError:
+                        wait = 10.0
+                    time.sleep(min(max(wait, 1.0), 120.0))
                     continue
-                if exc.status in (502, 503) and attempt < 5:
+                attempt += 1
+                if exc.status in (502, 503) and attempt < 6:
                     time.sleep(delay)
                     delay *= 2
                     continue
                 raise
             except (urllib.error.URLError, TimeoutError, ConnectionError):
-                if attempt == 5:
+                attempt += 1
+                if attempt >= 6:
                     raise
                 time.sleep(delay)
                 delay *= 2
-        raise GatewayError(429, "still rate limited")
 
     def report(self, kind: str, data: dict) -> None:
         try:

@@ -436,3 +436,25 @@ def test_store_level_reservations_are_serialized(db_file):
         )
     assert spend(c, "r", "a").remaining_nusd == 1_000_000 - 28 * amount
     c.close()
+
+
+def test_rate_limit_says_when_to_retry(gateway, db_file, monkeypatch):
+    """The first run of milestone A crashed: the agent guessed how long to wait for a
+    rate limit, gave up after a minute and lost its memory on restart. The gateway now
+    says exactly how long to wait."""
+    import lab.store.budget as budget_module
+
+    now = [1_700_000_000.0]
+    monkeypatch.setattr(budget_module.time, "time", lambda: now[0])
+    headers = make_agent(db_file, rate_per_min=2)
+    assert chat(gateway, headers, model="mock-model").status_code == 200  # t = 0
+    now[0] += 20
+    assert chat(gateway, headers, model="mock-model").status_code == 200  # t = 20
+    now[0] += 5
+    refused = chat(gateway, headers, model="mock-model")  # t = 25: two calls in the window
+    assert refused.status_code == 429
+    assert refused.headers["Retry-After"] == "35"  # the t = 0 call leaves the window at 60
+    rejection = [e for e in events(db_file) if e.type == "llm.rejected"][-1]
+    assert rejection.payload["retry_after_s"] == 35
+    now[0] += 35
+    assert chat(gateway, headers, model="mock-model").status_code == 200

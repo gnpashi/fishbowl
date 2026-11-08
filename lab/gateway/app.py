@@ -211,7 +211,11 @@ def _complete(
             },
         )
     except RateLimited as exc:
-        return _reject(db, cred, 429, "rate", str(exc))
+        response = _reject(
+            db, cred, 429, "rate", str(exc), extra={"retry_after_s": exc.retry_after_s}
+        )
+        response.headers["Retry-After"] = str(exc.retry_after_s)
+        return response
     except BudgetExceeded as exc:
         return _reject(
             db,

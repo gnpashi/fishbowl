@@ -54,7 +54,7 @@ SSHCONFIG
 chmod 600 ~/.ssh/config
 git clone git@github-fishbowl:gnpashi/fishbowl.git
 cd fishbowl
-git checkout ccr-cbd6c7a4-1hpvpg     # the branch the work is on, until it is merged
+git checkout main
 ```
 Later updates: `git pull`.
 

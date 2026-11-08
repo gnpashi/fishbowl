@@ -30,5 +30,6 @@ Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan:
 - `docker compose up -d --build` — run the stack (inside the lab VM)
 
 ## Rules for changes
+- Work on `main` (the user's decision, Nov 8, 2026). Check CI after every push.
 - Any change to the runner, gateway, networks or `infra/` → run `uv run pytest tests/escape` here, and `python -m lab.tools.escape_check` in the VM (the disk-quota check only runs there).
 - Hardware is small (lab VM: 3 vCPU, 2.5GB RAM). No Postgres, Redis or other heavy services.

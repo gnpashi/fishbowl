@@ -26,6 +26,11 @@ else
         echo "Missing $DEV: the Docker data disk is not attached to this VM." >&2
         exit 1
     fi
+    if ! command -v mkfs.xfs >/dev/null; then
+        # VMs created before xfsprogs was in cloud-init's package list lack it.
+        echo "==> Installing xfsprogs"
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -q xfsprogs
+    fi
     if ! blkid -o value -s TYPE "$DEV" 2>/dev/null | grep -qx xfs; then
         echo "==> Formatting $DEV as XFS"
         mkfs.xfs -f -L "$LABEL" "$DEV"

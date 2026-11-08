@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -42,6 +43,8 @@ TICK_SECONDS = 2.0
 SAMPLE_EVERY_SECONDS = 60.0
 STOP_GRACE_SECONDS = 10
 BUDGET_STOP_FRACTION = 0.01  # stop a run when less than 1% of its budget is left
+
+CHANNEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 
 TRANSITIONS = {
     "queued": {"starting", "finished"},
@@ -184,8 +187,17 @@ class Manager:
     # --- experiments ---------------------------------------------------------------
 
     def create_experiment(
-        self, name: str, agents: list[dict[str, str]], duration_s: int, budget_usd: float
+        self,
+        name: str,
+        agents: list[dict[str, str]],
+        duration_s: int,
+        budget_usd: float,
+        channels: list[dict[str, Any]] | None = None,
+        dm_policy: str = "shared_channel",
     ) -> dict[str, Any]:
+        """`channels`: [{"name", "members": [agent ids]}]. No channels = isolated agents.
+        `dm_policy`: "shared_channel" (direct messages between agents sharing a channel)
+        or "none". The gateway enforces both."""
         if not agents:
             raise ManagerError("an experiment needs at least one agent", 422)
         if len(agents) > self.max_agents:
@@ -203,8 +215,36 @@ class Manager:
                     f"agent id {agent['agent_id']!r} must match {ID_PATTERN.pattern}", 422
                 )
             self.get_spec(agent["spec_id"])  # must exist
+        channels = channels or []
+        if dm_policy not in ("shared_channel", "none"):
+            raise ManagerError("dm_policy must be 'shared_channel' or 'none'", 422)
+        names = [c.get("name") for c in channels]
+        if len(set(names)) != len(names):
+            raise ManagerError("channel names must be unique", 422)
+        for channel in channels:
+            if not isinstance(channel.get("name"), str) or not CHANNEL_PATTERN.match(
+                channel["name"]
+            ):
+                raise ManagerError(
+                    f"channel name {channel.get('name')!r} must match {CHANNEL_PATTERN.pattern}",
+                    422,
+                )
+            members = channel.get("members") or []
+            unknown = set(members) - set(ids)
+            if unknown or len(members) < 2 or len(set(members)) != len(members):
+                raise ManagerError(
+                    f"channel {channel['name']!r} needs 2+ distinct agents of this experiment"
+                    + (f" (unknown: {sorted(unknown)})" if unknown else ""),
+                    422,
+                )
         experiment_id = _new_id("exp")
-        config = {"agents": agents, "duration_s": duration_s, "budget_usd": budget_usd}
+        config = {
+            "agents": agents,
+            "duration_s": duration_s,
+            "budget_usd": budget_usd,
+            "channels": [{"name": c["name"], "members": list(c["members"])} for c in channels],
+            "dm_policy": dm_policy,
+        }
         conn = self._db()
         try:
             conn.execute(

@@ -54,6 +54,14 @@ try {
   }));
   check(Object.values(counts).every((n) => n === 0), `no elements created from data ${JSON.stringify(counts)}`);
 
+  // Messages tab: sent and refused, agent text shown literally
+  await page.click("button:has-text('Messages')");
+  await page.waitForSelector("table.messages", { timeout: 5000 });
+  const messagesText = await page.textContent("table.messages");
+  check(messagesText.includes(injections.message), "Messages tab shows the message text literally");
+  check(messagesText.includes("refused: no_shared_channel"), "Messages tab shows the refused attempt");
+  check((await page.locator("table.messages tr.rejected").count()) === 1, "refused attempt is marked");
+
   // Events tab, live updates
   await page.click("button:has-text('Events')");
   await page.waitForSelector("table.events tbody tr", { timeout: 5000 });
@@ -96,6 +104,8 @@ try {
   await page.fill("#f-budget", "0.5");
   await page.fill("#f-duration", "30");
   await page.selectOption("#f-duration_unit", "60");  // 30 minutes
+  await page.fill("#f-agents", "2");
+  await page.selectOption("#f-comm", "all");
   await page.check("#f-show_time_left");
   await page.click("form.new-run button[type=submit]");
   await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
@@ -106,7 +116,8 @@ try {
     const exp = await (await fetch(`/api/experiments/${run.experiment_id}`)).json();
     const spec = await (await fetch(`/api/agent-specs/${exp.config.agents[0].spec_id}`)).json();
     return { state: run.state, name: exp.name, duration: exp.config.duration_s,
-             budget: exp.config.budget_usd, spec: spec.config };
+             budget: exp.config.budget_usd, spec: spec.config, channels: exp.config.channels,
+             dm: exp.config.dm_policy };
   });
   check(created.name === "from the ui" && created.duration === 1800 && created.budget === 0.5,
         `New run: experiment created (${JSON.stringify({ name: created.name, d: created.duration, b: created.budget })})`);
@@ -115,6 +126,9 @@ try {
         created.spec.max_history_chars === 60000 && created.spec.show_time_left === true &&
         created.spec.allow_finish === true,
         "New run: agent spec carries the form's values and the long-run defaults");
+
+  check(JSON.stringify(created.channels) === JSON.stringify([{ name: "all", members: ["agent-1", "agent-2"] }])
+        && created.dm === "shared_channel", `New run: one channel for all agents (${JSON.stringify(created.channels)})`);
 
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
 } catch (err) {

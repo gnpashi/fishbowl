@@ -24,6 +24,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from lab import __version__
+from lab.gateway import messages
 from lab.gateway.config import ProvidersConfig, load_providers
 from lab.gateway.pricing import actual_nusd, input_tokens_upper_bound, reservation_nusd
 from lab.gateway.providers import call_provider
@@ -117,7 +118,23 @@ def create_app(
             "max_output_tokens": cred.max_output_tokens,
             "rate_per_min": cred.rate_per_min,
             "budget": spend(db, cred.run_id, cred.agent_id).to_dict(),
+            **messages.membership(db, cred).to_dict(),
         }
+
+    @app.post("/messages")
+    async def send_message(request: Request, cred: Auth, db: Db):
+        """Post to a channel ({"channel", "text"}) or to one agent ({"to", "text"})."""
+        if isinstance(cred, JSONResponse):
+            return cred
+        raw = await request.body()
+        return await run_in_threadpool(_send_message, db, cred, raw)
+
+    @app.get("/messages")
+    def read_messages(cred: Auth, db: Db, since: int = 0):
+        """Messages for this agent after `since` (its channels and direct messages)."""
+        if isinstance(cred, JSONResponse):
+            return cred
+        return messages.read(db, cred, max(0, since))
 
     @app.post("/report")
     async def report(request: Request, cred: Auth, db: Db):
@@ -273,6 +290,21 @@ def _complete(
     if refused:
         return JSONResponse(result.body, status_code=result.status_code)
     return _error(502, result.error or "provider error", "provider_error")
+
+
+def _send_message(db: sqlite3.Connection, cred: Credential, raw: bytes) -> JSONResponse:
+    run = db.execute("SELECT state FROM runs WHERE id = ?", (cred.run_id,)).fetchone()
+    if run is not None and run["state"] not in ("starting", "running"):
+        return _error(503, f"the run is {run['state']}", "server_error", "run_not_running")
+    try:
+        body = json.loads(raw) if len(raw) <= 2 * messages.MAX_TEXT_CHARS * 4 else None
+    except ValueError:
+        body = None
+    try:
+        sent = messages.send(db, cred, body if isinstance(body, dict) else {})
+    except messages.MessageRefused as exc:
+        return _error(exc.status, str(exc), "invalid_request_error", exc.reason)
+    return JSONResponse(sent)
 
 
 def _record_report(db: sqlite3.Connection, cred: Credential, raw: bytes) -> JSONResponse:

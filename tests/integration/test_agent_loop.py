@@ -342,3 +342,90 @@ def test_with_finish_by_default(live_gateway, db_file, tmp_path):
     done = run_agent(url, credential(db_file), tmp_path)
     assert done.returncode == 0
     assert "finish" in [t["function"]["name"] for t in upstream.requests[0]["tools"]]
+
+
+def test_two_agents_talk_and_sleep_wakes_on_a_message(live_gateway, db_file, tmp_path):
+    """A posts on #team; B, sleeping for a minute, wakes early, sees the message in its
+    conversation and finishes. Real agent processes, a manager-created run."""
+    from lab.admin.manager import Manager
+    from tests.fakes import FakeRunner
+
+    runner = FakeRunner()
+    manager = Manager(runner, db_path=db_file)
+    spec = manager.create_spec("w", {"goal": "talk", "model": "deepseek-flash"})["id"]
+    exp = manager.create_experiment(
+        "pair", [{"agent_id": a, "spec_id": spec} for a in ("agent-a", "agent-b")], 600, 1.0,
+        channels=[{"name": "team", "members": ["agent-a", "agent-b"]}],
+    )  # fmt: skip
+    run_id = manager.create_run(exp["id"])["id"]
+    manager.tick()
+
+    def script(body):
+        goal = body["messages"][1]["content"]
+        turn = sum(1 for m in body["messages"] if m["role"] == "assistant")
+        if "You are agent-a." in goal:
+            if turn == 0:
+                time.sleep(3)  # let B fall asleep first
+                return tool_call("send_message", {"channel": "team", "text": "hello from a"})
+            return tool_call("finish", {"summary": "said hello"}, call_id="c2")
+        if turn == 0:
+            return tool_call("sleep", {"seconds": 60})
+        return tool_call("finish", {"summary": "heard a"}, call_id="c2")
+
+    upstream = ScriptedDeepSeek([script])
+    url = live_gateway(upstream)
+    results = {}
+
+    def run(agent_id):
+        workspace = tmp_path / agent_id
+        workspace.mkdir()
+        env = {
+            "PATH": os.environ["PATH"],
+            "LAB_URL": url,
+            "LAB_TOKEN": runner.token(run_id, agent_id),
+            "LAB_AGENT_ID": agent_id,
+            "LAB_WORKSPACE": str(workspace),
+            "LAB_STATE_DIR": str(workspace / ".agent-state"),
+            "LAB_TASK_JSON": json.dumps({"goal": "Work with the others."}),
+        }
+        started = time.monotonic()
+        done = subprocess.run([sys.executable, str(AGENT)], env=env, capture_output=True,
+                              text=True, timeout=90)  # fmt: skip
+        results[agent_id] = (done, time.monotonic() - started)
+
+    threads = [threading.Thread(target=run, args=(a,)) for a in ("agent-a", "agent-b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    for agent_id, (done, _) in results.items():
+        assert done.returncode == 0, f"{agent_id}: {done.stdout}{done.stderr}"
+    assert results["agent-b"][1] < 30  # woke early instead of sleeping 60 s
+
+    b_requests = [r for r in upstream.requests if "You are agent-b." in r["messages"][1]["content"]]
+    goal = b_requests[0]["messages"][1]["content"]
+    assert "#team (agent-a, agent-b)" in goal and "send_message" in json.dumps(
+        b_requests[0]["tools"]
+    )
+    later = b_requests[-1]["messages"]
+    slept = json.loads(next(m for m in later if m.get("tool_call_id") == "c1")["content"])
+    assert slept["woke_early"] and slept["slept_seconds"] < 60
+    assert any("[#team] agent-a: hello from a" in str(m.get("content")) for m in later)
+
+    conn = connect(db_file)
+    sent = read_events(conn, run_id=run_id, type="message.sent").events
+    read = read_events(conn, run_id=run_id, type="message.read").events
+    conn.close()
+    assert [(e.agent_id, e.payload["text"]) for e in sent] == [("agent-a", "hello from a")]
+    assert [e.agent_id for e in read] == ["agent-b"]
+
+
+def test_agent_without_channels_gets_no_message_tool(live_gateway, db_file, tmp_path):
+    upstream = ScriptedDeepSeek([lambda b: tool_call("finish", {"summary": "ok"})])
+    url = live_gateway(upstream)
+    done = run_agent(url, credential(db_file), tmp_path)
+    assert done.returncode == 0
+    names = [t["function"]["name"] for t in upstream.requests[0]["tools"]]
+    assert "send_message" not in names
+    assert "You can talk to" not in upstream.requests[0]["messages"][1]["content"]

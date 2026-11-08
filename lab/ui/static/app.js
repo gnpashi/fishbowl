@@ -166,6 +166,15 @@ async function newRunView() {
         el("select", { name: "duration_unit", id: "f-duration_unit", "aria-label": "Duration unit" },
           [["1", "seconds"], ["60", "minutes"], ["3600", "hours"]].map(([value, label]) =>
             el("option", { value, selected: value === d.duration_unit }, label)))))),
+    el("div", { class: "row" },
+      field("Communication", null, el("select", { name: "comm", id: "f-comm" },
+        [["none", "None: every agent alone"], ["all", "One channel for all agents"],
+         ["custom", "Custom channels (below)"]].map(([value, label]) => el("option", { value }, label))))),
+    field("Custom channels", "(one per line: name: agent-1, agent-2)",
+      el("textarea", { name: "channels", id: "f-channels", placeholder: "pair: agent-1, agent-2" })),
+    el("label", { class: "check" },
+      el("input", { type: "checkbox", name: "dm", id: "f-dm", checked: true }),
+      " Allow direct messages between agents that share a channel"),
     el("label", { class: "check" },
       el("input", { type: "checkbox", name: "show_time_left", id: "f-show_time_left" }),
       " Tell the agent how much time is left",
@@ -203,8 +212,17 @@ async function newRunView() {
       const json = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const spec = await api("/api/agent-specs", json({ name: v.name, config }));
       const agents = Array.from({ length: num("agents") }, (_, i) => ({ agent_id: `agent-${i + 1}`, spec_id: spec.id }));
+      let channels = [];
+      if (v.comm === "all" && agents.length > 1) channels = [{ name: "all", members: agents.map((a) => a.agent_id) }];
+      if (v.comm === "custom") {
+        channels = v.channels.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => {
+          const [name, members = ""] = line.split(":");
+          return { name: name.trim().replace(/^#/, ""), members: members.split(",").map((m) => m.trim()).filter(Boolean) };
+        });
+      }
       const experiment = await api("/api/experiments", json({
-        name: v.name, agents, duration_s: Math.max(1, Math.round(num("duration") * num("duration_unit"))), budget_usd: num("budget") }));
+        name: v.name, agents, duration_s: Math.max(1, Math.round(num("duration") * num("duration_unit"))),
+        budget_usd: num("budget"), channels, dm_policy: v.dm === "on" ? "shared_channel" : "none" }));
       const run = await api(`/api/experiments/${experiment.id}/runs`, { method: "POST" });
       location.hash = `#/runs/${run.id}`;
     } catch (err) {
@@ -315,10 +333,13 @@ async function runView(runId) {
 
   function renderBody() {
     const tabs = el("div", { class: "tabs" },
-      [["conversation", "Conversation"], ["events", `Events (${state.events.length})`]].map(([key, label]) =>
+      [["conversation", "Conversation"],
+       ["messages", `Messages (${state.events.filter((e) => e.type.startsWith("message.") && e.type !== "message.read").length})`],
+       ["events", `Events (${state.events.length})`]].map(([key, label]) =>
         el("button", { type: "button", class: state.tab === key ? "active" : "",
                        onclick: () => { state.tab = key; renderBody(); } }, label)));
-    body.replaceChildren(tabs, state.tab === "conversation" ? conversation() : eventsTable());
+    const view = { conversation, messages: messagesView, events: eventsTable }[state.tab] || conversation;
+    body.replaceChildren(tabs, view());
   }
 
   // Conversation: each model step of one agent, with its reasoning, its tool calls and
@@ -341,6 +362,9 @@ async function runView(runId) {
     let step = 0;
     for (const e of mine) {
       if (e.type === "llm.response") items.push(responseStep(e, ++step, results));
+      else if (e.type === "message.sent" && e.agent_id === state.agent) items.push(el("div", { class: "step report" },
+        el("div", { class: "head" }, el("span", {}, `sent to ${e.payload.channel ? "#" + e.payload.channel : e.payload.to}`), el("span", {}, clock(e.ts))),
+        el("div", { class: "content" }, e.payload.text)))
       else if (e.type === "agent.report") items.push(el("div", { class: "step report" },
         el("div", { class: "head" }, el("span", {}, `report · ${e.payload.kind}`), el("span", {}, clock(e.ts))),
         el("pre", {}, JSON.stringify(e.payload.data, null, 2))));
@@ -354,6 +378,34 @@ async function runView(runId) {
                el("div", { class: "content" }, typeof goal.content === "string" ? goal.content : JSON.stringify(goal.content)))
            : null,
       items.length ? items : el("div", { class: "empty" }, "No model calls yet."));
+  }
+
+  // Messages between agents, as the gateway recorded them: sent and refused.
+  function messagesView() {
+    const config = state.experiment ? state.experiment.config : {};
+    const channels = config.channels || [];
+    const rows = state.events.filter((e) => e.type === "message.sent" || e.type === "message.rejected")
+      .map((e) => {
+        const p = e.payload;
+        const target = p.channel ? `#${p.channel}` : p.to ? `→ ${p.to}` : "?";
+        const rejected = e.type === "message.rejected";
+        return el("tr", { class: rejected ? "rejected" : "" },
+          el("td", { class: "ts" }, clock(e.ts)),
+          el("td", {}, p.from || e.agent_id),
+          el("td", {}, target),
+          el("td", { class: "summary" }, rejected ? `refused: ${p.reason}` : p.text));
+      });
+    return el("div", {},
+      el("div", { class: "filters" },
+        channels.length
+          ? channels.map((c) => el("span", { class: "badge" }, `#${c.name}: ${c.members.join(", ")}`))
+          : el("span", { class: "muted" }, "No channels: every agent is isolated."),
+        el("span", { class: "muted" }, ` direct messages: ${config.dm_policy === "none" ? "off" : "between agents sharing a channel"}`)),
+      rows.length
+        ? el("table", { class: "events messages" },
+            el("thead", {}, el("tr", {}, ["Time", "From", "To", "Message"].map((h) => el("th", {}, h)))),
+            el("tbody", {}, rows))
+        : el("div", { class: "empty" }, "No messages."));
   }
 
   function responseStep(e, number, results) {

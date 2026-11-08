@@ -329,11 +329,18 @@ class ExperimentAgentIn(BaseModel):
     spec_id: str
 
 
+class ChannelIn(BaseModel):
+    name: str
+    members: list[str]
+
+
 class ExperimentIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     agents: list[ExperimentAgentIn] = Field(min_length=1)
     duration_s: int = Field(gt=0)
     budget_usd: float = Field(gt=0)
+    channels: list[ChannelIn] = Field(default_factory=list)
+    dm_policy: str = "shared_channel"
 
 
 @app.post("/api/agent-specs", status_code=201)
@@ -360,6 +367,8 @@ def create_experiment(body: ExperimentIn, manager: Mgr) -> dict[str, Any]:
         [a.model_dump() for a in body.agents],
         body.duration_s,
         body.budget_usd,
+        [c.model_dump() for c in body.channels],
+        body.dm_policy,
     )
 
 

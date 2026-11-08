@@ -84,6 +84,8 @@ form.new-run .with-unit { display: flex; gap: 6px; }
 form.new-run .with-unit input { flex: 2; }
 form.new-run .with-unit select { flex: 1; }
 form.new-run .actions { margin-top: 18px; display: flex; gap: 10px; align-items: center; }
+tr.rejected td { color: var(--bad); }
+.filters .badge { margin-right: 6px; }
 .card.warn { border-color: var(--bad); }
 .card.warn .value { color: var(--bad); }
 .error { color: var(--bad); }

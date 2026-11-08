@@ -29,6 +29,7 @@ INJECTIONS = {
     "command": "echo '<img src=x onerror=window.__xss=3>'",
     "stdout": "<b>bold?</b><img src=x onerror=window.__xss=4>\n",
     "reply": "Done <a href=javascript:window.__xss=5>click</a>",
+    "message": "team, look <img src=x onerror=window.__xss=6>",
 }
 
 
@@ -79,6 +80,11 @@ def _seed_conversation(db_file, run):
     _gateway_event(conn, run["id"], "llm.request",
                    {"_exp": exp, "model": "deepseek-flash", "max_tokens": 4096,
                     "messages": history, "reserved_usd": 0.001})  # fmt: skip
+    _gateway_event(conn, run["id"], "message.sent",
+                   {"_exp": exp, "message_id": 1, "from": "a", "channel": "team",
+                    "text": INJECTIONS["message"]})  # fmt: skip
+    refused = {"_exp": exp, "from": "a", "to": "zed", "reason": "no_shared_channel"}
+    _gateway_event(conn, run["id"], "message.rejected", refused)
     _gateway_event(conn, run["id"], "llm.response",
                    {"_exp": exp, "usage": usage, "actual_usd": 0.00005,
                     "choices": [{"message": {"role": "assistant", "content": INJECTIONS["reply"]},

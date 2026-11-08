@@ -7,7 +7,9 @@ library only, so the agent image needs nothing else.
 Tools offered to the model:
 - bash(command): run a shell command in /workspace (timeout, output truncated)
 - report(kind, text): send a progress/status note to the lab
-- sleep(seconds): wait without calling the model (waiting costs nothing)
+- sleep(seconds): wait without calling the model (waiting costs nothing); wakes up
+  early when a message arrives
+- send_message(channel | to, text): only when the run gives this agent channels
 - finish(summary): end the task
 
 Thinking mode stays on (the model's default). DeepSeek requires the reasoning of
@@ -19,6 +21,9 @@ The conversation is saved after every step (LAB_STATE_DIR, outside the workspace
 so if the agent crashes and the lab restarts its container, it carries on with its
 memory instead of starting over. If the task sets show_time_left, every tool result
 (and the opening message) says how much of the session is left (from ends_at).
+
+Messages from other agents are fetched before every model call and added to the
+conversation, so the agent never has to remember to check.
 
 Exit codes: 0 finished (or ran out of steps/budget, reported), 2 configuration or
 authentication problem, 3 gateway unreachable.
@@ -109,6 +114,25 @@ TOOLS = [
 ]
 
 
+SEND_MESSAGE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "send_message",
+        "description": "Send a message to a channel you belong to, or directly to one agent. "
+        "Give exactly one of channel or to.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "channel": {"type": "string", "description": "Channel name"},
+                "to": {"type": "string", "description": "Agent id, for a direct message"},
+                "text": {"type": "string"},
+            },
+            "required": ["text"],
+        },
+    },
+}
+
+
 class GatewayError(Exception):
     def __init__(self, status: int, body: str, retry_after: str | None = None):
         super().__init__(f"HTTP {status}: {body[:300]}")
@@ -168,6 +192,25 @@ class Gateway:
                     raise
                 time.sleep(delay)
                 delay *= 2
+
+    def get(self, path: str, timeout: float = 30) -> dict:
+        request = urllib.request.Request(
+            self.url + path, headers={"Authorization": f"Bearer {self.token}"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            raise GatewayError(exc.code, exc.read().decode(errors="replace")) from exc
+
+    def inbox(self, since: int) -> tuple[list[dict], int]:
+        """New messages for this agent; never raises (an empty inbox on failure)."""
+        try:
+            page = self.get(f"/messages?since={since}")
+            return page.get("messages", []), int(page.get("next_cursor", since))
+        except Exception as exc:
+            log(f"reading messages failed: {exc}")
+            return [], since
 
     def report(self, kind: str, data: dict) -> None:
         try:
@@ -317,10 +360,35 @@ def load_task() -> dict:
     return task
 
 
-def tools_for(task: dict) -> list[dict]:
-    if task["allow_finish"]:
-        return TOOLS
-    return [t for t in TOOLS if t["function"]["name"] != "finish"]
+def tools_for(task: dict, can_message: bool = False) -> list[dict]:
+    tools = (
+        TOOLS if task["allow_finish"] else [t for t in TOOLS if t["function"]["name"] != "finish"]
+    )
+    return tools + [SEND_MESSAGE_TOOL] if can_message else tools
+
+
+def format_inbox(messages: list[dict]) -> str:
+    lines = ["[New messages]"]
+    for m in messages:
+        where = f"#{m['channel']}" if m.get("channel") else "direct"
+        lines.append(f"[{where}] {m.get('from')}: {m.get('text')}")
+    return "\n".join(lines)
+
+
+def communication_note(agent_id: str, info: dict) -> str | None:
+    channels = info.get("channels") or []
+    if not channels:
+        return None
+    parts = [f"#{c['name']} ({', '.join(c['members'])})" for c in channels]
+    dm = (
+        "Direct messages are allowed with agents who share a channel with you."
+        if info.get("dm_policy", "shared_channel") == "shared_channel"
+        else "Direct messages are not allowed."
+    )
+    return (
+        f"[You are {agent_id}. You can talk to others in: {'; '.join(parts)}. {dm} "
+        "Use send_message. Messages sent to you appear here automatically.]"
+    )
 
 
 def main() -> int:
@@ -335,10 +403,21 @@ def main() -> int:
     workspace = os.environ.get("LAB_WORKSPACE", os.getcwd())
     gateway = Gateway(url, token)
 
+    try:
+        me = gateway.get("/self")
+    except Exception as exc:
+        log(f"could not read /self: {exc}")
+        me = {}
+    agent_id = os.environ.get("LAB_AGENT_ID") or me.get("agent_id") or "agent"
+    can_message = bool(me.get("channels"))
+    inbox_cursor = 0
+    pending: list[dict] = []  # messages fetched while sleeping, not yet shown
+
     saved = load_state()
     if saved:
         messages = saved["messages"]
         steps, idle, nudges = saved.get("steps", 0), saved.get("idle", 0), saved.get("nudges", 0)
+        inbox_cursor = saved.get("inbox_cursor", 0)
         messages.append({"role": "user", "content": (
             "[Your session was interrupted and has restarted. Your conversation was "
             "restored and your files are as you left them. Continue.]"
@@ -349,6 +428,9 @@ def main() -> int:
         left = time_left_text(task.get("ends_at")) if task.get("show_time_left") else None
         if left:
             goal = f"{goal}\n\n[Session time left: {left}]"
+        note = communication_note(agent_id, me)
+        if note:
+            goal = f"{goal}\n\n{note}"
         messages = [
             {"role": "system", "content": task["system_prompt"]},
             {"role": "user", "content": goal},
@@ -356,13 +438,23 @@ def main() -> int:
         idle, steps, nudges = 0, 0, 0
         gateway.report("status", {"state": "started", "model": task["model"]})
 
+    def state() -> dict:
+        return {"messages": messages, "steps": steps, "idle": idle, "nudges": nudges,
+                "inbox_cursor": inbox_cursor}  # fmt: skip
+
     while steps < task["max_steps"]:
+        if can_message:
+            new, inbox_cursor = gateway.inbox(inbox_cursor)
+            new = pending + new
+            pending = []
+            if new:
+                messages.append({"role": "user", "content": format_inbox(new)})
         messages = trim_history(messages, task["max_history_chars"])
-        save_state({"messages": messages, "steps": steps, "idle": idle, "nudges": nudges})
+        save_state(state())
         payload = {
             "model": task["model"],
             "messages": messages,
-            "tools": tools_for(task),
+            "tools": tools_for(task, can_message),
             "max_tokens": task["max_tokens"],
         }
         try:
@@ -453,8 +545,32 @@ def main() -> int:
                 seconds = max(1, min(wanted, int(task["max_sleep_s"])))
                 log(f"step {steps}: sleep {seconds}s")
                 gateway.report("status", {"state": "sleeping", "seconds": seconds})
-                time.sleep(seconds)
-                result = json.dumps({"slept_seconds": seconds})
+                slept, woke = 0, False
+                while slept < seconds:
+                    chunk = min(5, seconds - slept)
+                    time.sleep(chunk)
+                    slept += chunk
+                    if can_message:
+                        new, inbox_cursor = gateway.inbox(inbox_cursor)
+                        if new:
+                            pending.extend(new)
+                            woke = True
+                            break
+                outcome = {"slept_seconds": slept}
+                if woke:
+                    outcome["woke_early"] = "new messages arrived"
+                result = json.dumps(outcome)
+            elif name == "send_message" and can_message:
+                body = {"text": str(args.get("text", ""))}
+                if args.get("channel"):
+                    body["channel"] = str(args["channel"]).lstrip("#")
+                if args.get("to"):
+                    body["to"] = str(args["to"])
+                try:
+                    sent = gateway.post("/messages", body, timeout=30)
+                    result = json.dumps({"sent": True, "id": sent.get("id")})
+                except GatewayError as exc:
+                    result = json.dumps({"sent": False, "error": exc.body[:300]})
             elif name == "finish" and task["allow_finish"]:
                 summary = str(args.get("summary", ""))
                 log(f"step {steps}: finish: {summary[:200]}")
@@ -466,7 +582,7 @@ def main() -> int:
             messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
         # Save the finished step too (not only before the next call), so the last step
         # before any exit is kept.
-        save_state({"messages": messages, "steps": steps, "idle": idle, "nudges": nudges})
+        save_state(state())
 
     gateway.report("status", {"state": "max_steps", "steps": steps})
     log(f"stopped after {steps} steps")

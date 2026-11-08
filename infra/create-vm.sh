@@ -97,6 +97,10 @@ echo "==> Creating ${VM_DISK_GB}G disk $disk"
 qemu-img convert -O qcow2 "$IMAGE_FILE" "$disk"
 qemu-img resize "$disk" "${VM_DISK_GB}G"
 
+docker_disk="$IMAGE_DIR/$VM_NAME-docker.qcow2"
+echo "==> Creating ${VM_DOCKER_DISK_GB}G Docker data disk $docker_disk"
+qemu-img create -q -f qcow2 "$docker_disk" "${VM_DOCKER_DISK_GB}G"
+
 # --- cloud-init seed --------------------------------------------------------
 # The seed is attached as a read-only virtio disk, not a CD-ROM: the Ubuntu minimal
 # image does not see a SATA CD-ROM, so cloud-init would never find its config.
@@ -126,6 +130,7 @@ virt-install \
     --osinfo detect=on,require=off \
     --disk "path=$disk,format=qcow2,bus=virtio" \
     --disk "path=$seed_iso,device=disk,bus=virtio,format=raw,readonly=on" \
+    --disk "path=$docker_disk,format=qcow2,bus=virtio,serial=fishbowl-docker" \
     --network "network=$NET_NAME,model=virtio,mac=$VM_MAC" \
     --import \
     --graphics none \

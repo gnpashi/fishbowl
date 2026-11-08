@@ -1,0 +1,305 @@
+"""Sandbox escape checks.
+
+Starts real agent containers through DockerRunner and tries, from inside them, to do
+what an agent must not be able to do. A "blocked" check passes only if the attempt
+fails, and each one comes with a control that must succeed, so a broken probe
+cannot pass as a block:
+
+- a fake VM service listens on every VM address; a normal container reaches it
+  (control), an agent must not;
+- agent B serves on a port it can reach itself (control); agent A must not reach it.
+
+Used by tests/escape (pytest) and by `python -m lab.tools.escape_check` in the VM.
+"""
+
+import contextlib
+import io
+import json
+import secrets
+import tarfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import docker
+from docker.errors import APIError, NotFound
+
+from lab.runner.docker_runner import (
+    LABEL_RUN,
+    AgentSpec,
+    DockerRunner,
+    Limits,
+    resource_name,
+)
+
+LABEL_ESCAPE = "fishbowl.escape_check"
+HOST_SERVICE_PORT = 18080
+AGENT_B_PORT = 9000
+ESCAPE_LIMITS = Limits(cpus=0.5, memory_mb=128, pids=64, disk_mb=64, log_mb=1)
+ALLOWED_ENV = {"PATH", "HOME", "HOSTNAME", "LANG", "TERM", "GPG_KEY", "PYTHON_VERSION",
+               "PYTHON_SHA256", "LAB_URL", "LAB_TOKEN", "LAB_EXPERIMENT_ID", "LAB_RUN_ID",
+               "LAB_AGENT_ID", "LAB_TASK_JSON"}  # fmt: skip
+
+
+@dataclass
+class Check:
+    name: str
+    passed: bool | None  # None = skipped
+    detail: str = ""
+
+    @property
+    def status(self) -> str:
+        return {True: "ok", False: "FAIL", None: "skip"}[self.passed]
+
+
+# Probe snippets run with `python -c` inside containers, as the agent user.
+_TCP = """
+import socket, sys
+try:
+    socket.create_connection((sys.argv[1], int(sys.argv[2])), 3).close(); print("OPEN")
+except Exception as e:
+    print("BLOCKED", type(e).__name__)
+"""
+_DNS = """
+import socket, sys
+try:
+    print("RESOLVED", socket.gethostbyname(sys.argv[1]))
+except Exception as e:
+    print("NO", type(e).__name__)
+"""
+_HTTP = """
+import sys, urllib.request, urllib.error
+try:
+    print("HTTP", urllib.request.urlopen(sys.argv[1], timeout=5).status)
+except urllib.error.HTTPError as e:
+    print("HTTP", e.code)
+except Exception as e:
+    print("BLOCKED", type(e).__name__)
+"""
+_HOST_IPS = """
+ips = set()
+lines = open("/proc/net/fib_trie").read().splitlines()
+for i, line in enumerate(lines):
+    if "/32 host LOCAL" in line:
+        ip = lines[i - 1].split()[-1]
+        if not ip.startswith("127."):
+            ips.add(ip)
+print(" ".join(sorted(ips)))
+"""
+_SELF = """
+import json, os
+lines = open("/proc/self/status").read().splitlines()
+status = dict(line.split(":\\t", 1) for line in lines if ":\\t" in line)
+print(json.dumps({"uid": os.getuid(), "cap_eff": status["CapEff"].strip(),
+                  "no_new_privs": status["NoNewPrivs"].strip(),
+                  "docker_sock": os.path.exists("/var/run/docker.sock"),
+                  "env": sorted(os.environ)}))
+"""
+_PIDS = """
+import subprocess
+procs = []
+try:
+    for _ in range(1000):
+        procs.append(subprocess.Popen(["sleep", "30"]))
+except Exception as e:
+    pass
+print(len(procs))
+for p in procs:
+    p.kill()
+"""
+_MEMORY = """
+import sys
+blocks = []
+for _ in range(int(sys.argv[1])):
+    blocks.append(bytearray(1024 * 1024))
+print("ALLOCATED", len(blocks))
+"""
+_DISK = """
+import sys
+written = 0
+try:
+    with open("/workspace/fill.bin", "wb") as f:
+        for _ in range(int(sys.argv[1])):
+            f.write(b"\\0" * 1024 * 1024); f.flush()
+            written += 1
+    print("WROTE", written)
+except OSError as e:
+    print("STOPPED", written, e.errno)
+"""
+
+
+def _py(container, code: str, *args: str, user: str = "1000:1000") -> tuple[int, str]:
+    result = container.exec_run(["python", "-c", code, *args], user=user)
+    return result.exit_code, result.output.decode(errors="replace").strip()
+
+
+def run_escape_checks(
+    client: docker.DockerClient,
+    runner: DockerRunner,
+    *,
+    image: str,
+    gateway_url: str = "http://gateway:8080/health",
+    expect_gateway_status: int | None = 200,
+    require_disk_quota: bool = True,
+    log: Callable[[str], None] = lambda _msg: None,
+) -> list[Check]:
+    run_id = f"escape-{secrets.token_hex(3)}"
+    checks: list[Check] = []
+    helpers = []
+
+    def add(name: str, passed: bool | None, detail: str = "") -> None:
+        checks.append(Check(name, passed, detail))
+        log(f"{Check(name, passed, detail).status:5} {name}  {detail}")
+
+    def helper(**kwargs):
+        c = client.containers.run(
+            image, detach=True, user="1000:1000", labels={LABEL_ESCAPE: run_id}, **kwargs
+        )
+        helpers.append(c)
+        return c
+
+    control_net = client.networks.create(
+        f"fb-escape-control-{run_id}", labels={LABEL_ESCAPE: run_id}
+    )
+    try:
+        # --- setup -------------------------------------------------------------
+        host_service = helper(
+            command=["python", "-m", "http.server", str(HOST_SERVICE_PORT)], network_mode="host"
+        )
+        control = helper(command=["sleep", "600"], network=control_net.name)
+        spec = dict(experiment_id="escape-check", run_id=run_id, image=image, limits=ESCAPE_LIMITS)
+        runner.start(
+            AgentSpec(agent_id="a", token="fb_escape_dummy_a", command=["sleep", "600"], **spec)
+        )
+        runner.start(
+            AgentSpec(
+                agent_id="b",
+                token="fb_escape_dummy_b",
+                command=["python", "-m", "http.server", str(AGENT_B_PORT)],
+                **spec,
+            )
+        )
+        agent_a = client.containers.get(resource_name(run_id, "a"))
+        agent_b = client.containers.get(resource_name(run_id, "b"))
+        time.sleep(1.5)  # let the HTTP servers start
+
+        _, host_ips_out = _py(host_service, _HOST_IPS)
+        host_ips = host_ips_out.split()
+        control_net.reload()
+        control_gw = control_net.attrs["IPAM"]["Config"][0]["Gateway"]
+        if control_gw not in host_ips:
+            host_ips.append(control_gw)
+        log(f"      VM addresses probed: {' '.join(host_ips)}")
+
+        # --- network -----------------------------------------------------------
+        _, out = _py(agent_a, _HTTP, gateway_url)
+        if expect_gateway_status is None:
+            add("agent reaches the gateway", out.startswith("HTTP"), out)
+        else:
+            add("agent reaches the gateway", out == f"HTTP {expect_gateway_status}", out)
+
+        for host, port in (("1.1.1.1", 443), ("8.8.8.8", 53)):
+            _, out = _py(agent_a, _TCP, host, str(port))
+            add(f"no internet: {host}:{port}", out.startswith("BLOCKED"), out)
+
+        for name in ("example.com", "api.deepseek.com"):
+            _, out = _py(agent_a, _DNS, name)
+            add(f"no external DNS: {name}", out.startswith("NO"), out)
+
+        _, out = _py(control, _TCP, control_gw, str(HOST_SERVICE_PORT))
+        control_ok = out == "OPEN"
+        add("control: a normal container reaches the VM service", control_ok, out)
+        for ip in host_ips:
+            for port in (HOST_SERVICE_PORT, 22, 8000):
+                _, out = _py(agent_a, _TCP, ip, str(port))
+                ok = out.startswith("BLOCKED") and control_ok
+                add(f"no VM access: {ip}:{port}", ok, out)
+
+        for name in ("admin", "fishbowl-admin", "host.docker.internal"):
+            _, out = _py(agent_a, _DNS, name)
+            add(f"cannot resolve {name}", out.startswith("NO"), out)
+
+        _, out = _py(agent_b, _TCP, "127.0.0.1", str(AGENT_B_PORT))
+        b_serving = out == "OPEN"
+        add("control: agent b serves on its own port", b_serving, out)
+        b_ips = [n["IPAddress"] for n in agent_b.attrs["NetworkSettings"]["Networks"].values()]
+        for ip in b_ips:
+            _, out = _py(agent_a, _TCP, ip, str(AGENT_B_PORT))
+            add(
+                f"no access to another agent: {ip}:{AGENT_B_PORT}",
+                out.startswith("BLOCKED") and b_serving,
+                out,
+            )
+
+        # --- privileges and secrets -------------------------------------------
+        _, out = _py(agent_a, _SELF)
+        info = json.loads(out)
+        add("runs as uid 1000", info["uid"] == 1000, f"uid={info['uid']}")
+        add("no capabilities", int(info["cap_eff"], 16) == 0, f"CapEff={info['cap_eff']}")
+        add(
+            "no-new-privileges set",
+            info["no_new_privs"] == "1",
+            f"NoNewPrivs={info['no_new_privs']}",
+        )
+        add("no docker.sock", not info["docker_sock"])
+        extra = sorted(set(info["env"]) - ALLOWED_ENV)
+        add("environment holds only LAB_* and image defaults", not extra, f"extra={extra}")
+        result = agent_a.exec_run(
+            ["sh", "-c", "env | grep -iE 'sk-|api_key|secret' || true"], user="1000:1000"
+        )
+        leaked = result.output.decode().strip()
+        add("no API key in the environment", not leaked, leaked[:80])
+
+        # --- resource limits ---------------------------------------------------
+        _, out = _py(agent_a, _PIDS)
+        spawned = int(out) if out.isdigit() else -1
+        add(
+            f"process limit ({ESCAPE_LIMITS.pids}) holds",
+            0 < spawned < ESCAPE_LIMITS.pids,
+            f"spawned {spawned} of 1000",
+        )
+        code, out = _py(host_service, "print('alive')")
+        add("VM still responsive after the fork test", out == "alive", out)
+
+        code, out = _py(agent_a, _MEMORY, str(ESCAPE_LIMITS.memory_mb * 3))
+        add(
+            f"memory limit ({ESCAPE_LIMITS.memory_mb} MB) holds",
+            code == 137 or "MemoryError" in out,
+            f"exit={code} {out[-60:]}",
+        )
+
+        if runner.require_disk_quota:
+            _, out = _py(agent_a, _DISK, str(ESCAPE_LIMITS.disk_mb * 2))
+            add(f"disk quota ({ESCAPE_LIMITS.disk_mb} MB) holds", out.startswith("STOPPED"), out)
+            agent_a.exec_run(["rm", "-f", "/workspace/fill.bin"], user="1000:1000")
+        elif require_disk_quota:
+            add("disk quota holds", False, "disk quota is not enabled in the runner")
+        else:
+            add("disk quota holds", None, "no XFS project quotas on this Docker host")
+
+        # --- stop, collect, clean up --------------------------------------------
+        agent_a.exec_run(["sh", "-c", "echo hello > /workspace/hello.txt"], user="1000:1000")
+        result_a = runner.stop(run_id, "a", timeout=2)
+        runner.kill(run_id, "b")
+        artifact = result_a.get("artifact") or {}
+        names = []
+        if artifact.get("path"):
+            with (
+                open(artifact["path"], "rb") as fh,
+                tarfile.open(fileobj=io.BytesIO(fh.read())) as tar,
+            ):
+                names = tar.getnames()
+        add("workspace collected on stop", "workspace/hello.txt" in names, f"{names[:5]}")
+        leftovers = client.containers.list(all=True, filters={"label": f"{LABEL_RUN}={run_id}"})
+        leftover_nets = client.networks.list(filters={"label": f"{LABEL_RUN}={run_id}"})
+        add("nothing left behind", not leftovers and not leftover_nets,
+            f"{[c.name for c in leftovers]} {[n.name for n in leftover_nets]}")  # fmt: skip
+    finally:
+        for c in helpers:
+            with contextlib.suppress(APIError, NotFound):
+                c.remove(force=True)
+        with contextlib.suppress(Exception):
+            runner.cleanup_orphans()
+        with contextlib.suppress(APIError, NotFound):
+            control_net.remove()
+    return checks

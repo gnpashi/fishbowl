@@ -30,6 +30,8 @@ mkdir -p "$out"
 read -r -a dns_servers <<< "$VM_DNS"
 dns_list="$(printf '%s, ' "${dns_servers[@]}")"
 dns_list="${dns_list%, }"
+# vm-docker-disk.sh, indented for the YAML block below.
+docker_disk_script="$(sed 's/^/      /' "$HERE/vm-docker-disk.sh")"
 
 cat > "$out/meta-data" <<METADATA
 instance-id: $VM_NAME-$(date +%Y%m%d%H%M%S)
@@ -59,6 +61,12 @@ packages:
   - curl
   - ca-certificates
   - iputils-ping
+  - xfsprogs
+write_files:
+  - path: /usr/local/sbin/fishbowl-docker-disk
+    permissions: "0755"
+    content: |
+$docker_disk_script
 swap:
   filename: /swap.img
   size: 2G
@@ -66,6 +74,7 @@ swap:
 runcmd:
   - [usermod, -aG, docker, $VM_USER]
   - [systemctl, enable, --now, docker]
+  - [/usr/local/sbin/fishbowl-docker-disk]
 final_message: "Fishbowl lab VM ready after \$UPTIME seconds"
 USERDATA
 

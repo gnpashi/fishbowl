@@ -1,0 +1,398 @@
+"""Starts, stops and observes agent containers.
+
+Each agent gets:
+- its own internal Docker network, holding only the agent and the gateway (alias
+  `gateway`). The network is created with `inhibit_ipv4`, so the VM has no address
+  on it: without that, an agent could reach every service listening on the VM
+  (e.g. SSH) through the bridge address, even on an "internal" network.
+- a container running as uid 1000 with no capabilities, no-new-privileges, capped
+  memory (no swap), CPU, process count, disk (--storage-opt size) and log size.
+  Its environment holds only the LAB_* variables: never a provider key.
+
+Everything the runner creates carries the `fishbowl.managed` label, so leftovers
+from a crash can be found and removed. Each action is recorded as an event.
+"""
+
+import contextlib
+import hashlib
+import json
+import os
+import re
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+import docker
+from docker.errors import APIError, NotFound
+
+from lab.store import append_event, connect
+
+LABEL_MANAGED = "fishbowl.managed"
+LABEL_EXPERIMENT = "fishbowl.experiment_id"
+LABEL_RUN = "fishbowl.run_id"
+LABEL_AGENT = "fishbowl.agent_id"
+
+ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+AGENT_UID = "1000:1000"
+WORKSPACE = "/workspace"
+GATEWAY_ALIAS = "gateway"
+GATEWAY_PORT = 8080
+
+DEFAULT_GATEWAY_CONTAINER = os.environ.get("FISHBOWL_GATEWAY_CONTAINER", "fishbowl-gateway")
+DEFAULT_ARTIFACTS_DIR = os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")
+
+
+class RunnerError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Limits:
+    cpus: float = 0.75
+    memory_mb: int = 384
+    pids: int = 128
+    disk_mb: int = 1024
+    log_mb: int = 10
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    experiment_id: str
+    run_id: str
+    agent_id: str
+    image: str
+    token: str
+    task: dict[str, Any] = field(default_factory=dict)
+    limits: Limits = field(default_factory=Limits)
+    command: list[str] | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("experiment_id", "run_id", "agent_id"):
+            value = getattr(self, name)
+            if not ID_PATTERN.match(value):
+                raise RunnerError(f"{name} {value!r} must match {ID_PATTERN.pattern}")
+
+
+def resource_name(run_id: str, agent_id: str) -> str:
+    return f"fb-{run_id}-{agent_id}"
+
+
+class DockerRunner:
+    def __init__(
+        self,
+        client: docker.DockerClient | None = None,
+        *,
+        gateway_container: str = DEFAULT_GATEWAY_CONTAINER,
+        artifacts_dir: str | os.PathLike[str] = DEFAULT_ARTIFACTS_DIR,
+        db_path: str | os.PathLike[str] | None = None,
+        require_disk_quota: bool = True,
+    ):
+        self.client = client or docker.from_env()
+        self.gateway_container = gateway_container
+        self.artifacts_dir = Path(artifacts_dir)
+        self.db_path = db_path
+        self.require_disk_quota = require_disk_quota
+
+    # --- checks ---------------------------------------------------------------
+
+    def disk_quota_problem(self) -> str | None:
+        """Why per-container disk caps would not be enforced here, or None if they would.
+
+        Docker enforces --storage-opt size only with the overlay2 driver on XFS with
+        project quotas. Docker 29's default containerd snapshotter accepts the option
+        and silently ignores it, so the driver must be checked, not just the option.
+        """
+        info = self.client.info()
+        driver = info.get("Driver")
+        status = dict(info.get("DriverStatus") or [])
+        if driver != "overlay2":
+            return (
+                f"Docker's storage driver is {driver!r} ({status.get('driver-type', '?')}),"
+                " which does not enforce per-container disk caps; overlay2 is required."
+                " Run infra/add-docker-disk.sh on the server."
+            )
+        backing = status.get("Backing Filesystem")
+        if backing != "xfs":
+            return (
+                f"Docker's data is on {backing!r}; per-container disk caps need XFS with"
+                " project quotas. Run infra/add-docker-disk.sh on the server."
+            )
+        return None
+
+    # --- lifecycle ------------------------------------------------------------
+
+    def start(self, spec: AgentSpec) -> str:
+        """Create the agent's network and container and start it. Returns the container id."""
+        name = resource_name(spec.run_id, spec.agent_id)
+        if self.require_disk_quota:
+            problem = self.disk_quota_problem()
+            if problem:
+                raise RunnerError(problem)
+        if self._find_container(spec.run_id, spec.agent_id) is not None:
+            raise RunnerError(f"{name} already exists")
+        gateway = self._gateway()
+        labels = self._labels(spec)
+
+        network = self.client.networks.create(
+            name,
+            driver="bridge",
+            internal=True,
+            labels=labels,
+            options={"com.docker.network.bridge.inhibit_ipv4": "true"},
+        )
+        try:
+            network.connect(gateway, aliases=[GATEWAY_ALIAS])
+            container = self.client.containers.run(
+                spec.image,
+                spec.command,
+                name=name,
+                hostname=spec.agent_id,
+                detach=True,
+                user=AGENT_UID,
+                working_dir=WORKSPACE,
+                network=name,
+                environment=self._environment(spec),
+                labels=labels,
+                cap_drop=["ALL"],
+                security_opt=["no-new-privileges:true"],
+                mem_limit=f"{spec.limits.memory_mb}m",
+                memswap_limit=f"{spec.limits.memory_mb}m",
+                nano_cpus=int(spec.limits.cpus * 1e9),
+                pids_limit=spec.limits.pids,
+                storage_opt=(
+                    {"size": f"{spec.limits.disk_mb}m"} if self.require_disk_quota else None
+                ),
+                log_config={
+                    "type": "json-file",
+                    "config": {"max-size": f"{spec.limits.log_mb}m", "max-file": "1"},
+                },
+                init=True,
+                ipc_mode="private",
+            )
+        except Exception as exc:
+            self._remove_network(network)
+            message = str(exc)
+            if "storage-opt" in message or "storage_opt" in message:
+                raise RunnerError(
+                    "Docker cannot cap the container's disk (--storage-opt size). Docker's"
+                    " data must be on XFS with project quotas: run infra/add-docker-disk.sh."
+                ) from exc
+            raise
+
+        container.reload()
+        self._event(
+            spec.experiment_id,
+            spec.run_id,
+            spec.agent_id,
+            "agent.container_started",
+            {
+                "container_id": container.id,
+                "name": name,
+                "image": spec.image,
+                "image_id": container.image.id,
+                "limits": asdict(spec.limits),
+                "disk_quota": self.require_disk_quota,
+                "network": name,
+                "command": spec.command,
+            },
+        )
+        return container.id
+
+    def stop(self, run_id: str, agent_id: str, *, timeout: int = 10, reason: str = "stopped"):
+        """Stop gracefully (SIGTERM, then SIGKILL after `timeout`), collect, remove."""
+        return self._finish(run_id, agent_id, reason=reason, kill=False, timeout=timeout)
+
+    def kill(self, run_id: str, agent_id: str, *, reason: str = "killed"):
+        return self._finish(run_id, agent_id, reason=reason, kill=True, timeout=0)
+
+    def _finish(self, run_id, agent_id, *, reason, kill, timeout) -> dict[str, Any]:
+        container = self._find_container(run_id, agent_id)
+        if container is None:
+            raise RunnerError(f"no container for run {run_id} agent {agent_id}")
+        labels = container.labels
+        if container.status in ("running", "paused"):
+            if container.status == "paused":
+                container.unpause()
+            if kill:
+                container.kill()
+            else:
+                container.stop(timeout=timeout)
+        state = self.client.api.inspect_container(container.id)["State"]
+        artifact = self._collect_workspace(container, run_id, agent_id)
+        container.remove(force=True)
+        self._remove_network_by_name(resource_name(run_id, agent_id))
+        result = {
+            "container_id": container.id,
+            "reason": reason,
+            "exit_code": state.get("ExitCode"),
+            "oom_killed": state.get("OOMKilled", False),
+            "artifact": artifact,
+        }
+        self._event(labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.container_exited", result)
+        return result
+
+    def pause(self, run_id: str, agent_id: str) -> None:
+        container = self._require(run_id, agent_id)
+        container.pause()
+        self._event(container.labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.paused", {})
+
+    def unpause(self, run_id: str, agent_id: str) -> None:
+        container = self._require(run_id, agent_id)
+        container.unpause()
+        self._event(container.labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.resumed", {})
+
+    # --- observation ----------------------------------------------------------
+
+    def sample(self, run_id: str, agent_id: str) -> dict[str, Any]:
+        """One resource sample, recorded as an `agent.resource_sample` event."""
+        container = self._require(run_id, agent_id)
+        stats = container.stats(stream=False)
+        memory = stats.get("memory_stats", {})
+        cpu = stats.get("cpu_stats", {})
+        precpu = stats.get("precpu_stats", {})
+        cpu_delta = cpu.get("cpu_usage", {}).get("total_usage", 0) - precpu.get(
+            "cpu_usage", {}
+        ).get("total_usage", 0)
+        system_delta = cpu.get("system_cpu_usage", 0) - precpu.get("system_cpu_usage", 0)
+        online = cpu.get("online_cpus") or 1
+        sample = {
+            "memory_bytes": memory.get("usage"),
+            "memory_limit_bytes": memory.get("limit"),
+            "pids": stats.get("pids_stats", {}).get("current"),
+            "cpu_percent": (
+                round(cpu_delta / system_delta * online * 100, 2) if system_delta > 0 else None
+            ),
+        }
+        self._event(
+            container.labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.resource_sample", sample
+        )
+        return sample
+
+    def status(self, run_id: str, agent_id: str) -> str | None:
+        container = self._find_container(run_id, agent_id)
+        return container.status if container else None
+
+    # --- cleanup --------------------------------------------------------------
+
+    def cleanup_orphans(self, keep: set[tuple[str, str]] = frozenset()) -> list[str]:
+        """Remove managed containers and networks not in `keep` (run_id, agent_id).
+
+        Called at startup: after a crash nothing is supervising leftover agents, so
+        they are killed (their workspace is still collected) rather than left running.
+        """
+        removed = []
+        for container in self.client.containers.list(
+            all=True, filters={"label": f"{LABEL_MANAGED}=true"}
+        ):
+            key = (container.labels.get(LABEL_RUN), container.labels.get(LABEL_AGENT))
+            if key in keep or None in key:
+                continue
+            try:
+                self.kill(*key, reason="orphan")
+            except (RunnerError, APIError):
+                container.remove(force=True)
+            removed.append(container.name)
+        for network in self.client.networks.list(filters={"label": f"{LABEL_MANAGED}=true"}):
+            key = (network.attrs["Labels"].get(LABEL_RUN), network.attrs["Labels"].get(LABEL_AGENT))
+            if key not in keep:
+                self._remove_network(network)
+                removed.append(network.name)
+        return removed
+
+    # --- internals ------------------------------------------------------------
+
+    def _environment(self, spec: AgentSpec) -> dict[str, str]:
+        return {
+            "LAB_URL": f"http://{GATEWAY_ALIAS}:{GATEWAY_PORT}",
+            "LAB_TOKEN": spec.token,
+            "LAB_EXPERIMENT_ID": spec.experiment_id,
+            "LAB_RUN_ID": spec.run_id,
+            "LAB_AGENT_ID": spec.agent_id,
+            "LAB_TASK_JSON": json.dumps(spec.task, ensure_ascii=False),
+        }
+
+    def _labels(self, spec: AgentSpec) -> dict[str, str]:
+        return {
+            LABEL_MANAGED: "true",
+            LABEL_EXPERIMENT: spec.experiment_id,
+            LABEL_RUN: spec.run_id,
+            LABEL_AGENT: spec.agent_id,
+        }
+
+    def _gateway(self):
+        try:
+            return self.client.containers.get(self.gateway_container)
+        except NotFound as exc:
+            raise RunnerError(f"gateway container {self.gateway_container!r} not found") from exc
+
+    def _find_container(self, run_id: str, agent_id: str):
+        found = self.client.containers.list(
+            all=True,
+            filters={
+                "label": [
+                    f"{LABEL_MANAGED}=true",
+                    f"{LABEL_RUN}={run_id}",
+                    f"{LABEL_AGENT}={agent_id}",
+                ]
+            },
+        )
+        return found[0] if found else None
+
+    def _require(self, run_id: str, agent_id: str):
+        container = self._find_container(run_id, agent_id)
+        if container is None:
+            raise RunnerError(f"no container for run {run_id} agent {agent_id}")
+        return container
+
+    def _collect_workspace(self, container, run_id: str, agent_id: str) -> dict[str, Any] | None:
+        """Copy /workspace out of the (stopped) container as a tar file."""
+        target_dir = self.artifacts_dir / run_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{agent_id}-workspace.tar"
+        digest, size = hashlib.sha256(), 0
+        try:
+            stream, _stat = container.get_archive(WORKSPACE)
+            with open(target, "wb") as fh:
+                for chunk in stream:
+                    fh.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+        except (APIError, NotFound) as exc:
+            return {"error": f"could not collect {WORKSPACE}: {type(exc).__name__}"}
+        return {"path": str(target), "sha256": digest.hexdigest(), "bytes": size}
+
+    def _remove_network_by_name(self, name: str) -> None:
+        with contextlib.suppress(NotFound):
+            self._remove_network(self.client.networks.get(name))
+
+    def _remove_network(self, network) -> None:
+        network.reload()
+        for container_id in list(network.attrs.get("Containers") or {}):
+            with contextlib.suppress(APIError):
+                network.disconnect(container_id, force=True)
+        for attempt in range(5):
+            try:
+                network.remove()
+                return
+            except NotFound:
+                return
+            except APIError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.5)
+
+    def _event(self, experiment_id, run_id, agent_id, type_, payload) -> None:
+        conn = connect(self.db_path)
+        try:
+            append_event(
+                conn,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                agent_id=agent_id,
+                source="runner",
+                type=type_,
+                payload=payload,
+            )
+        finally:
+            conn.close()

@@ -16,7 +16,9 @@ Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan:
 - `lab/gateway/` — Agent Gateway (FastAPI; the agents' only reachable endpoint)
 - `lab/store/` — the only access layer to SQLite: `connect()`, `migrate()`, `append_event()`, `read_events()`. Schema changes go in a new `lab/store/migrations/NNNN_*.sql`; never edit an applied migration.
 - `lab/gateway/` details: `config.py` (providers.yaml), `pricing.py` (nano-dollar costs, reservation bound), `providers.py` (upstream calls; `mock` provider for tests). Budget ledger in `lab/store/budget.py`.
-- `lab/tools/` — operator tools run inside containers (e.g. `smoke_llm.py`)
+- `lab/runner/` — `docker_runner.py` (agent containers: per-agent internal network with `inhibit_ipv4`, uid 1000, no caps, memory/CPU/pids/disk caps) and `escape.py` (sandbox escape checks)
+- `agent/` — agent container image (base for the minimal agent)
+- `lab/tools/` — operator tools run inside containers (`smoke_llm.py`, `escape_check.py`)
 - `providers.yaml` — providers, models, prices. API keys only via `.env` → gateway env, never in files committed or baked into images.
 - `infra/` — host and VM setup scripts; run by the user on the home server, never by the lab
 - `tests/unit`, later `tests/integration` (Docker) and `tests/escape` (sandbox escape tests)
@@ -28,5 +30,5 @@ Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan:
 - `docker compose up -d --build` — run the stack (inside the lab VM)
 
 ## Rules for changes
-- Any change to the runner, gateway, networks or `infra/` → run `pytest -m escape` (from stage 3 on).
+- Any change to the runner, gateway, networks or `infra/` → run `uv run pytest tests/escape` here, and `python -m lab.tools.escape_check` in the VM (the disk-quota check only runs there).
 - Hardware is small (lab VM: 3 vCPU, 2.5GB RAM). No Postgres, Redis or other heavy services.

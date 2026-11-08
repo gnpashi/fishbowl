@@ -14,11 +14,15 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run pytest -q
+      # Escape tests run with the unit tests (Docker is available on the runner).
+      # GitHub's Docker has no XFS quotas, so the disk-quota check is skipped there;
+      # it is required in the lab VM (python -m lab.tools.escape_check).
 
   stack:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - run: echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> "$GITHUB_ENV"
       - run: docker compose config -q
       - run: docker compose build
       - name: Health check

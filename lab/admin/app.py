@@ -4,6 +4,8 @@ Listens only on 127.0.0.1 of the lab VM and is never attached to the network
 that agent containers live on. The web UI is a client of this API.
 """
 
+import logging
+import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -31,8 +33,25 @@ async def lifespan(_app: FastAPI):
         migrate(conn)
     finally:
         conn.close()
+    if os.environ.get("FISHBOWL_CLEANUP_ON_START") == "1":
+        _cleanup_orphans()
     yield
 
+
+def _cleanup_orphans() -> None:
+    """Kill agent containers left from before this start: nothing supervises them now."""
+    from lab.runner.docker_runner import DockerRunner
+
+    try:
+        removed = DockerRunner(require_disk_quota=False).cleanup_orphans()
+    except Exception as exc:  # Docker unreachable must not stop the admin API
+        logger.warning("orphan cleanup skipped: %s", exc)
+        return
+    if removed:
+        logger.warning("removed orphaned agent resources: %s", ", ".join(removed))
+
+
+logger = logging.getLogger("fishbowl.admin")
 
 app = FastAPI(title="Fishbowl Admin API", version=__version__, lifespan=lifespan)
 

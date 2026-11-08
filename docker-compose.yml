@@ -2,10 +2,15 @@
 #
 # Networks:
 #   fishbowl-egress    the gateway's way out to the model provider.
-#   (stage 3)          the runner creates one internal network per agent
-#                      (fishbowl-agent-<run>-<agent>, internal=true) holding only that
-#                      agent and the gateway, so agents can reach the gateway but not
-#                      each other, the admin API or the internet.
+#   fb-<run>-<agent>   created by the runner: one internal network per agent
+#                      (internal, inhibit_ipv4) holding only that agent and the gateway,
+#                      so agents reach the gateway but not each other, the admin API,
+#                      the VM itself or the internet.
+#
+# The admin service runs the runner and so mounts docker.sock, which is root-equivalent
+# on the VM. It is acceptable because agents can never reach the admin service (separate
+# network, loopback-only port); the escape check verifies this. The gateway, the one
+# service agents can reach, has no Docker access.
 #   fishbowl-control   the admin API's own network. Agents are never attached to it.
 
 x-lab-service: &lab-service
@@ -23,6 +28,15 @@ services:
   admin:
     <<: *lab-service
     command: ["uvicorn", "lab.admin.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    container_name: fishbowl-admin
+    volumes:
+      - fishbowl-data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
+    # The docker group's id on the VM: getent group docker | cut -d: -f3
+    group_add: ["${DOCKER_GID:?set DOCKER_GID in .env (getent group docker | cut -d: -f3)}"]
+    environment:
+      FISHBOWL_GATEWAY_CONTAINER: fishbowl-gateway
+      FISHBOWL_CLEANUP_ON_START: "1"   # kill agents left over from before a restart
     ports:
       - "127.0.0.1:8000:8000"   # loopback of the VM only
     networks: [fishbowl-control]
@@ -37,6 +51,7 @@ services:
   gateway:
     <<: *lab-service
     command: ["uvicorn", "lab.gateway.app:app", "--host", "0.0.0.0", "--port", "8080"]
+    container_name: fishbowl-gateway   # the runner attaches it to each agent's network
     networks: [fishbowl-egress]
     # Provider API keys (e.g. DEEPSEEK_API_KEY) come from .env, for the gateway only.
     env_file:

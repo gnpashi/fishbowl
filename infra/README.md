@@ -19,6 +19,8 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `fishbowl-firewall.service` | Loads the rules on every boot, **before** libvirt | Server |
 | `create-vm.sh` | Downloads Ubuntu 24.04 minimal (checksum verified), defines the network and creates the VM | Server |
 | `make-seed.sh` | Builds the cloud-init setup disk (called by `create-vm.sh`) | Server |
+| `add-docker-disk.sh` | Adds the Docker data disk to an existing VM (new VMs have it) | Server |
+| `vm-docker-disk.sh` | Puts Docker on XFS with quotas and the overlay2 driver | **Inside the VM** (called for you) |
 | `verify-isolation.sh` | Checks from inside the VM that isolation works | **Inside the VM** |
 | `destroy-vm.sh` | Deletes the VM and its disk | Server |
 | `test-firewall.sh` | Tests the rules in a simulation (network namespaces), in CI | CI / dev machine |
@@ -138,6 +140,24 @@ docker compose exec gateway python -m lab.tools.smoke_llm --model deepseek-flash
 The second command must end with `Smoke test passed.` If the first shows a different model name than `providers.yaml`, update `upstream:` there.
 
 This keeps the key off the screen and out of the shell history (the VM has no text editor; `.env.example` lists the variables). `.env` is excluded from git and from the Docker image. Copying the repo into the VM again (`scp -r`) does not overwrite it, because it does not exist on the server.
+
+## 7. Agent containers and the escape check (stage 3)
+
+Each agent container gets a hard disk cap. Docker enforces it only with its data on XFS with project quotas **and** the classic `overlay2` storage driver (Docker 29's default driver accepts the cap and silently ignores it). VMs created from now on have this disk. For the VM created earlier, add it once, on the server:
+```bash
+cd ~/fishbowl/infra && sudo ./add-docker-disk.sh
+```
+This discards Docker's current data inside the VM (images, containers and the lab database volume, which holds only test runs so far). `.env` is a file in `~/fishbowl` and stays.
+
+Inside the VM, add the docker group id to `.env` (the admin service needs it to start agent containers), then rebuild and run the escape check:
+```bash
+cd ~/fishbowl
+echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> .env
+docker compose up -d --build
+docker build -t fishbowl-agent:dev agent/
+docker compose exec admin python -m lab.tools.escape_check
+```
+It must end with `All escape checks passed.` **Run it again after any change to the runner, the gateway, the networks or this directory**, and before every long experiment.
 
 ## Access from your own computer
 

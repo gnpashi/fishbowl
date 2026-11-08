@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stages 0–2 done (Nov 8, 2026). Next: stage 3 (runner + isolation).
+**Status:** Stages 0–2 done (Nov 8, 2026). Stage 3 built and passing in the dev environment; the escape check on the VM is pending.
 
 ---
 
@@ -296,6 +296,12 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
   - The provider key appears in no response and no event.
 
 ### Stage 3 — Runner + isolation (medium) ★ critical
+> **Status (Nov 8, 2026):** built. `lab/runner/docker_runner.py` (start/stop/kill/pause/sample/cleanup_orphans), `lab/runner/escape.py` (checks shared by pytest and `python -m lab.tools.escape_check`), `agent/Dockerfile` (base image). Three design changes came from probing Docker before building:
+> - **The VM was reachable from an "internal" network** through the bridge address (verified: a service on the VM answered). Agent networks are created with `inhibit_ipv4`, so the VM has no address on them.
+> - **Docker cannot loop-mount a disk image as a volume** (`loop: invalid argument`), so per-agent disk caps use `--storage-opt size` on the container's writable layer instead; `/workspace` lives there and is copied out as a tar artifact on stop.
+> - **Docker 29's default containerd snapshotter silently ignores `--storage-opt size`** (the escape test wrote 128 MB under a 64 MB cap). The VM therefore uses a dedicated XFS disk with project quotas and the classic `overlay2` driver (`infra/vm-docker-disk.sh`), and the runner refuses to start an agent unless Docker reports overlay2 on XFS (fail closed).
+>
+> Workspace in the writable layer means the container is not `read_only`; the agent is uid 1000 and owns only `/workspace` (and `/tmp`), so this costs no isolation. The admin service mounts `docker.sock` (root-equivalent on the VM); acceptable because agents cannot reach it, which the escape check verifies. Dev environment: 30 of 31 escape checks pass; the disk check is skipped there (no XFS quotas), and the gateway check needs the real gateway. **Remaining for DoD:** `escape_check` in the VM with all checks passing (`infra/README.md` step 7).
 - **Deliverables:** `DockerRunner.start(run, agent)` / `stop()` / `kill()`, an internal network per agent (with the gateway attached), all §6 settings, resource sampling, collecting `/workspace` as an artifact at the end, cleaning up orphaned containers on startup.
 - **DoD — escape tests** (`tests/escape/`, pass only if the attempt **fails**):
   - `curl https://example.com` from a container → fails.

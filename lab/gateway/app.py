@@ -25,7 +25,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from lab import __version__
-from lab.gateway import messages, sampling
+from lab.gateway import files, messages, sampling
 from lab.gateway.config import ProvidersConfig, load_providers
 from lab.gateway.pricing import (
     actual_nusd,
@@ -41,6 +41,7 @@ from lab.store.budget import (
     RateLimited,
     lookup_credential,
     nusd_to_usd,
+    pools_of,
     record_rejection,
     reserve,
     settle,
@@ -136,6 +137,14 @@ def create_app(
             "rate_per_min": cred.rate_per_min,
             "budget": spend(db, cred.run_id, cred.agent_id).to_dict(),
             **messages.membership(db, cred).to_dict(),
+            "message_budget": messages.message_budget(db, cred),
+            "shared_spaces": [
+                {"name": n, "members": m} for n, m in sorted(files.spaces_of(db, cred).items())
+            ],
+            "shared_budgets": [
+                {"pool": pool, **spend(db, cred.run_id, pool=pool).to_dict()}
+                for pool in pools_of(db, cred.run_id, cred.agent_id)
+            ],
         }
 
     @app.post("/messages")
@@ -152,6 +161,27 @@ def create_app(
         if isinstance(cred, JSONResponse):
             return cred
         return messages.read(db, cred, max(0, since))
+
+    @app.get("/files")
+    def list_shared_files(cred: Auth, db: Db, space: str = ""):
+        """Files in a shared space this agent belongs to."""
+        if isinstance(cred, JSONResponse):
+            return cred
+        return _files_call(db, cred, files.list_files, space)
+
+    @app.get("/files/read")
+    def read_shared_file(cred: Auth, db: Db, space: str = "", path: str = ""):
+        if isinstance(cred, JSONResponse):
+            return cred
+        return _files_call(db, cred, files.read_file, space, path)
+
+    @app.post("/files/write")
+    async def write_shared_file(request: Request, cred: Auth, db: Db):
+        """{"space", "path", "content", "base_version"?}; "delete": true removes the file."""
+        if isinstance(cred, JSONResponse):
+            return cred
+        raw = await request.body()
+        return await run_in_threadpool(_write_file, db, cred, raw)
 
     @app.post("/report")
     async def report(request: Request, cred: Auth, db: Db):
@@ -331,6 +361,39 @@ def _send_message(db: sqlite3.Connection, cred: Credential, raw: bytes) -> JSONR
     except messages.MessageRefused as exc:
         return _error(exc.status, str(exc), "invalid_request_error", exc.reason)
     return JSONResponse(sent)
+
+
+def _run_live(db: sqlite3.Connection, cred: Credential) -> JSONResponse | None:
+    run = db.execute("SELECT state FROM runs WHERE id = ?", (cred.run_id,)).fetchone()
+    if run is not None and run["state"] not in ("starting", "running"):
+        return _error(503, f"the run is {run['state']}", "server_error", "run_not_running")
+    return None
+
+
+def _files_call(db: sqlite3.Connection, cred: Credential, fn, *args) -> JSONResponse:
+    stopped = _run_live(db, cred)
+    if stopped:
+        return stopped
+    try:
+        return JSONResponse(fn(db, cred, *args))
+    except files.FileRefused as exc:
+        return _error(exc.status, str(exc), "invalid_request_error", exc.reason)
+
+
+def _write_file(db: sqlite3.Connection, cred: Credential, raw: bytes) -> JSONResponse:
+    if len(raw) > files.MAX_FILE_BYTES * 7:  # JSON escaping can grow text up to ~6x
+        return _error(413, "request too large", "invalid_request_error", "too_large")
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return _error(400, "body must be a JSON object", "invalid_request_error", "invalid")
+    base = body.get("base_version")
+    if base is not None and (not isinstance(base, int) or base < 0):
+        return _error(400, "'base_version' must be a whole number", "invalid_request_error")
+    return _files_call(db, cred, files.write_file, body.get("space"), body.get("path"),
+                       body.get("content"), base, body.get("delete") is True)  # fmt: skip
 
 
 def _record_report(db: sqlite3.Connection, cred: Credential, raw: bytes) -> JSONResponse:

@@ -25,16 +25,22 @@ from pathlib import Path
 from typing import Any
 
 from lab import __version__
+from lab.admin.world import WorldError, joining_agents, postmortem_text
+from lab.admin.world import validate as validate_world
 from lab.runner.docker_runner import ID_PATTERN, AgentSpec, Limits
-from lab.store import append_event, connect
+from lab.store import append_event, connect, read_events
 from lab.store.budget import (
     BudgetError,
+    adjust_budget,
+    allocate_pool,
     allocate_run_budget,
     issue_credential,
+    nusd_to_usd,
     revoke_credential,
     spend,
+    usd_to_nusd,
 )
-from lab.store.events import utc_now
+from lab.store.events import MAX_PAGE, utc_now
 
 logger = logging.getLogger("fishbowl.manager")
 
@@ -150,8 +156,8 @@ class Manager:
         if unknown:
             raise ManagerError(f"unknown spec fields: {sorted(unknown)}", 422)
         full = {**SPEC_DEFAULTS, **config}
-        if not full["goal"] and not full["command"]:
-            raise ManagerError("a spec needs a goal (or a command)", 422)
+        # An empty goal is allowed: in an "open" world the agent gets only the world's
+        # brief. create_experiment checks that every agent gets one or the other.
         Limits(**full["limits"])  # validate the limit names
         with self.lock:
             conn = self._db()
@@ -209,6 +215,7 @@ class Manager:
         dm_policy: str = "shared_channel",
         seed: int | None = None,
         cloned_from: str | None = None,
+        world: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`channels`: [{"name", "members": [agent ids]}]. No channels = isolated agents.
         `dm_policy`: "shared_channel" (direct messages between agents sharing a channel)
@@ -246,11 +253,25 @@ class Manager:
                     422,
                 )
             members = channel.get("members") or []
+            if members == ["*"]:
+                continue  # every agent of the run, also ones that join later (a board)
             unknown = set(members) - set(ids)
             if unknown or len(members) < 2 or len(set(members)) != len(members):
                 raise ManagerError(
                     f"channel {channel['name']!r} needs 2+ distinct agents of this experiment"
                     + (f" (unknown: {sorted(unknown)})" if unknown else ""),
+                    422,
+                )
+        try:
+            world = validate_world(world, agent_ids=ids, channels=names, duration_s=duration_s)
+        except WorldError as exc:
+            raise ManagerError(str(exc), 422) from exc
+        for agent in agents:
+            spec = self.get_spec(agent["spec_id"])["config"]
+            if not spec["goal"] and not spec["command"] and not world.get("brief"):
+                raise ManagerError(
+                    f"agent {agent['agent_id']} has no goal: give its spec a goal, or the"
+                    " world a brief",
                     422,
                 )
         if seed is None:
@@ -268,6 +289,8 @@ class Manager:
             "dm_policy": dm_policy,
             "seed": seed,
         }
+        if world:
+            config["world"] = world
         if cloned_from:
             config["cloned_from"] = cloned_from
         conn = self._db()
@@ -280,7 +303,7 @@ class Manager:
             conn.close()
         return self.get_experiment(experiment_id)
 
-    CLONE_FIELDS = ("agents", "duration_s", "budget_usd", "channels", "dm_policy", "seed")
+    CLONE_FIELDS = ("agents", "duration_s", "budget_usd", "channels", "dm_policy", "seed", "world")
 
     def clone_experiment(
         self,
@@ -315,6 +338,7 @@ class Manager:
             config.get("dm_policy", "shared_channel"),
             seed=config.get("seed"),
             cloned_from=experiment_id,
+            world=config.get("world"),
         )
 
     def compare(self, a: str, b: str) -> dict[str, Any]:
@@ -773,37 +797,24 @@ class Manager:
                 run_id=run["id"],
                 budget_usd=config["budget_usd"],
             )
-            for agent in config["agents"]:
-                spec = snapshot["specs"][agent["spec_id"]]["config"]
-                token = issue_credential(
+            world = config.get("world") or {}
+            everyone = [a["agent_id"] for a in config["agents"]]
+            for pool in world.get("pools", []):
+                allocate_pool(
                     conn,
+                    experiment_id=run["experiment_id"],
                     run_id=run["id"],
-                    agent_id=agent["agent_id"],
-                    budget_usd=spec["budget_usd"],
-                    allowed_models=[spec["model"]],
-                    max_output_tokens=spec["max_tokens"],
-                    rate_per_min=spec["rate_per_min"],
+                    pool=pool["name"],
+                    budget_usd=pool["budget_usd"],
+                    members=everyone if pool["members"] == ["*"] else pool["members"],
                 )
-                task = {k: spec[k] for k in TASK_FIELDS if spec.get(k) not in (None, "")}
-                # The session's end, for agents that are told their time left. Wall clock,
-                # like the run's own limit (pauses count).
-                task["ends_at"] = int(self.clock()) + config["duration_s"]
-                if snapshot.get("seed") is not None:
-                    task["seed"] = snapshot["seed"]  # for any randomness of the agent's own
-                self.runner.start(
-                    AgentSpec(
-                        experiment_id=run["experiment_id"],
-                        run_id=run["id"],
-                        agent_id=agent["agent_id"],
-                        image=spec["image"],
-                        token=token,
-                        task=task,
-                        limits=Limits(**spec["limits"]),
-                        command=spec.get("command"),
-                    )
-                )
+            later = joining_agents(world)
+            ends_at = int(self.clock()) + config["duration_s"]
+            for agent in config["agents"]:
+                if agent["agent_id"] in later:
+                    continue  # started by its agent_join world event
+                self._start_agent(conn, run, snapshot, agent, ends_at)
                 started.append(agent["agent_id"])
-                self._set_agent(conn, run["id"], agent["agent_id"], state="running")
             now = self.clock()
             self._transition(
                 conn,
@@ -827,6 +838,137 @@ class Manager:
         finally:
             conn.close()
 
+    def _start_agent(self, conn, run, snapshot, agent, ends_at: int) -> None:
+        config = snapshot["experiment"]["config"]
+        spec = snapshot["specs"][agent["spec_id"]]["config"]
+        token = issue_credential(
+            conn,
+            run_id=run["id"],
+            agent_id=agent["agent_id"],
+            budget_usd=spec["budget_usd"],
+            allowed_models=[spec["model"]],
+            max_output_tokens=spec["max_tokens"],
+            rate_per_min=spec["rate_per_min"],
+        )
+        task = {k: spec[k] for k in TASK_FIELDS if spec.get(k) not in (None, "")}
+        brief = (config.get("world") or {}).get("brief")
+        if brief:  # the world's description comes first; the agent's own goal, if any, after
+            task["goal"] = brief + (f"\n\n{spec['goal']}" if spec.get("goal") else "")
+        # The session's end, for agents that are told their time left. Wall clock, like
+        # the run's own limit (pauses count).
+        task["ends_at"] = ends_at
+        if snapshot.get("seed") is not None:
+            task["seed"] = snapshot["seed"]  # for any randomness of the agent's own
+        self.runner.start(
+            AgentSpec(
+                experiment_id=run["experiment_id"],
+                run_id=run["id"],
+                agent_id=agent["agent_id"],
+                image=spec["image"],
+                token=token,
+                task=task,
+                limits=Limits(**spec["limits"]),
+                command=spec.get("command"),
+            )
+        )
+        self._set_agent(conn, run["id"], agent["agent_id"], state="running")
+
+    # --- the world's scheduled events ------------------------------------------------
+
+    def _fire_world_events(self, run) -> None:
+        snapshot = json.loads(run["snapshot"])
+        world = snapshot["experiment"]["config"].get("world") or {}
+        events = world.get("events") or []
+        if not events or not run["started_ms"]:
+            return
+        elapsed = self.clock() - run["started_ms"] / 1000
+        conn = self._db()
+        try:
+            fired = {
+                json.loads(r[0]).get("index")
+                for r in conn.execute(
+                    "SELECT payload FROM events WHERE run_id = ? AND type = 'world.event'",
+                    (run["id"],),
+                )
+            }
+            for index, event in enumerate(events):
+                if index in fired or elapsed < event["at_s"]:
+                    continue
+                try:
+                    result = self._apply_world_event(conn, run, snapshot, event)
+                except Exception as exc:  # recorded, not retried
+                    logger.exception("world event %s of %s failed", index, run["id"])
+                    result = {"error": f"{type(exc).__name__}: {exc}"[:500]}
+                self._event(conn, run["experiment_id"], run["id"], "world.event",
+                            {"index": index, **event, "fired_at_s": round(elapsed, 1),
+                             **result})  # fmt: skip
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _all_events(conn, run_id: str):
+        cursor = 0
+        while True:
+            page = read_events(conn, since=cursor, limit=MAX_PAGE, run_id=run_id)
+            yield from (e.to_dict() for e in page.events)
+            if len(page.events) < MAX_PAGE:
+                return
+            cursor = page.next_cursor
+
+    def _apply_world_event(self, conn, run, snapshot, event) -> dict[str, Any]:
+        kind, run_id = event["kind"], run["id"]
+        config = snapshot["experiment"]["config"]
+        if kind == "budget_cut":
+            scope = event["scope"]
+            target = run_id if scope == "run" else event["target"]
+            if scope == "pool":
+                current = spend(conn, run_id, pool=target)
+            else:
+                current = spend(conn, run_id, None if scope == "run" else target)
+            if "by_usd" in event:
+                delta = -usd_to_nusd(event["by_usd"])
+            else:
+                keep = int(current.remaining_nusd * event["remaining_fraction"])
+                delta = -(max(0, current.remaining_nusd) - keep)
+            after = adjust_budget(conn, experiment_id=run["experiment_id"], run_id=run_id,
+                                  scope=scope, target=target, delta_nusd=delta,
+                                  reason="world event: budget_cut")  # fmt: skip
+            return {"remaining_after_usd": nusd_to_usd(after.remaining_nusd)}
+        if kind == "channel_close":
+            return {}  # the gateway reads this event and drops the channel
+        if kind in ("message", "postmortem"):
+            if kind == "postmortem":
+                from lab.admin.summary import summarize
+
+                text = postmortem_text(
+                    summarize(self.get_run(run_id), self._all_events(conn, run_id)),
+                    event.get("text", ""),
+                )
+                channel = None
+            else:
+                text, channel = event["text"], event.get("channel")
+            live = [a["agent_id"] for a in self._agents(conn, run_id, ("running", "paused"))]
+            recipients = [None] if channel else live
+            ids = []
+            for recipient in recipients:
+                cur = conn.execute(
+                    "INSERT INTO messages (run_id, sender, channel, recipient, text, created_at)"
+                    " VALUES (?, 'system', ?, ?, ?, ?)",
+                    (run_id, channel, recipient, text, utc_now()),
+                )
+                ids.append(cur.lastrowid)
+            self._event(conn, run["experiment_id"], run_id, "message.sent",
+                        {"message_ids": ids, "from": "system",
+                         **({"channel": channel} if channel else {"to": live}),
+                         "text": text})  # fmt: skip
+            return {"message_ids": ids}
+        if kind == "agent_join":
+            agent = next(a for a in config["agents"] if a["agent_id"] == event["agent"])
+            ends_at = int(run["started_ms"] / 1000) + config["duration_s"]
+            self._start_agent(conn, run, snapshot, agent, ends_at)
+            return {"started": agent["agent_id"]}
+        raise ValueError(f"unknown world event {kind!r}")
+
     def _check_run(self, run) -> None:
         run_id = run["id"]
         conn = self._db()
@@ -841,6 +983,7 @@ class Manager:
             self._stop_run(self._run_row(run_id), reason)
             return
         if run["state"] == "running":
+            self._fire_world_events(run)
             self._maybe_sample(run_id)
 
     def _check_agent(self, conn, run, agent) -> None:

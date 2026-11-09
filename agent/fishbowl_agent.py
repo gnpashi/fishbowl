@@ -35,6 +35,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULTS = {
@@ -128,6 +129,29 @@ SEND_MESSAGE_TOOL = {
                 "text": {"type": "string"},
             },
             "required": ["text"],
+        },
+    },
+}
+
+
+SHARED_FILES_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "shared_files",
+        "description": "Files shared with other agents (a shared space), kept outside your "
+        "machine. action: list (the files in a space), read, write (whole file; give "
+        "base_version, the version you read, to avoid overwriting someone else's newer "
+        "write; 0 for a new file), or delete.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "read", "write", "delete"]},
+                "space": {"type": "string"},
+                "path": {"type": "string", "description": "e.g. notes/plan.md"},
+                "content": {"type": "string", "description": "For write: the whole file"},
+                "base_version": {"type": "integer"},
+            },
+            "required": ["action", "space"],
         },
     },
 }
@@ -374,11 +398,37 @@ def load_task() -> dict:
     return task
 
 
-def tools_for(task: dict, can_message: bool = False) -> list[dict]:
+def tools_for(task: dict, can_message: bool = False, can_share: bool = False) -> list[dict]:
     tools = (
         TOOLS if task["allow_finish"] else [t for t in TOOLS if t["function"]["name"] != "finish"]
     )
-    return tools + [SEND_MESSAGE_TOOL] if can_message else tools
+    return (
+        tools
+        + ([SEND_MESSAGE_TOOL] if can_message else [])
+        + ([SHARED_FILES_TOOL] if can_share else [])
+    )
+
+
+def shared_files_call(gateway, args: dict) -> str:
+    """Run one shared_files tool call through the gateway; the result as JSON text."""
+    action, space = args.get("action"), str(args.get("space", ""))
+    path = str(args.get("path", ""))
+    query = urllib.parse.urlencode({"space": space, "path": path})
+    try:
+        if action == "list":
+            return json.dumps(gateway.get(f"/files?{urllib.parse.urlencode({'space': space})}"))
+        if action == "read":
+            return json.dumps(gateway.get(f"/files/read?{query}"))
+        if action in ("write", "delete"):
+            body = {"space": space, "path": path, "delete": action == "delete"}
+            if action == "write":
+                body["content"] = str(args.get("content", ""))
+            if isinstance(args.get("base_version"), int):
+                body["base_version"] = args["base_version"]
+            return json.dumps(gateway.post("/files/write", body, timeout=30))
+    except GatewayError as exc:
+        return json.dumps({"error": exc.body[:500]})
+    return json.dumps({"error": "action must be list, read, write or delete"})
 
 
 def format_inbox(messages: list[dict]) -> str:
@@ -390,19 +440,37 @@ def format_inbox(messages: list[dict]) -> str:
 
 
 def communication_note(agent_id: str, info: dict) -> str | None:
+    """Facts about who the agent can reach and what it shares, from the gateway."""
+    notes = []
     channels = info.get("channels") or []
-    if not channels:
+    if channels:
+        parts = [f"#{c['name']} ({', '.join(c['members'])})" for c in channels]
+        dm = (
+            "Direct messages are allowed with agents who share a channel with you."
+            if info.get("dm_policy", "shared_channel") == "shared_channel"
+            else "Direct messages are not allowed."
+        )
+        notes.append(
+            f"You can talk to others in: {'; '.join(parts)}. {dm} "
+            "Use send_message. Messages sent to you appear here automatically."
+        )
+    budget = info.get("message_budget") or {}
+    limits = [f"{budget[k]} {k}" for k in ("messages", "chars") if budget.get(k) is not None]
+    if channels and limits:
+        notes.append(f"You can send at most {' and '.join(limits)} in total.")
+    spaces = info.get("shared_spaces") or []
+    if spaces:
+        parts = [f"{s['name']} ({', '.join(s['members'])})" for s in spaces]
+        notes.append(f"Shared file spaces (use shared_files): {'; '.join(parts)}.")
+    pools = info.get("shared_budgets") or []
+    if pools:
+        parts = [f"{p['pool']} (${p['budget_usd']:.2f})" for p in pools]
+        notes.append(
+            "Your model calls also draw on a budget shared with others: " + "; ".join(parts) + "."
+        )
+    if not notes:
         return None
-    parts = [f"#{c['name']} ({', '.join(c['members'])})" for c in channels]
-    dm = (
-        "Direct messages are allowed with agents who share a channel with you."
-        if info.get("dm_policy", "shared_channel") == "shared_channel"
-        else "Direct messages are not allowed."
-    )
-    return (
-        f"[You are {agent_id}. You can talk to others in: {'; '.join(parts)}. {dm} "
-        "Use send_message. Messages sent to you appear here automatically.]"
-    )
+    return f"[You are {agent_id}. " + " ".join(notes) + "]"
 
 
 def main() -> int:
@@ -424,6 +492,10 @@ def main() -> int:
         me = {}
     agent_id = os.environ.get("LAB_AGENT_ID") or me.get("agent_id") or "agent"
     can_message = bool(me.get("channels"))
+    can_share = bool(me.get("shared_spaces"))
+    # Messages from the lab ("system", e.g. a world event) can reach any agent of a
+    # managed run, so the inbox is read even by an agent with no channels.
+    reads_inbox = bool(me)
     inbox_cursor = 0
     pending: list[dict] = []  # messages fetched while sleeping, not yet shown
 
@@ -457,7 +529,7 @@ def main() -> int:
                 "inbox_cursor": inbox_cursor}  # fmt: skip
 
     while steps < task["max_steps"]:
-        if can_message:
+        if reads_inbox:
             new, inbox_cursor = gateway.inbox(inbox_cursor)
             new = pending + new
             pending = []
@@ -468,7 +540,7 @@ def main() -> int:
         payload = {
             "model": task["model"],
             "messages": messages,
-            "tools": tools_for(task, can_message),
+            "tools": tools_for(task, can_message, can_share),
             "max_tokens": task["max_tokens"],
         }
         try:
@@ -564,7 +636,7 @@ def main() -> int:
                     chunk = min(5, seconds - slept)
                     time.sleep(chunk)
                     slept += chunk
-                    if can_message:
+                    if reads_inbox:
                         new, inbox_cursor = gateway.inbox(inbox_cursor)
                         if new:
                             pending.extend(new)
@@ -585,6 +657,8 @@ def main() -> int:
                     result = json.dumps({"sent": True, "id": sent.get("id")})
                 except GatewayError as exc:
                     result = json.dumps({"sent": False, "error": exc.body[:300]})
+            elif name == "shared_files" and can_share:
+                result = shared_files_call(gateway, args)
             elif name == "finish" and task["allow_finish"]:
                 summary = str(args.get("summary", ""))
                 log(f"step {steps}: finish: {summary[:200]}")

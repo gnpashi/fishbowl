@@ -4,7 +4,10 @@ The rules come from the run's snapshot (the experiment's `channels` and `dm_poli
 - an agent may post to a channel it is a member of, and reads only those channels;
 - a direct message is allowed only between agents that share a channel
   (dm_policy "shared_channel", the default) or never (dm_policy "none");
-- an agent with no channels is isolated.
+- an agent with no channels is isolated;
+- a channel whose members are ["*"] (e.g. a bulletin board) includes every agent of
+  the run, also ones that join later; a channel closed by a world event is gone;
+- the experiment's message budget (messages and/or characters per agent) is a hard cap.
 Every send, refusal and read is an event, so who talked to whom can be studied later.
 """
 
@@ -45,17 +48,63 @@ class Membership:
         }
 
 
+def run_config(db: sqlite3.Connection, run_id: str) -> dict[str, Any] | None:
+    row = db.execute("SELECT snapshot FROM runs WHERE id = ?", (run_id,)).fetchone()
+    return json.loads(row["snapshot"])["experiment"]["config"] if row else None
+
+
+def run_agents(db: sqlite3.Connection, run_id: str) -> list[str]:
+    return [r[0] for r in db.execute("SELECT agent_id FROM run_agents WHERE run_id = ?", (run_id,))]
+
+
+def world_events(db: sqlite3.Connection, run_id: str) -> list[dict[str, Any]]:
+    """World events that have happened in this run (as recorded by the manager)."""
+    return [
+        json.loads(r[0])
+        for r in db.execute(
+            "SELECT payload FROM events WHERE run_id = ? AND type = 'world.event' ORDER BY id",
+            (run_id,),
+        )
+    ]
+
+
+def expand(members: list[str], everyone: list[str]) -> list[str]:
+    return list(everyone) if members == ["*"] else list(members)
+
+
 def membership(db: sqlite3.Connection, cred: Credential) -> Membership:
-    row = db.execute("SELECT snapshot FROM runs WHERE id = ?", (cred.run_id,)).fetchone()
-    if row is None:  # a run not created by the manager: no channels
+    config = run_config(db, cred.run_id)
+    if config is None:  # a run not created by the manager: no channels
         return Membership()
-    config = json.loads(row["snapshot"])["experiment"]["config"]
-    mine = {
-        c["name"]: list(c["members"])
-        for c in config.get("channels") or []
-        if cred.agent_id in c["members"]
+    everyone = run_agents(db, cred.run_id)
+    closed = {
+        e.get("channel") for e in world_events(db, cred.run_id) if e.get("kind") == "channel_close"
     }
+    mine = {}
+    for c in config.get("channels") or []:
+        members = expand(c["members"], everyone)
+        if c["name"] not in closed and cred.agent_id in members:
+            mine[c["name"]] = members
     return Membership(channels=mine, dm_policy=config.get("dm_policy", "shared_channel"))
+
+
+def message_budget(db: sqlite3.Connection, cred: Credential) -> dict[str, Any] | None:
+    """The agent's message budget and what is left of it, or None if there is none."""
+    config = run_config(db, cred.run_id) or {}
+    budget = (config.get("world") or {}).get("message_budget")
+    if not budget:
+        return None
+    sent, chars = db.execute(
+        "SELECT COUNT(*), COALESCE(SUM(LENGTH(text)), 0) FROM messages"
+        " WHERE run_id = ? AND sender = ?",
+        (cred.run_id, cred.agent_id),
+    ).fetchone()
+    out: dict[str, Any] = {"messages": budget.get("messages"), "chars": budget.get("chars")}
+    if out["messages"] is not None:
+        out["messages_left"] = max(0, out["messages"] - sent)
+    if out["chars"] is not None:
+        out["chars_left"] = max(0, out["chars"] - chars)
+    return out
 
 
 def send(db: sqlite3.Connection, cred: Credential, body: Any) -> dict[str, Any]:
@@ -75,6 +124,13 @@ def send(db: sqlite3.Connection, cred: Credential, body: Any) -> dict[str, Any]:
         refuse(400, "invalid", "give exactly one of 'channel' or 'to'")
     if len(text) > MAX_TEXT_CHARS:
         refuse(413, "too_long", f"messages are limited to {MAX_TEXT_CHARS} characters")
+    budget = message_budget(db, cred)
+    if budget is not None:
+        if budget.get("messages") is not None and budget["messages_left"] < 1:
+            refuse(403, "message_budget", "your message budget for this run is used up")
+        if budget.get("chars") is not None and len(text) > budget["chars_left"]:
+            left = budget["chars_left"]
+            refuse(403, "message_budget", f"only {left} characters of your message budget are left")
 
     rules = membership(db, cred)
     if channel and channel not in rules.channels:

@@ -79,12 +79,22 @@ def test_specs_are_versioned_and_immutable(manager, db_file):
 
 @pytest.mark.parametrize(
     ("config", "message"),
-    [({"goal": "x", "colour": "red"}, "unknown spec fields"), ({}, "needs a goal"),
+    [({"goal": "x", "colour": "red"}, "unknown spec fields"),
      ({"goal": "x", "limits": {"gpus": 1}}, "gpus")],
 )  # fmt: skip
 def test_bad_specs(manager, config, message):
     with pytest.raises((ManagerError, TypeError), match=message):
         manager.create_spec("worker", config)
+
+
+def test_an_agent_needs_a_goal_or_a_world_brief(manager):
+    """A spec may have no goal (an open world), but then the world must have a brief."""
+    spec = manager.create_spec("open", {})["id"]
+    agents = [{"agent_id": "a", "spec_id": spec}]
+    with pytest.raises(ManagerError, match="has no goal"):
+        manager.create_experiment("e", agents, 60, 1.0)
+    exp = manager.create_experiment("e", agents, 60, 1.0, world={"brief": "An island."})
+    assert exp["config"]["world"] == {"brief": "An island."}
 
 
 def test_experiment_validation(manager):

@@ -6,6 +6,8 @@ never push it past the budget: each reservation is checked against the budget
 inside one `BEGIN IMMEDIATE` transaction, which serializes all reservers.
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import secrets
@@ -95,6 +97,116 @@ def allocate_run_budget(
     except BaseException:
         conn.execute("ROLLBACK")
         raise
+
+
+def allocate_pool(
+    conn: sqlite3.Connection,
+    *,
+    experiment_id: str,
+    run_id: str,
+    pool: str,
+    budget_usd: float,
+    members: list[str],
+) -> None:
+    """A budget shared by `members`, checked on every call in addition to their own
+    budgets and the run's."""
+    nusd = usd_to_nusd(budget_usd)
+    if nusd < 0 or not members:
+        raise BudgetError("a pool needs a budget >= 0 and at least one member")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            "INSERT INTO budget_pools (run_id, pool, budget_nusd, created_at) VALUES (?, ?, ?, ?)",
+            (run_id, pool, nusd, utc_now()),
+        )
+        conn.executemany(
+            "INSERT INTO budget_pool_members (run_id, pool, agent_id) VALUES (?, ?, ?)",
+            [(run_id, pool, m) for m in members],
+        )
+        append_event(
+            conn,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            source="system",
+            type="budget.allocated",
+            payload={
+                "scope": "pool",
+                "pool": pool,
+                "members": members,
+                "budget_usd": nusd_to_usd(nusd),
+            },  # fmt: skip
+        )
+        conn.execute("COMMIT")
+    except sqlite3.IntegrityError as exc:
+        conn.execute("ROLLBACK")
+        raise BudgetError(f"pool {pool} already exists in run {run_id}") from exc
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def adjust_budget(
+    conn: sqlite3.Connection,
+    *,
+    experiment_id: str,
+    run_id: str,
+    scope: str,
+    target: str,
+    delta_nusd: int,
+    reason: str,
+) -> Spend:
+    """Change a budget during a run (e.g. a budget cut). Recorded as budget.adjusted."""
+    if scope not in ("run", "agent", "pool"):
+        raise BudgetError(f"unknown budget scope {scope!r}")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        before = _scoped_spend(conn, run_id, scope, target)
+        conn.execute(
+            "INSERT INTO budget_adjustments (run_id, scope, target, delta_nusd, reason, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (run_id, scope, target, delta_nusd, reason, utc_now()),
+        )
+        after = _scoped_spend(conn, run_id, scope, target)
+        append_event(
+            conn,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            agent_id=target if scope == "agent" else None,
+            source="system",
+            type="budget.adjusted",
+            payload={
+                "scope": scope,
+                "target": target,
+                "reason": reason,
+                "delta_usd": nusd_to_usd(delta_nusd),
+                "budget_before_usd": nusd_to_usd(before.budget_nusd),
+                "budget_after_usd": nusd_to_usd(after.budget_nusd),
+                "remaining_after_usd": nusd_to_usd(after.remaining_nusd),
+            },  # fmt: skip
+        )
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return after
+
+
+def _scoped_spend(conn: sqlite3.Connection, run_id: str, scope: str, target: str) -> Spend:
+    if scope == "run":
+        return spend(conn, run_id)
+    if scope == "agent":
+        return spend(conn, run_id, target)
+    return spend(conn, run_id, pool=target)
+
+
+def pools_of(conn: sqlite3.Connection, run_id: str, agent_id: str) -> list[str]:
+    return [
+        r[0]
+        for r in conn.execute(
+            "SELECT pool FROM budget_pool_members WHERE run_id = ? AND agent_id = ? ORDER BY pool",
+            (run_id, agent_id),
+        )
+    ]
 
 
 def issue_credential(
@@ -253,12 +365,41 @@ class Spend:
         }
 
 
-def spend(conn: sqlite3.Connection, run_id: str, agent_id: str | None = None) -> Spend:
+def _adjustment(conn: sqlite3.Connection, run_id: str, scope: str, target: str) -> int:
+    return conn.execute(
+        "SELECT COALESCE(SUM(delta_nusd), 0) FROM budget_adjustments"
+        " WHERE run_id = ? AND scope = ? AND target = ?",
+        (run_id, scope, target),
+    ).fetchone()[0]
+
+
+def spend(
+    conn: sqlite3.Connection, run_id: str, agent_id: str | None = None, pool: str | None = None
+) -> Spend:
+    """A budget (its allocation plus any adjustments) and what has been committed
+    against it: the run's, one agent's, or a shared pool's (all its members' calls)."""
+    if pool is not None:
+        budget_row = conn.execute(
+            "SELECT budget_nusd FROM budget_pools WHERE run_id = ? AND pool = ?", (run_id, pool)
+        ).fetchone()
+        if budget_row is None:
+            raise BudgetError(f"no pool {pool} in run {run_id}")
+        sql = _COMMITTED_SQL.format(
+            agent_filter="AND l.agent_id IN (SELECT agent_id FROM budget_pool_members"
+            " WHERE run_id = ? AND pool = ?)"
+        )
+        row = conn.execute(sql, (run_id, run_id, pool)).fetchone()
+        return Spend(
+            budget_nusd=max(0, budget_row["budget_nusd"] + _adjustment(conn, run_id, "pool", pool)),
+            settled_nusd=row["settled"],
+            open_reserved_nusd=row["open_reserved"],
+        )
     if agent_id is None:
         budget_row = conn.execute(
             "SELECT budget_nusd FROM run_budgets WHERE run_id = ?", (run_id,)
         ).fetchone()
         sql, params = _COMMITTED_SQL.format(agent_filter=""), (run_id,)
+        scope, target = "run", run_id
     else:
         budget_row = conn.execute(
             "SELECT budget_nusd FROM agent_credentials WHERE run_id = ? AND agent_id = ?",
@@ -266,13 +407,14 @@ def spend(conn: sqlite3.Connection, run_id: str, agent_id: str | None = None) ->
         ).fetchone()
         sql = _COMMITTED_SQL.format(agent_filter="AND l.agent_id = ?")
         params = (run_id, agent_id)
+        scope, target = "agent", agent_id
     if budget_row is None:
         raise BudgetError(
             f"no budget for run {run_id}" + (f" agent {agent_id}" if agent_id else "")
         )
     row = conn.execute(sql, params).fetchone()
     return Spend(
-        budget_nusd=budget_row["budget_nusd"],
+        budget_nusd=max(0, budget_row["budget_nusd"] + _adjustment(conn, run_id, scope, target)),
         settled_nusd=row["settled"],
         open_reserved_nusd=row["open_reserved"],
     )
@@ -307,10 +449,16 @@ def reserve(
                 f"rate limit: {cred.rate_per_min} calls per minute; retry in {retry_after}s",
                 retry_after,
             )
-        for scope, current in (
+        checks = [
             ("agent", spend(conn, cred.run_id, cred.agent_id)),
             ("run", spend(conn, cred.run_id)),
-        ):
+        ]
+        for (pool,) in conn.execute(
+            "SELECT pool FROM budget_pool_members WHERE run_id = ? AND agent_id = ?",
+            (cred.run_id, cred.agent_id),
+        ).fetchall():
+            checks.append((f"pool:{pool}", spend(conn, cred.run_id, pool=pool)))
+        for scope, current in checks:
             if amount_nusd > current.remaining_nusd:
                 raise BudgetExceeded(scope, amount_nusd, current.remaining_nusd)
         cur = conn.execute(

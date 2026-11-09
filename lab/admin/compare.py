@@ -1,7 +1,7 @@
 """What differs between two runs or two experiments: their conditions, side by side.
 
 Only what can change what agents experience is compared: the agents and their specs,
-time, budget, channels, DM policy, seed, and (for runs) the providers file and lab
+time, budget, channels, DM policy, seed, the world, and (for runs) the providers file and lab
 version. Names, ids and timestamps are not conditions and are left out, so a clone
 that changed one thing shows exactly that one thing.
 """
@@ -23,6 +23,7 @@ def conditions(snapshot: dict[str, Any], *, run: bool) -> dict[str, Any]:
         "channels": {c["name"]: sorted(c["members"]) for c in config.get("channels") or []},
         "dm_policy": config.get("dm_policy", "shared_channel"),
         "seed": snapshot.get("seed", config.get("seed")),
+        "world": config.get("world") or {},
     }
     if run:
         out["providers_sha256"] = snapshot.get("providers_sha256")

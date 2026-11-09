@@ -346,6 +346,7 @@ class ExperimentIn(BaseModel):
     dm_policy: str = "shared_channel"
     seed: int | None = None
     cloned_from: str | None = None
+    world: dict[str, Any] | None = None
 
 
 class SeriesIn(BaseModel):
@@ -387,6 +388,7 @@ def create_experiment(body: ExperimentIn, manager: Mgr) -> dict[str, Any]:
         body.dm_policy,
         body.seed,
         body.cloned_from,
+        body.world,
     )
 
 

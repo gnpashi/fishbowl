@@ -531,6 +531,8 @@ def test_batch_export(api, manager, tmp_path, monkeypatch):
     top = names[0].split("/")[0]
     assert top.startswith("fishbowl-2-runs-")
     for run_id in (a, b):
-        assert f"{top}/exp-{run_id}/run.json" in names and f"{top}/exp-{run_id}/events.jsonl" in names
+        assert (
+            f"{top}/exp-{run_id}/run.json" in names and f"{top}/exp-{run_id}/events.jsonl" in names
+        )
     assert api.get("/api/export").status_code == 422
     assert api.get("/api/export", params={"runs": "run-nope"}).status_code == 404

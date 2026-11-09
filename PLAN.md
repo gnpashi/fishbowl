@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stages 0–7 done (Nov 8, 2026). Stage 8 built and tested here (the check on the VM is pending), with a run summary page. Milestone A (24 h) postponed by the user's decision.
+**Status:** Stages 0–7 done (Nov 8, 2026). Stages 8 and 9 built and tested here (checks on the VM pending); peak/off-peak pricing; stage 10 in progress (Nov 9, the user asked for stages 9 and 10 together). Milestone A (24 h) postponed by the user's decision.
 
 ---
 
@@ -379,6 +379,8 @@ Each stage: **goal → deliverables → definition of done (DoD)**. Size estimat
   - **Observation layer:** a communication graph (who talked to whom, how much, when), a combined timeline of all agents, transcript search, and export for external analysis (JSONL/Parquet). All derived from the events table only.
   - **Researcher annotations:** mark an event or span and add an interpretation. Annotations live in a separate table (`annotations`), not as events, to keep observation and interpretation apart (v3 §5).
 - **DoD:** an open experiment with 3 agents, a shared volume, a shared budget and one crisis midway. At the end you can see in the graph and the timeline what happened, without reading the DB directly.
+
+> **Status (Nov 9, 2026):** built (`lab/admin/world.py`, `lab/gateway/files.py`, migration 0005). An experiment's optional `world`: `brief` (open mode: a goal may be empty), shared file `spaces` (through the gateway, not a Docker volume, so membership is enforced and every write is a version in the append-only `shared_files` table and a `file.written` event; optimistic `base_version` refuses overwriting a newer write), `pools` (shared budgets in the ledger, checked on every call), `message_budget`, and scheduled `events` fired by the manager and recorded as `world.event`: budget_cut (append-only `budget_adjustments`), channel_close, message from "system", agent_join (an agent that starts only then), postmortem (results so far to everyone). Channels with members `["*"]` are a bulletin board including later joiners. Observation: Summary (graph of who messaged whom), Timeline (a lane per agent: calls, messages, file writes, refusals, world events, notes; click → the event), Files (every version), Search (across a run's events), Notes (`annotations`, a separate editable table; in the export). Export adds shared files and notes. Not done: Parquet export (JSONL only; pyarrow is too heavy for the VM). **Remaining for DoD:** the open 3-agent run on the VM with a crisis midway, read from the UI.
 
 ### 🎯 Milestone B — first open-world experiment
 Three to five agents, 24–48 hours, with shared resources and a crisis. Document what happened, including "nothing" and unproductive loops, keeping observation separate from interpretation. Also run a control condition: the same setup without communication (v3 §2).

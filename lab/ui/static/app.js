@@ -27,6 +27,24 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+// SVG elements, built like el(): attributes only, text as text nodes.
+const SVG_NS = "http://www.w3.org/2000/svg";
+function svg(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, String(value));
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === undefined || child === null || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+const svgIcon = (cls) => svg("svg", { width: 12, height: 12, viewBox: "0 0 12 12", class: "icon" },
+  cls === "tl-note" ? svg("path", { d: "M1,2 h10 l-5,8 z", class: cls }) : svg("circle", { cx: 6, cy: 6, r: 5, class: cls }));
+
 async function api(path, options = {}) {
   const opts = { ...options, headers: { ...(options.headers || {}) } };
   if (opts.method && opts.method !== "GET") opts.headers["X-Fishbowl-Request"] = "1";
@@ -774,6 +792,7 @@ function groupName(run, agent) {
 async function runView(runId) {
   const state = { run: null, experiment: null, events: [], tab: "summary", agent: null,
                   summary: null, summaryAt: 0, panel: null, compare: null, runs: [],
+                  focus: null, files: null, search: { q: "", result: null }, notes: [],
                   filters: { agent: "", source: "", type: "" }, open: new Set() };
   const header = el("div");
   const body = el("div");
@@ -935,13 +954,228 @@ async function runView(runId) {
   function renderBody() {
     const tabs = el("div", { class: "tabs" },
       [["summary", "Summary"],
+       ["timeline", "Timeline"],
        ["conversation", "Conversation"],
        ["messages", `Messages (${state.events.filter((e) => e.type.startsWith("message.") && e.type !== "message.read").length})`],
-       ["events", `Events (${state.events.length})`]].map(([key, label]) =>
+       ["files", "Files"],
+       ["events", `Events (${state.events.length})`],
+       ["search", "Search"],
+       ["notes", `Notes (${(state.notes || []).length})`]].map(([key, label]) =>
         el("button", { type: "button", class: state.tab === key ? "active" : "",
                        onclick: () => { state.tab = key; renderBody(); } }, label)));
-    const view = { summary: summaryView, conversation, messages: messagesView, events: eventsTable }[state.tab] || conversation;
+    const view = { summary: summaryView, timeline: timelineView, conversation, messages: messagesView,
+                   files: filesView, events: eventsTable, search: searchView, notes: notesView }[state.tab] || conversation;
     body.replaceChildren(tabs, view());
+    if (state.tab === "events" && state.focus) {
+      const row = body.querySelector(`tr[data-event-id="${state.focus}"]`);
+      if (row) row.scrollIntoView({ block: "center" });
+      state.focus = null;
+    }
+  }
+
+  // --- observation (stage 9): timeline, graph, files, search, notes -------------------
+
+  // Jump to one event in the Events tab, opened and scrolled into view.
+  function showEvent(id) {
+    state.filters = { agent: "", source: "", type: "" };
+    state.open.add(id);
+    state.focus = id;
+    state.tab = "events";
+    renderBody();
+  }
+
+  const TIMELINE_MARKS = [
+    ["llm.response", "model call", "tl-call"], ["message.sent", "message", "tl-msg"],
+    ["file.written", "file written", "tl-file"], ["rejected", "refused", "tl-bad"],
+    ["agent.crashed", "crash", "tl-bad"], ["agent.exited", "exited", "tl-end"],
+    ["world.event", "world event", "tl-world"], ["budget.adjusted", "budget changed", "tl-world"],
+  ];
+  const markOf = (type) => TIMELINE_MARKS.find(([t]) => type === t || (t === "rejected" && type.endsWith(".rejected")));
+
+  // Timeline: one lane per agent (and the lab), time across; click a mark for the event.
+  function timelineView() {
+    const evs = state.events.filter((e) => markOf(e.type));
+    if (!evs.length) return el("div", { class: "empty" }, "Nothing to show yet.");
+    const t0 = Date.parse(state.run.started_at || evs[0].ts);
+    const t1 = Math.max(Date.parse(evs[evs.length - 1].ts), t0 + 1000);
+    const lanes = ["lab", ...state.run.agents.map((a) => a.agent_id)];
+    const W = 1000, left = 80, laneH = 26, top = 10, H = top + lanes.length * laneH + 24;
+    const x = (ts) => left + ((Date.parse(ts) - t0) / (t1 - t0)) * (W - left - 10);
+    const y = (agent) => top + lanes.indexOf(lanes.includes(agent) ? agent : "lab") * laneH + laneH / 2;
+    const notes = state.notes || [];
+    const byId = new Map(state.events.map((e) => [e.id, e]));
+    const marks = [];
+    const calls = [];  // drawn first, under the marks that matter more
+    for (const e of evs) {
+      const [, label, cls] = markOf(e.type);
+      const tip = `${clock(e.ts)} ${e.agent_id || "lab"}: ${label} — ${summary(e)}`.slice(0, 300);
+      const onclick = () => showEvent(e.id);
+      if (e.type === "world.event") {
+        marks.push(svg("line", { x1: x(e.ts), x2: x(e.ts), y1: top, y2: H - 22, class: cls, onclick }, svg("title", {}, tip)));
+      } else if (cls === "tl-call") {
+        calls.push(svg("rect", { x: x(e.ts) - 1, y: y(e.agent_id) - 6, width: 2, height: 12, class: cls, onclick }, svg("title", {}, tip)));
+      } else {
+        marks.push(svg("circle", { cx: x(e.ts), cy: y(e.agent_id), r: cls === "tl-msg" ? 4 : 5, class: cls, onclick }, svg("title", {}, tip)));
+      }
+    }
+    for (const n of notes) {
+      const e = byId.get(n.from_event_id);
+      if (!e) continue;
+      marks.push(svg("path", { d: `M${x(e.ts)},${top - 2} l-5,-8 h10 z`, class: "tl-note", onclick: () => showEvent(e.id) },
+        svg("title", {}, `Note: ${n.text}`.slice(0, 300))));
+    }
+    const minutes = (t1 - t0) / 60000;
+    const step = minutes > 600 ? 120 : minutes > 120 ? 30 : minutes > 30 ? 10 : minutes > 6 ? 2 : 0.5;
+    const ticks = [];
+    for (let m = 0; m <= minutes; m += step) {
+      const tx = left + (m / minutes) * (W - left - 10);
+      ticks.push(svg("line", { x1: tx, x2: tx, y1: top, y2: H - 22, class: "tl-grid" }),
+        svg("text", { x: tx, y: H - 8, class: "tl-tick" }, `${m < 1 ? m * 60 + "s" : m + "m"}`));
+    }
+    return el("div", {},
+      el("div", { class: "legend" }, TIMELINE_MARKS.filter(([t], i, all) => all.findIndex((m) => m[2] === all[i][2]) === i)
+        .map(([, label, cls]) => el("span", {}, svgIcon(cls), ` ${label}`)), el("span", {}, svgIcon("tl-note"), " note")),
+      el("div", { class: "scroll timeline" },
+        svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": "Timeline of the run" },
+          ...ticks,
+          ...lanes.map((lane) => svg("text", { x: 4, y: y(lane) + 4, class: "tl-lane" }, lane)),
+          ...lanes.map((lane) => svg("line", { x1: left, x2: W - 10, y1: y(lane), y2: y(lane), class: "tl-axis" })),
+          ...calls, ...marks)),
+      el("p", { class: "muted" }, "Hover a mark for what happened; click it to open the event."));
+  }
+
+  // Who talked to whom: agents on a circle, channels inside; line width = messages.
+  function graphView(s) {
+    const agents = state.run.agents.map((a) => a.agent_id);
+    const edges = [];
+    for (const [from, targets] of Object.entries(s.messages)) for (const [to, n] of Object.entries(targets)) edges.push({ from, to, n });
+    if (!edges.length) return null;
+    const hubs = [...new Set(edges.map((e) => e.to).filter((t) => t.startsWith("#") || t === "everyone"))];
+    const nodes = [...agents, ...(s.messages.system ? ["system"] : [])];
+    const W = 420, H = 320, cx = W / 2, cy = H / 2;
+    const pos = {};
+    nodes.forEach((n, i) => {
+      const a = (2 * Math.PI * i) / nodes.length - Math.PI / 2;
+      pos[n] = [cx + 130 * Math.cos(a), cy + 120 * Math.sin(a)];
+    });
+    hubs.forEach((h, i) => {
+      const a = (2 * Math.PI * i) / Math.max(hubs.length, 1);
+      pos[h] = hubs.length === 1 ? [cx, cy] : [cx + 45 * Math.cos(a), cy + 40 * Math.sin(a)];
+    });
+    const max = Math.max(...edges.map((e) => e.n));
+    return el("div", { class: "graph" },
+      svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Who messaged whom" },
+        ...edges.filter((e) => pos[e.from] && pos[e.to]).map((e) => {
+          const [x1, y1] = pos[e.from], [x2, y2] = pos[e.to];
+          return svg("g", {},
+            svg("line", { x1, y1, x2, y2, class: "gr-edge", "stroke-width": 1 + (6 * e.n) / max },
+              svg("title", {}, `${e.from} → ${e.to}: ${e.n} messages`)),
+            svg("text", { x: (x1 * 2 + x2) / 3, y: (y1 * 2 + y2) / 3, class: "gr-count" }, String(e.n)));
+        }),
+        ...hubs.map((h) => svg("g", {}, svg("rect", { x: pos[h][0] - 30, y: pos[h][1] - 11, width: 60, height: 22, rx: 4, class: "gr-hub" }),
+          svg("text", { x: pos[h][0], y: pos[h][1] + 4, class: "gr-label" }, h))),
+        ...nodes.map((n) => svg("g", {}, svg("circle", { cx: pos[n][0], cy: pos[n][1], r: 24, class: n === "system" ? "gr-sys" : "gr-node" }),
+          svg("text", { x: pos[n][0], y: pos[n][1] + 4, class: "gr-label" }, n)))),
+      el("p", { class: "muted" }, "Line width: messages sent. Squares: channels (or everyone, for the lab's messages)."));
+  }
+
+  // Shared files: every file with its versions; pick a version to read it.
+  function filesView() {
+    if (!state.files) {
+      api(`/api/runs/${runId}/files`).then((f) => { state.files = f; if (state.tab === "files") renderBody(); })
+        .catch((err) => toast(`Files failed: ${err.message}`));
+      return el("div", { class: "empty" }, "Loading files…");
+    }
+    if (!state.files.length) return el("div", { class: "empty" }, "No shared files in this run.");
+    const byFile = new Map();
+    for (const v of state.files) {
+      const key = `${v.space}/${v.path}`;
+      if (!byFile.has(key)) byFile.set(key, []);
+      byFile.get(key).push(v);
+    }
+    const viewer = el("div", { class: "file-view", id: "file-view" });
+    const open = async (v) => {
+      viewer.replaceChildren(el("div", { class: "muted" }, "Loading…"));
+      try {
+        const f = await api(`/api/runs/${runId}/files/content?space=${encodeURIComponent(v.space)}&path=${encodeURIComponent(v.path)}&version=${v.version}`);
+        viewer.replaceChildren(el("div", { class: "head" }, `${v.space}/${v.path} · version ${v.version} by ${f.author}`),
+          f.deleted ? el("div", { class: "muted" }, "(deleted in this version)") : el("pre", {}, f.content));  // agent text: text only
+      } catch (err) { viewer.replaceChildren(el("div", { class: "error" }, err.message)); }
+    };
+    return el("div", {},
+      el("table", { class: "files" },
+        el("thead", {}, el("tr", {}, ["File", "Versions (author)"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, [...byFile.entries()].map(([key, versions]) => el("tr", {},
+          el("td", { class: "nowrap" }, key, versions[versions.length - 1].deleted ? el("span", { class: "muted" }, " (deleted)") : ""),
+          el("td", {}, versions.map((v) => el("button", { type: "button", class: "chip", onclick: () => open(v) },
+            `v${v.version} ${v.author}${v.deleted ? " ✕" : ""}`))))))),
+      viewer);
+  }
+
+  // Search: what agents said, thought, ran or wrote, across the whole run.
+  function searchView() {
+    const box = el("input", { type: "search", id: "search-q", placeholder: "Search this run (at least 2 characters)…", value: state.search.q });
+    const results = el("div", { id: "search-results" });
+    const run = async () => {
+      state.search.q = box.value;
+      if (box.value.trim().length < 2) return;
+      results.replaceChildren(el("div", { class: "muted" }, "Searching…"));
+      try {
+        state.search.result = await api(`/api/runs/${runId}/search?q=${encodeURIComponent(box.value.trim())}`);
+        draw();
+      } catch (err) { results.replaceChildren(el("div", { class: "error" }, err.message)); }
+    };
+    const draw = () => {
+      const r = state.search.result;
+      if (!r) return;
+      results.replaceChildren(
+        el("div", { class: "muted" }, `${r.hits.length}${r.truncated ? "+" : ""} matches for “${r.query}”`),
+        el("div", { class: "notable" }, r.hits.map((h) => el("div", { class: "note clickable", onclick: () => showEvent(h.id) },
+          el("span", { class: "meta" }, [clock(h.ts), h.agent_id, h.type].filter(Boolean).join(" · ")),
+          el("span", { class: "text" }, h.snippet)))));
+    };
+    box.addEventListener("keydown", (e) => { if (e.key === "Enter") run(); });
+    draw();
+    return el("div", {}, el("div", { class: "filters" }, box, el("button", { type: "button", id: "search-go", onclick: run }, "Search")), results);
+  }
+
+  async function loadNotes() {
+    try { state.notes = await api(`/api/runs/${runId}/annotations`); } catch { state.notes = state.notes || []; }
+  }
+
+  async function saveNote(text, eventId) {
+    try {
+      await api(`/api/runs/${runId}/annotations`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, ...(eventId ? { from_event_id: eventId } : {}) }) });
+      await loadNotes();
+      toast("Note saved");
+      renderBody();
+    } catch (err) { toast(`Note failed: ${err.message}`); }
+  }
+
+  // Notes: the researcher's interpretation, kept apart from the record.
+  function notesView() {
+    const text = el("textarea", { id: "note-text", placeholder: "A note on the run as a whole (notes on one event: open it in Events)" });
+    const byId = new Map(state.events.map((e) => [e.id, e]));
+    return el("div", { class: "notes" },
+      el("p", { class: "muted" }, "Notes are your interpretation. They are kept apart from the events (the record) and can be edited or deleted; they are in the export."),
+      (state.notes || []).length
+        ? el("div", { class: "notable" }, state.notes.map((n) => {
+          const e = byId.get(n.from_event_id);
+          return el("div", { class: "note" },
+            el("span", { class: "meta" }, e ? el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); showEvent(e.id); } },
+              `${clock(e.ts)} ${e.agent_id || "lab"} ${e.type}`) : "the run"),
+            el("span", { class: "text" }, n.text),
+            el("button", { type: "button", class: "danger", "aria-label": "Delete note", onclick: async () => {
+              if (!confirm("Delete this note?")) return;
+              await api(`/api/annotations/${n.id}`, { method: "DELETE" });
+              await loadNotes();
+              renderBody();
+            } }, "×"));
+        }))
+        : el("div", { class: "muted" }, "No notes yet."),
+      text,
+      el("button", { type: "button", id: "note-save", class: "primary", onclick: () => text.value.trim() && saveNote(text.value.trim()) }, "Add note"));
   }
 
   // Summary: counts computed by the API from the events alone (no model involved).
@@ -986,6 +1220,7 @@ async function runView(runId) {
           ? el("div", { class: "content" }, s.agents[id].finish_summary)  // agent text: text only
           : el("div", { class: "muted" }, "no finish summary")))),
       el("h2", {}, "Who messaged whom"),
+      graphView(s),
       Object.keys(s.messages).length
         ? el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "From"), el("th", {}, "To"), el("th", {}, "Messages"))),
             el("tbody", {}, Object.entries(s.messages).flatMap(([from, targets]) =>
@@ -1131,7 +1366,14 @@ async function runView(runId) {
     const matching = state.events.filter((e) =>
       (!f.agent || e.agent_id === f.agent) && (!f.source || e.source === f.source) &&
       (!f.type || e.type.includes(f.type)));
-    const shown = matching.slice(-500).reverse();
+    // The newest 500, or 500 around an event being shown.
+    let shown = matching.slice(-500);
+    if (state.focus && !shown.some((e) => e.id === state.focus)) {
+      const at = matching.findIndex((e) => e.id === state.focus);
+      if (at >= 0) shown = matching.slice(Math.max(0, at - 250), at + 250);
+    }
+    shown = shown.slice().reverse();
+    const noted = new Set((state.notes || []).map((n) => n.from_event_id));
     const rows = [];
     for (const e of shown) {
       rows.push(el("tr", { class: "clickable", "data-event-id": e.id,
@@ -1139,9 +1381,15 @@ async function runView(runId) {
         el("td", { class: "ts" }, clock(e.ts)),
         el("td", { class: `src-${e.source}` }, e.source),
         el("td", {}, e.agent_id || ""),
-        el("td", { class: "type" }, e.type),
+        el("td", { class: "type" }, e.type, noted.has(e.id) ? el("span", { class: "noted", title: "has a note" }, " ✎") : ""),
         el("td", { class: "summary" }, summary(e))));
-      if (state.open.has(e.id)) rows.push(el("tr", {}, el("td", { colspan: 5 }, el("pre", {}, JSON.stringify(e, null, 2)))));
+      if (state.open.has(e.id)) {
+        const note = el("textarea", { class: "event-note", placeholder: "Your note on this event…", "data-note-for": e.id });
+        rows.push(el("tr", {}, el("td", { colspan: 5 }, el("pre", {}, JSON.stringify(e, null, 2)),
+          (state.notes || []).filter((n) => n.from_event_id === e.id).map((n) => el("div", { class: "note-inline" }, "✎ ", n.text)),
+          el("div", { class: "note-add" }, note,
+            el("button", { type: "button", onclick: () => note.value.trim() && saveNote(note.value.trim(), e.id) }, "Add note")))));
+      }
     }
     return el("div", {},
       el("div", { class: "filters" },
@@ -1172,6 +1420,7 @@ async function runView(runId) {
   } catch (err) {
     toast(`Cannot load events: ${err.message}`);
   }
+  await loadNotes();
   if (state.run) renderHeader();
   renderBody();
   let runTimer = null;
@@ -1183,6 +1432,7 @@ async function runView(runId) {
   stream.onmessage = (message) => {
     const event = JSON.parse(message.data);
     state.events.push(event);
+    if (event.type.startsWith("file.")) state.files = null;  // reloaded when shown
     if (/^(run|agent|budget)\./.test(event.type)) scheduleRun();
     scheduleRender();
   };

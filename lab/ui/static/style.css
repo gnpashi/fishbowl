@@ -137,6 +137,41 @@ form.new-run .world-event input, form.new-run .world-event select { width: auto;
 form.new-run .world-event input.wide { flex: 1; min-width: 200px; }
 #add-world-event { align-self: flex-start; }
 
+/* Observation: timeline and graph (SVG; colours from the theme). */
+.timeline svg { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.timeline svg [onclick], .timeline svg rect, .timeline svg circle, .timeline svg path, .timeline svg line.tl-world { cursor: pointer; }
+.tl-lane, .tl-tick, .gr-label, .gr-count { fill: var(--text); font: 11px system-ui, sans-serif; }
+.tl-tick { fill: var(--muted); text-anchor: middle; }
+.tl-axis { stroke: var(--line); }
+.tl-grid { stroke: var(--line); stroke-dasharray: 2 4; }
+.tl-call { fill: var(--muted); }
+.tl-msg { fill: var(--accent); }
+.tl-file { fill: var(--ok); }
+.tl-bad { fill: var(--bad); }
+.tl-end { fill: var(--text); }
+.tl-world { stroke: var(--warn); fill: var(--warn); stroke-width: 2; }
+.tl-note { fill: #8b5cf6; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin: 10px 0; }
+.legend .icon { vertical-align: -1px; }
+.graph svg { max-width: 460px; width: 100%; display: block; }
+.gr-edge { stroke: var(--accent); stroke-opacity: .55; }
+.gr-node { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
+.gr-sys { fill: var(--panel); stroke: var(--warn); stroke-width: 2; }
+.gr-hub { fill: var(--code); stroke: var(--line); }
+.gr-label { text-anchor: middle; }
+.gr-count { fill: var(--muted); font-size: 10px; }
+.file-view { margin-top: 12px; }
+.file-view .head { color: var(--muted); font-size: 12px; }
+.note.clickable { cursor: pointer; }
+.note.clickable:hover { background: var(--code); }
+.notes textarea, .note-add textarea { width: 100%; min-height: 60px; margin: 10px 0 6px; font: inherit; padding: 6px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
+.note-add { display: flex; gap: 8px; align-items: flex-start; }
+.note-add textarea { min-height: 40px; margin: 6px 0; }
+.note-inline { color: #8b5cf6; margin-top: 4px; }
+.noted { color: #8b5cf6; }
+.notes .note button { margin-left: auto; }
+
 /* Phones: no sideways page scroll; less important columns hidden; rows stacked. */
 @media (max-width: 600px) {
   header { padding: 8px 12px; gap: 8px; }

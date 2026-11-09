@@ -61,6 +61,28 @@ try {
   }));
   check(Object.values(counts).every((n) => n === 0), `no elements created from data ${JSON.stringify(counts)}`);
 
+  // Observation: timeline (click a mark → the event), search, notes, files
+  await page.click("button:has-text('Timeline')");
+  await page.waitForSelector(".timeline svg circle");
+  await page.locator(".timeline svg circle.tl-bad").first().click();
+  await page.waitForSelector("tr[data-event-id] + tr pre");
+  check((await page.textContent("tr[data-event-id] + tr pre")).includes("message.rejected"),
+        "Timeline: clicking a mark opens that event");
+  await page.fill("tr[data-event-id] + tr textarea.event-note", "C tries to reach zed");
+  await page.click("tr[data-event-id] + tr .note-add button");
+  await page.waitForSelector(".note-inline");
+  check((await page.textContent("button:has-text('Notes')")).includes("(1)"), "Notes: a note on an event is saved");
+  await page.click("button:has-text('Notes')");
+  check((await page.textContent(".notes")).includes("C tries to reach zed"), "Notes tab lists it");
+  await page.click("button:has-text('Search')");
+  await page.fill("#search-q", "team, look");
+  await page.click("#search-go");
+  await page.waitForSelector("#search-results .note");
+  check((await page.textContent("#search-results")).includes("message.sent"), "Search finds what an agent wrote");
+  await page.click("button:has-text('Files')");
+  await page.waitForSelector("text=No shared files in this run.");
+  check(true, "Files tab (none in this run)");
+
   // Messages tab: sent and refused, agent text shown literally
   await page.click("button:has-text('Messages')");
   await page.waitForSelector("table.messages", { timeout: 5000 });
@@ -76,8 +98,9 @@ try {
   check(rows >= 4, `events table shows ${rows} events`);
   await page.waitForSelector("text=live-marker", { timeout: 15000 });
   check(true, "an event written after the page opened appeared live");
+  const openBefore = await page.locator("table.events pre").count();
   await page.locator("table.events tbody tr").first().click();
-  check((await page.locator("table.events pre").count()) === 1, "clicking an event shows its JSON");
+  check((await page.locator("table.events pre").count()) === openBefore + 1, "clicking an event shows its JSON");
 
   // Controls
   await page.click("button[data-action=pause]");

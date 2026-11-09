@@ -306,6 +306,35 @@ try {
   });
   check(worldDiff.length === 0, `Clone & edit of a world changes nothing unasked (${JSON.stringify(worldDiff)})`);
 
+  // Evaluation: pick a suite, use its task as the goal
+  await page.click("#new-run");
+  await page.waitForSelector("#f-suite");
+  await page.fill("#f-name", "graded");
+  await page.selectOption("#g0-model", "mock-model");
+  await page.selectOption("#f-suite", "smoke");
+  check((await page.textContent("#suite-about")).includes("hidden"), "Evaluation: the suite is described");
+  await page.click("#use-suite-task");
+  check((await page.inputValue("#g0-goal")).includes("answer.txt"), "Evaluation: the suite's task becomes the goal");
+  await page.selectOption("#f-aggregate", "all");
+  await page.click("form.new-run button[type=submit]");
+  await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
+  const graded = await page.evaluate(async () => {
+    const run = await (await fetch(`/api/runs/${location.hash.split("/").pop()}`)).json();
+    return { config: (await (await fetch(`/api/experiments/${run.experiment_id}`)).json()).config.evaluation, status: run.evaluation };
+  });
+  check(JSON.stringify(graded.config) === JSON.stringify({ suite: "smoke", aggregate: "all" }) && graded.status.status === "pending",
+        `Evaluation: stored with the experiment (${JSON.stringify(graded)})`);
+  await page.waitForSelector(".evaluation");
+  check((await page.textContent(".evaluation")).includes("smoke"), "Run page: the evaluation is shown");
+
+  // Compare: experiments with finished runs, mean ± sd and N
+  await page.click("#compare-link");
+  await page.waitForSelector("#comparison");
+  const comparison = await page.textContent("#comparison");
+  check(comparison.includes("ui test") && comparison.includes("N = "), "Compare: experiments with their finished runs");
+  await page.locator("#comparison tbody tr.clickable").first().click();
+  check((await page.locator("#comparison tr.sub").count()) >= 1, "Compare: a row opens its runs");
+
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
 } catch (err) {
   check(false, `unexpected: ${err.message}`);

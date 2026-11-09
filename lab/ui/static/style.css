@@ -172,6 +172,15 @@ form.new-run .world-event input.wide { flex: 1; min-width: 200px; }
 .noted { color: #8b5cf6; }
 .notes .note button { margin-left: auto; }
 
+.eval-ok { color: var(--ok); font-weight: 600; }
+.eval-bad { color: var(--bad); font-weight: 600; }
+.evaluation table { max-width: 480px; }
+.evaluation button { margin-top: 8px; }
+table.comparison td { white-space: nowrap; }
+table.comparison tr.sub td { background: var(--code); font-size: 13px; }
+.small { font-size: 11px; }
+label.pick { display: inline-flex; gap: 4px; align-items: center; margin-right: 10px; }
+
 /* Phones: no sideways page scroll; less important columns hidden; rows stacked. */
 @media (max-width: 600px) {
   header { padding: 8px 12px; gap: 8px; }

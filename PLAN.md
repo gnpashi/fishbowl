@@ -1,7 +1,7 @@
 # Fishbowl / Agent Lab — Build Plan
 
 **Based on:** `SPEC.md` (spec summary v3, November 7, 2026)
-**Status:** Stages 0–7 done (Nov 8, 2026). Stages 8 and 9 built and tested here (checks on the VM pending); peak/off-peak pricing; stage 10 in progress (Nov 9, the user asked for stages 9 and 10 together). Milestone A (24 h) postponed by the user's decision.
+**Status:** Stages 0–7 done (Nov 8, 2026). Stages 8 and 9 built and tested here (checks on the VM pending); peak/off-peak pricing; stage 10 built and tested here (Nov 9, the user asked for stages 9 and 10 together; its DoD is the v3 §6 runs on the VM). Milestone A (24 h) postponed by the user's decision.
 
 ---
 
@@ -393,6 +393,8 @@ Three to five agents, 24–48 hours, with shared resources and a crisis. Documen
   - Comparison screen: a runs × metrics table, grouped by experiment/condition, with mean, standard deviation and N.
   - Peer review / LLM judge: **optional**, blind (anonymized aliases), recorded as a separate data point and never a substitute for an external test.
 - **DoD:** the v3 §6 experiment (A: 3 communicating, B: 3 isolated, C: one agent with the same total budget) × 5 repetitions, with a comparison table.
+
+> **Status (Nov 9, 2026):** built. `eval_suites/<suite>/` (suite.yaml with the task, `hidden/` tests), in the admin image only; suites `smoke` and `intervals` (14 hidden tests that tell a correct solution, 14/14, from one that does not merge touching intervals, 12/14). An experiment's `evaluation` {suite, aggregate any|all|mean}: when a run finishes the manager evaluates each agent in the background (`lab/runner/evaluator.py`): its collected workspace and the run's shared files go into a separate container with the hidden tests, no network, uid 1000, no capabilities, capped resources and a time limit, removed afterwards; `eval.started` / `eval.result` per agent / `eval.done`. Resumed after a restart; failures recorded; `POST /api/runs/{id}/evaluate` to run again. Metrics from events (`lab/admin/metrics.py`) and `GET /api/comparison` (mean, sd, N per experiment); UI: Evaluation in New run (with "use its task as the goal"), the result in the runs list and on the run page, and a Compare screen. The VM escape check now also checks the evaluator (no internet, no gateway, uid 1000, no caps). `lab/tools/v3_experiment.py` creates A/B/C with the same total budget and time, runs N repetitions one at a time, and prints the table. **Not built:** the optional blind LLM judge (left for when a task needs it; peer review must never replace the external tests). **Remaining for DoD:** run `v3_experiment` on the VM (a dry run with `--model mock-model` first).
 
 ### 🎯 Milestone C — first comparative experiment
 Run v3 §6 and write a report that includes negative results, costs and the limits of interpretation.

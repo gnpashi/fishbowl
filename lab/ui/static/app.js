@@ -96,6 +96,7 @@ function route() {
   const match = location.hash.match(/^#\/runs\/([a-z0-9-]+)$/);
   if (match) runView(match[1]);
   else if (location.hash === "#/new") newRunView();
+  else if (location.hash === "#/compare") compareView();
   else if (/^#\/new\/exp-[a-z0-9]+$/.test(location.hash)) newRunView(location.hash.split("/").pop());
   else runsView();
 }
@@ -111,6 +112,14 @@ document.getElementById("kill-all").addEventListener("click", async () => {
   }
 });
 
+// An evaluation's outcome in a few characters: ✓ / ✗ with the score, or its status.
+function evalBadge(evaluation) {
+  if (!evaluation) return el("span", { class: "muted" }, "–");
+  if (evaluation.status !== "done") return el("span", { class: "muted" }, evaluation.status === "running" ? "evaluating…" : "to evaluate");
+  return el("span", { class: evaluation.success ? "eval-ok" : "eval-bad", title: `${evaluation.suite}: score ${evaluation.score}` },
+    `${evaluation.success ? "✓" : "✗"} ${Math.round(evaluation.score * 100)}%`);
+}
+
 // --- runs list ----------------------------------------------------------------------
 
 async function runsView() {
@@ -125,6 +134,7 @@ async function runsView() {
           el("td", { class: "muted opt" }, run.id, run.series ? ` · ${run.series.index + 1}/${run.series.of}` : ""),
           el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
           el("td", {}, run.agents.length),
+          el("td", {}, evalBadge(run.evaluation)),
           el("td", { class: "opt" }, time(run.started_at || run.created_at)),
           el("td", {}, duration(runDuration(run))),
           el("td", {}, spentBar(run.budget))));
@@ -132,7 +142,7 @@ async function runsView() {
         el("h1", {}, "Runs"),
         runs.length
           ? el("table", {},
-              el("thead", {}, el("tr", {}, ["Experiment", "Run", "State", "Agents", "Started", "Time", "Spent"].map((h) => el("th", { class: ["Run", "Started"].includes(h) ? "opt" : "" }, h)))),
+              el("thead", {}, el("tr", {}, ["Experiment", "Run", "State", "Agents", "Result", "Started", "Time", "Spent"].map((h) => el("th", { class: ["Run", "Started"].includes(h) ? "opt" : "" }, h)))),
               el("tbody", {}, rows))
           : el("div", { class: "empty" }, "No runs yet. Create agent specs, an experiment and a run through the Admin API."));
     } catch (err) {
@@ -142,6 +152,57 @@ async function runsView() {
   await render();
   timer = setInterval(render, 3000);
   cleanup = () => clearInterval(timer);
+}
+
+// --- compare experiments (stage 10) -------------------------------------------------
+
+async function compareView() {
+  app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "Compare experiments"),
+    el("div", { class: "empty" }, "Loading…"));
+  let rows;
+  try {
+    rows = await api("/api/comparison");
+  } catch (err) {
+    app.replaceChildren(el("div", { class: "empty" }, `Cannot load: ${err.message}`));
+    return;
+  }
+  const chosen = new Set(rows.map((r) => r.experiment_id));
+  const fmt = {
+    success: (v) => `${Math.round(v * 100)}%`, score: (v) => `${Math.round(v * 100)}%`,
+    cost_usd: (v) => `$${v.toFixed(4)}`, elapsed_s: (v) => duration(v),
+    llm_calls: (v) => v.toFixed(1), messages_sent: (v) => v.toFixed(1),
+  };
+  const cell = (m, stat) => {
+    if (!stat || stat.n === 0 || stat.mean === null) return el("td", { class: "muted" }, "–");
+    return el("td", {}, fmt[m](stat.mean), stat.sd !== null ? el("span", { class: "muted" }, ` ± ${fmt[m](stat.sd)}`) : null,
+      el("div", { class: "muted small" }, `N = ${stat.n}`));
+  };
+  const table = el("div");
+  const draw = () => {
+    const shown = rows.filter((r) => chosen.has(r.experiment_id));
+    table.replaceChildren(shown.length ? el("div", { class: "scroll" }, el("table", { class: "comparison", id: "comparison" },
+      el("thead", {}, el("tr", {}, ["Experiment", "Conditions", "Runs", "Success", "Score", "Cost", "Time", "Model calls", "Messages"]
+        .map((h) => el("th", {}, h)))),
+      el("tbody", {}, shown.flatMap((r) => [
+        el("tr", { class: "clickable", onclick: () => { r.open = !r.open; draw(); } },
+          el("td", {}, r.name), el("td", { class: "muted" }, `${r.agents} agent${r.agents === 1 ? "" : "s"}, ${r.channels} channel${r.channels === 1 ? "" : "s"}, $${r.budget_usd}, ${duration(r.duration_s)}${r.suite ? `, ${r.suite}` : ""}`),
+          el("td", {}, r.runs.length),
+          ...["success", "score", "cost_usd", "elapsed_s", "llm_calls", "messages_sent"].map((m) => cell(m, r.metrics[m]))),
+        ...(r.open ? r.runs.map((run) => el("tr", { class: "sub" },
+          el("td", {}, el("a", { href: `#/runs/${run.run_id}` }, run.run_id)), el("td", { class: "muted" }, run.end_reason || ""), el("td", {}, ""),
+          el("td", {}, run.success === null ? "–" : run.success ? "✓" : "✗"), el("td", {}, run.score === null ? "–" : `${Math.round(run.score * 100)}%`),
+          el("td", {}, `$${run.cost_usd.toFixed(4)}`), el("td", {}, duration(run.elapsed_s)), el("td", {}, run.llm_calls), el("td", {}, run.messages_sent))) : []),
+      ])))) : el("div", { class: "empty" }, "Pick experiments above."));
+  };
+  app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "Compare experiments"),
+    el("p", { class: "muted" }, "Finished runs of each experiment: mean ± standard deviation, and N. Click a row for its runs. A difference here is a starting point: check N, the conditions, and what the agents actually did."),
+    rows.length ? el("div", { class: "filters" }, rows.map((r) => {
+      const box = el("input", { type: "checkbox", checked: true, "data-exp": r.experiment_id });
+      box.addEventListener("change", () => { if (box.checked) chosen.add(r.experiment_id); else chosen.delete(r.experiment_id); draw(); });
+      return el("label", { class: "pick" }, box, ` ${r.name}`);
+    })) : el("div", { class: "empty" }, "No finished runs yet."),
+    table);
+  draw();
 }
 
 // --- new run ----------------------------------------------------------------------------
@@ -263,6 +324,7 @@ async function formFromExperiment(experiment) {
       .map((c) => ({ name: c.name, members: [...c.members] })),
     board: (experiment.config.channels || []).some(isBoard),
     world: experiment.config.world || {},
+    evaluation: experiment.config.evaluation || null,
     dm: experiment.config.dm_policy !== "none",
   };
 }
@@ -447,10 +509,11 @@ function worldSection(initial, board, getGroups, getChannels) {
 async function newRunView(fromExperimentId) {
   let models = [];
   let limits = {};
+  let suites = [];
   let source = null;
   let prefill = null;
   try {
-    [models, limits] = await Promise.all([api("/api/models"), api("/api/limits")]);
+    [models, limits, suites] = await Promise.all([api("/api/models"), api("/api/limits"), api("/api/eval-suites")]);
     if (fromExperimentId) {
       source = await api(`/api/experiments/${fromExperimentId}`);
       prefill = await formFromExperiment(source);
@@ -659,6 +722,34 @@ async function newRunView(fromExperimentId) {
     return summaryBox;
   }
 
+  // Hidden tests run after each run on each agent's work (its files and the shared ones).
+  const evaluation = { suite: d.evaluation ? d.evaluation.suite : "", aggregate: d.evaluation ? d.evaluation.aggregate : "any" };
+  function evaluationSection() {
+    const about = el("p", { class: "muted", id: "suite-about" });
+    const useTask = el("button", { type: "button", id: "use-suite-task", onclick: () => {
+      const suite = suites.find((x) => x.name === evaluation.suite);
+      if (!suite) return;
+      for (const g of groups) g.goal = suite.task;
+      renderGroups();
+      toast("Every group's goal is now the suite's task");
+    } }, "Use its task as every group's goal");
+    const show = () => {
+      const suite = suites.find((x) => x.name === evaluation.suite);
+      about.textContent = suite ? `${suite.description} The tests are hidden from the agents.` : "No evaluation: nothing is tested after the run.";
+      useTask.hidden = !suite;
+      aggregate.disabled = !suite;
+    };
+    const pick = el("select", { id: "f-suite", "aria-label": "Evaluation suite" },
+      el("option", { value: "" }, "None"), suites.map((x) => el("option", { value: x.name, selected: x.name === evaluation.suite }, x.name)));
+    pick.addEventListener("change", () => { evaluation.suite = pick.value; show(); });
+    const aggregate = el("select", { id: "f-aggregate", "aria-label": "Run result" },
+      [["any", "the run succeeds if any agent passes"], ["all", "…if every agent passes"], ["mean", "score: the agents' mean"]]
+        .map(([v, l]) => el("option", { value: v, selected: v === evaluation.aggregate }, l)));
+    aggregate.addEventListener("change", () => { evaluation.aggregate = aggregate.value; });
+    show();
+    return el("div", {}, el("div", { class: "row" }, el("div", {}, pick), el("div", {}, aggregate)), about, useTask);
+  }
+
   const status = el("span", { class: "muted" });
   const form = el("form", { class: "new-run" },
     source ? el("p", { class: "clone-note" }, "A copy of ", el("a", { href: "#/" }, source.name),
@@ -686,6 +777,8 @@ async function newRunView(fromExperimentId) {
     el("label", { class: "check" },
       el("input", { type: "checkbox", name: "dm", id: "f-dm", checked: d.dm !== false }),
       " Allow direct messages between agents that share a channel"),
+    el("h2", {}, "Evaluation"),
+    evaluationSection(),
     el("h2", {}, "World"),
     worldUi.element,
     el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Start run"), status));
@@ -759,6 +852,7 @@ async function newRunView(fromExperimentId) {
         channels: [...chosen.map((c) => ({ name: c.name, members: c.members })),
                    ...(worldUi.board() ? [{ name: "board", members: ["*"] }] : [])],
         world: worldUi.collect(),
+        ...(evaluation.suite ? { evaluation: { suite: evaluation.suite, aggregate: evaluation.aggregate } } : {}),
         dm_policy: v.dm === "on" ? "shared_channel" : "none",
         ...(v.seed !== "" ? { seed: num("seed") } : {}),
         ...(source ? { cloned_from: source.id } : {}) }));
@@ -1193,7 +1287,23 @@ async function runView(runId) {
     const row = (label, f) => el("tr", {}, el("th", {}, label), ids.map((id) => el("td", {}, f(s.agents[id]))));
     const counts = (obj) => Object.entries(obj).map(([k, n]) => `${k} ${n}`).join(", ") || "–";
     const t = s.totals;
+    const ev = state.run.evaluation;
+    const evalBox = ev ? el("div", { class: "evaluation" },
+      el("h2", {}, "Evaluation"),
+      el("p", {}, `Suite ${ev.suite} (hidden tests). `, evalBadge(ev),
+        ev.status === "done" ? ` · the run ${ev.aggregate === "mean" ? "scores the agents' mean" : ev.aggregate === "all" ? "needs every agent to pass" : "succeeds if any agent passes"}` : ""),
+      Object.keys(ev.agents).length
+        ? el("table", {}, el("thead", {}, el("tr", {}, ["Agent", "Tests passed", "Score"].map((h) => el("th", {}, h)))),
+            el("tbody", {}, Object.entries(ev.agents).map(([a, r]) => el("tr", {}, el("td", {}, a),
+              el("td", {}, `${r.passed} / ${r.total}`), el("td", { class: r.success ? "eval-ok" : "eval-bad" }, `${Math.round(r.score * 100)}%`)))))
+        : null,
+      state.run.state === "finished" ? el("button", { type: "button", id: "evaluate-again", onclick: async () => {
+        toast("Evaluating…");
+        try { await api(`/api/runs/${runId}/evaluate`, { method: "POST" }); await loadRun(); state.summaryAt = 0; renderBody(); toast("Evaluated"); }
+        catch (err) { toast(`Evaluation failed: ${err.message}`); }
+      } }, ev.status === "done" ? "Evaluate again" : "Evaluate now") : null) : null;
     return el("div", { class: "summary" },
+      evalBox,
       el("div", { class: "cards" },
         [["Cost", usd(t.cost_usd)], ["Model calls", t.calls], ["Messages", t.messages_sent],
          ["Messages refused", t.messages_refused], ["Calls refused", t.calls_refused]].map(([label, value]) =>

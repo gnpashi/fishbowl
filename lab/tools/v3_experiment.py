@@ -1,0 +1,122 @@
+"""The v3 §6 comparative experiment, end to end, through the Admin API.
+
+    docker compose exec admin python -m lab.tools.v3_experiment --repetitions 5
+
+Three experiments on the same task (an evaluation suite with hidden tests), the same
+total budget and the same time:
+  A  three agents in one channel (they can talk),
+  B  three isolated agents (same goal, no communication),
+  C  one agent with the whole budget.
+Each is repeated N times, one run at a time (so at most 3 agents run at once on the
+small VM), then the comparison table is printed: success, score, cost, time, model
+calls and messages, as mean ± sd and N. A and B differ only in communication; B and C
+in the number of agents with the budget held constant (SPEC v3 §6).
+
+--model mock-model runs the whole pipeline at no cost (the mock writes no solution, so
+every evaluation fails: that is the expected result of a dry run).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+import httpx
+
+from lab.tools._api import wait_for_api
+
+API = "http://127.0.0.1:8000"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--suite", default="intervals")
+    parser.add_argument("--repetitions", type=int, default=5)
+    parser.add_argument("--model", default="deepseek-flash")
+    parser.add_argument("--budget", type=float, default=0.30, help="USD per run (all its agents)")
+    parser.add_argument("--duration", type=int, default=600, help="seconds per run")
+    parser.add_argument("--rate", type=int, default=6, help="model calls per minute per agent")
+    parser.add_argument("--name", default="v3", help="prefix of the experiment names")
+    args = parser.parse_args()
+
+    wait_for_api(API)
+    http = httpx.Client(base_url=API, timeout=60, headers={"X-Fishbowl-Request": "1"})
+
+    def post(path: str, body: dict) -> dict:
+        r = http.post(path, json=body)
+        if r.status_code >= 300:
+            raise SystemExit(f"{path}: {r.status_code} {r.text}")
+        return r.json()
+
+    suites = {s["name"]: s for s in http.get("/api/eval-suites").json()}
+    if args.suite not in suites:
+        raise SystemExit(f"unknown suite {args.suite!r}; available: {sorted(suites)}")
+    task = suites[args.suite]["task"]
+
+    def spec(name: str, budget: float) -> str:
+        config = {"goal": task, "model": args.model, "budget_usd": budget,
+                  "rate_per_min": args.rate, "max_steps": 200, "allow_finish": True}  # fmt: skip
+        return post("/api/agent-specs", {"name": name, "config": config})["id"]
+
+    three = ["agent-1", "agent-2", "agent-3"]
+    third = round(args.budget / 3, 6)
+    designs = [
+        ("A (3, talking)", [(a, spec(f"{args.name} A", third)) for a in three],
+         [{"name": "team", "members": three}]),
+        ("B (3, isolated)", [(a, spec(f"{args.name} B", third)) for a in three], []),
+        ("C (1, whole budget)", [("agent-1", spec(f"{args.name} C", args.budget))], []),
+    ]  # fmt: skip
+    experiments = []
+    for label, agents, channels in designs:
+        exp = post("/api/experiments", {
+            "name": f"{args.name} {label}",
+            "agents": [{"agent_id": a, "spec_id": s} for a, s in agents],
+            "duration_s": args.duration, "budget_usd": args.budget, "channels": channels,
+            "evaluation": {"suite": args.suite, "aggregate": "any"},
+        })  # fmt: skip
+        experiments.append(exp)
+        print(f"created {exp['id']}  {exp['name']}", flush=True)
+
+    total = len(experiments) * args.repetitions
+    done = 0
+    for exp in experiments:  # one experiment at a time, its repetitions one after another
+        runs = post(f"/api/experiments/{exp['id']}/series",
+                    {"repetitions": args.repetitions, "mode": "sequential"})  # fmt: skip
+        for run in runs:
+            while True:
+                state = http.get(f"/api/runs/{run['id']}").json()
+                evaluation = state.get("evaluation") or {}
+                if state["state"] in ("finished", "failed") and evaluation.get("status") == "done":
+                    break
+                if state["state"] == "failed":
+                    break
+                time.sleep(10)
+            done += 1
+            result = "✓" if evaluation.get("success") else "✗"
+            print(f"[{done}/{total}] {exp['name']}  {run['id']}  {state['state']}"
+                  f" ({state.get('end_reason')})  {result} score {evaluation.get('score')}"
+                  f"  ${state['budget']['spent_usd']:.4f}", flush=True)  # fmt: skip
+
+    ids = ",".join(e["id"] for e in experiments)
+    rows = http.get("/api/comparison", params={"experiments": ids}).json()
+    columns = [("success", 100, 0), ("score", 100, 0), ("cost_usd", 1, 4), ("elapsed_s", 1, 0),
+               ("llm_calls", 1, 1), ("messages_sent", 1, 1)]  # fmt: skip
+    print("\n" + "experiment".ljust(24) + "  N  " + "".join(c[0].ljust(15) for c in columns))
+    for r in rows:
+        cells = [_cell(r["metrics"][key], scale, digits) for key, scale, digits in columns]
+        print(f"{r['name'][:24]:24} {len(r['runs']):2}  " + "".join(c.ljust(15) for c in cells))
+    print("\nSee also Compare in the UI. A difference needs more than a few runs to mean much.")
+    return 0
+
+
+def _cell(stat: dict, scale: float, digits: int) -> str:
+    """mean ± sd of one metric (scaled), or - when there are no values."""
+    if stat["mean"] is None:
+        return "-"
+    sd = f"±{stat['sd'] * scale:.{digits}f}" if stat["sd"] is not None else ""
+    return f"{stat['mean'] * scale:.{digits}f}{sd}"
+
+
+if __name__ == "__main__":
+    sys.exit(main())

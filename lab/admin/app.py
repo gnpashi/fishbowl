@@ -31,6 +31,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from lab import __version__
 from lab.admin.manager import Manager, ManagerError
 from lab.admin.summary import summarize
+from lab.gateway.files import file_versions
 from lab.store import connect, migrate, read_events
 from lab.store.budget import (
     BudgetError,
@@ -39,7 +40,7 @@ from lab.store.budget import (
     revoke_credential,
     spend,
 )
-from lab.store.events import MAX_PAGE, SOURCES
+from lab.store.events import MAX_PAGE, SOURCES, utc_now
 
 
 @asynccontextmanager
@@ -509,6 +510,121 @@ def _run_events(run_id: str) -> Iterator[dict[str, Any]]:
         conn.close()
 
 
+@app.get("/api/runs/{run_id}/files")
+def run_files(run_id: str, manager: Mgr, db: Db) -> list[dict[str, Any]]:
+    """Every version of every shared file of a run, oldest first."""
+    _call(manager.get_run, run_id)
+    return file_versions(db, run_id)
+
+
+@app.get("/api/runs/{run_id}/files/content")
+def run_file_content(
+    run_id: str, manager: Mgr, db: Db, space: str, path: str, version: int
+) -> dict[str, Any]:
+    _call(manager.get_run, run_id)
+    row = db.execute(
+        "SELECT content, deleted, agent_id FROM shared_files"
+        " WHERE run_id = ? AND space = ? AND path = ? AND version = ?",
+        (run_id, space, path, version),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(404, "no such file version")
+    content = None if row["deleted"] else bytes(row["content"]).decode("utf-8", "replace")
+    return {"space": space, "path": path, "version": version, "author": row["agent_id"],
+            "deleted": bool(row["deleted"]), "content": content}  # fmt: skip
+
+
+MAX_SEARCH_RESULTS = 200
+
+
+@app.get("/api/runs/{run_id}/search")
+def search_run(
+    run_id: str, manager: Mgr, db: Db, q: Annotated[str, Query(min_length=2, max_length=200)]
+) -> dict[str, Any]:
+    """Events of a run whose content contains `q` (any case): what agents said, thought,
+    ran and wrote, and everything else recorded. Returns a snippet around each hit."""
+    _call(manager.get_run, run_id)
+    pattern = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    rows = db.execute(
+        "SELECT id, ts, agent_id, source, type, payload FROM events WHERE run_id = ?"
+        " AND payload LIKE ? ESCAPE '\\' ORDER BY id LIMIT ?",
+        (run_id, pattern, MAX_SEARCH_RESULTS + 1),
+    ).fetchall()
+    hits = []
+    for r in rows[:MAX_SEARCH_RESULTS]:
+        text = json.loads(r["payload"])
+        flat = json.dumps(text, ensure_ascii=False)
+        at = flat.lower().find(q.lower())
+        snippet = flat[max(0, at - 120) : at + len(q) + 120] if at >= 0 else flat[:240]
+        hits.append({"id": r["id"], "ts": r["ts"], "agent_id": r["agent_id"],
+                     "source": r["source"], "type": r["type"], "snippet": snippet})  # fmt: skip
+    return {"query": q, "hits": hits, "truncated": len(rows) > MAX_SEARCH_RESULTS}
+
+
+class AnnotationIn(BaseModel):
+    text: str = Field(min_length=1, max_length=10_000)
+    from_event_id: int | None = None
+    to_event_id: int | None = None
+
+
+def _annotation(row) -> dict[str, Any]:
+    return {k: row[k] for k in ("id", "run_id", "from_event_id", "to_event_id", "text",
+                                "created_at", "updated_at")}  # fmt: skip
+
+
+@app.get("/api/runs/{run_id}/annotations")
+def list_annotations(run_id: str, db: Db) -> list[dict[str, Any]]:
+    """The researcher's notes on a run (interpretation; kept apart from the events)."""
+    rows = db.execute(
+        "SELECT * FROM annotations WHERE run_id = ? ORDER BY COALESCE(from_event_id, 0), id",
+        (run_id,),
+    ).fetchall()
+    return [_annotation(r) for r in rows]
+
+
+@app.post("/api/runs/{run_id}/annotations", status_code=201)
+def add_annotation(run_id: str, body: AnnotationIn, manager: Mgr, db: Db) -> dict[str, Any]:
+    _call(manager.get_run, run_id)
+    for event_id in (body.from_event_id, body.to_event_id):
+        if (
+            event_id is not None
+            and not db.execute(
+                "SELECT 1 FROM events WHERE id = ? AND run_id = ?", (event_id, run_id)
+            ).fetchone()
+        ):
+            raise HTTPException(422, f"event {event_id} is not in run {run_id}")
+    now = utc_now()
+    cur = db.execute(
+        "INSERT INTO annotations (run_id, from_event_id, to_event_id, text, created_at,"
+        " updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (run_id, body.from_event_id, body.to_event_id, body.text, now, now),
+    )
+    return _annotation(
+        db.execute("SELECT * FROM annotations WHERE id = ?", (cur.lastrowid,)).fetchone()
+    )
+
+
+@app.put("/api/annotations/{annotation_id}")
+def edit_annotation(annotation_id: int, body: AnnotationIn, db: Db) -> dict[str, Any]:
+    cur = db.execute(
+        "UPDATE annotations SET text = ?, from_event_id = ?, to_event_id = ?, updated_at = ?"
+        " WHERE id = ?",
+        (body.text, body.from_event_id, body.to_event_id, utc_now(), annotation_id),
+    )
+    if cur.rowcount == 0:
+        raise HTTPException(404, "no such annotation")
+    return _annotation(
+        db.execute("SELECT * FROM annotations WHERE id = ?", (annotation_id,)).fetchone()
+    )
+
+
+@app.delete("/api/annotations/{annotation_id}")
+def delete_annotation(annotation_id: int, db: Db) -> dict[str, Any]:
+    if db.execute("DELETE FROM annotations WHERE id = ?", (annotation_id,)).rowcount == 0:
+        raise HTTPException(404, "no such annotation")
+    return {"deleted": annotation_id}
+
+
 @app.get("/api/runs/{run_id}/summary")
 def run_summary(run_id: str, manager: Mgr) -> dict[str, Any]:
     """Counts and notable moments computed from the run's events (no model involved)."""
@@ -604,6 +720,33 @@ def _write_export(tar, run, snapshot, folder, artifacts_root: Path, scratch: Pat
         resolved = Path(path).resolve()
         if resolved.is_file() and resolved.is_relative_to(artifacts_root):
             tar.add(resolved, arcname=f"{folder}/workspaces/{resolved.name}")
+    conn = connect()
+    try:
+        versions = file_versions(conn, run_id)
+        if versions:
+            # Every version's metadata, and the content of each file's last version.
+            add_bytes("shared/versions.json", json.dumps(versions, indent=2).encode())
+            latest = {}
+            for v in versions:
+                latest[(v["space"], v["path"])] = v
+            for (space, path), v in sorted(latest.items()):
+                if v["deleted"]:
+                    continue
+                row = conn.execute(
+                    "SELECT content FROM shared_files WHERE run_id = ? AND space = ? AND path = ?"
+                    " AND version = ?",
+                    (run_id, space, path, v["version"]),
+                ).fetchone()
+                add_bytes(f"shared/{space}/{path}", bytes(row["content"]))
+        notes = conn.execute(
+            "SELECT * FROM annotations WHERE run_id = ? ORDER BY id", (run_id,)
+        ).fetchall()
+        if notes:
+            add_bytes("annotations.json",
+                      json.dumps([_annotation(n) for n in notes], indent=2,
+                                 ensure_ascii=False).encode())  # fmt: skip
+    finally:
+        conn.close()
 
 
 @app.post("/api/runs/{run_id}/pause")

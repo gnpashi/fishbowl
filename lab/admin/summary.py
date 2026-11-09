@@ -29,6 +29,8 @@ def _agent() -> dict[str, Any]:
         "messages_read": 0,
         "messages_refused": Counter(),
         "reports": 0,
+        "files_written": 0,
+        "files_read": 0,
         "last_status": None,
         "finish_summary": None,
         "exit": None,
@@ -78,6 +80,17 @@ def summarize(run: dict[str, Any], events: Iterable[dict[str, Any]]) -> dict[str
 
         if kind == "run.state_changed":
             note(event, "run", f"{p.get('from') or 'new'} → {p.get('to')} ({p.get('reason')})")
+        elif kind == "world.event":
+            detail = {
+                k: v for k, v in p.items() if k not in ("index", "kind", "at_s", "fired_at_s")
+            }
+            note(event, "world event", f"{p.get('kind')}: {_text(detail)}")
+        elif kind == "budget.adjusted":
+            note(event, "budget changed", f"{p.get('scope')} {p.get('target')}: "
+                 f"{p.get('budget_before_usd')} → {p.get('budget_after_usd')} USD")  # fmt: skip
+        elif kind == "message.sent" and p.get("from") == "system":
+            target = f"#{p['channel']}" if p.get("channel") else "everyone"
+            talk[("system", target)] += 1
         elif a is None:
             continue
         elif kind == "llm.response":
@@ -107,6 +120,12 @@ def summarize(run: dict[str, Any], events: Iterable[dict[str, Any]]) -> dict[str
             a["messages_sent"] += 1
             target = f"#{p['channel']}" if p.get("channel") else p.get("to") or "?"
             talk[(agent_id, target)] += 1
+        elif kind == "file.written":
+            a["files_written"] += 1
+        elif kind == "file.read":
+            a["files_read"] += 1
+        elif kind == "file.rejected":
+            note(event, "file refused", f"{p.get('space')}/{p.get('path')}: {p.get('reason')}")
         elif kind == "message.read":
             a["messages_read"] += len(p.get("ids") or [])
         elif kind == "message.rejected":

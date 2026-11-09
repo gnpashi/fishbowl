@@ -248,3 +248,85 @@ def test_world_survives_cloning_and_compare(lab):
     assert diff == [{"path": "world.brief", "a": "An island.", "b": "A desert."}]
     with pytest.raises(ManagerError):
         manager.create_experiment("e", agents, 600, 1.0, world={"spaces": "everything"})
+
+
+@pytest.fixture
+def admin(lab):
+    from lab.admin.app import app as admin_app
+
+    manager = lab[0]
+    with TestClient(admin_app, headers={"X-Fishbowl-Request": "1"}) as client:
+        admin_app.state.manager = manager
+        yield client
+
+
+def test_files_search_annotations_and_export(lab, admin, db_file, tmp_path, monkeypatch):
+    import io
+    import json
+    import tarfile
+
+    monkeypatch.setenv("FISHBOWL_ARTIFACTS", str(tmp_path / "artifacts"))
+    manager, runner, clock, client, start, headers = lab
+    run = start(world={"spaces": [{"name": "store", "members": ["*"]}]},
+                channels=[{"name": "all", "members": ["*"]}])  # fmt: skip
+    h = headers(run, "agent-1")
+    client.post(
+        "/files/write",
+        json={"space": "store", "path": "plan.md", "content": "v1 תוכנית"},
+        headers=h,
+    )
+    client.post(
+        "/files/write",
+        json={"space": "store", "path": "plan.md", "content": "v2", "base_version": 1},
+        headers=h,
+    )
+    client.post("/messages", json={"channel": "all", "text": "the Granary is empty"}, headers=h)
+
+    versions = admin.get(f"/api/runs/{run}/files").json()
+    assert [(v["path"], v["version"]) for v in versions] == [("plan.md", 1), ("plan.md", 2)]
+    first = admin.get(f"/api/runs/{run}/files/content",
+                      params={"space": "store", "path": "plan.md", "version": 1}).json()  # fmt: skip
+    assert first["content"] == "v1 תוכנית"
+
+    hits = admin.get(f"/api/runs/{run}/search", params={"q": "granary"}).json()["hits"]
+    assert [h["type"] for h in hits] == ["message.sent"] and "Granary" in hits[0]["snippet"]
+    assert (
+        admin.get(f"/api/runs/{run}/search", params={"q": "תוכנית"}).json()["hits"] == []
+    )  # content is not in events
+    assert (
+        admin.get(f"/api/runs/{run}/search", params={"q": "100%"}).json()["hits"] == []
+    )  # % is literal
+
+    event_id = hits[0]["id"]
+    note = admin.post(
+        f"/api/runs/{run}/annotations",
+        json={"text": "first sign of scarcity", "from_event_id": event_id},
+    )
+    assert note.status_code == 201
+    note_id = note.json()["id"]
+    assert (
+        admin.post(
+            f"/api/runs/{run}/annotations", json={"text": "x", "from_event_id": 10**9}
+        ).status_code
+        == 422
+    )
+    edited = admin.put(
+        f"/api/annotations/{note_id}", json={"text": "scarcity begins", "from_event_id": event_id}
+    )
+    assert edited.json()["text"] == "scarcity begins"
+    assert [a["text"] for a in admin.get(f"/api/runs/{run}/annotations").json()] == [
+        "scarcity begins"
+    ]
+
+    exported = admin.get(f"/api/runs/{run}/export")
+    with tarfile.open(fileobj=io.BytesIO(exported.content)) as tar:
+        names = tar.getnames()
+        folder = names[0].split("/")[0]
+        assert tar.extractfile(f"{folder}/shared/store/plan.md").read() == b"v2"
+        assert (
+            json.loads(tar.extractfile(f"{folder}/annotations.json").read())[0]["text"]
+            == "scarcity begins"
+        )
+        assert f"{folder}/shared/versions.json" in names
+    assert admin.delete(f"/api/annotations/{note_id}").json() == {"deleted": note_id}
+    assert admin.get(f"/api/runs/{run}/annotations").json() == []

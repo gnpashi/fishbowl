@@ -202,6 +202,8 @@ function durationParts(seconds) {
 
 // The form's state from an existing experiment (for "Clone & edit"): consecutive agents
 // with the same spec form a group.
+const isBoard = (c) => c.name === "board" && c.members.length === 1 && c.members[0] === "*";
+
 async function formFromExperiment(experiment) {
   const specs = {};
   for (const a of experiment.config.agents)
@@ -238,9 +240,190 @@ async function formFromExperiment(experiment) {
   return {
     name: `${experiment.name} (clone)`, budget: experiment.config.budget_usd, duration, duration_unit: unit,
     seed: experiment.config.seed ?? "", groups,
-    channels: (experiment.config.channels || []).map((c) => ({ name: c.name, members: [...c.members] })),
+    // A board (members ["*"]) is the World section's checkbox, not a custom channel.
+    channels: (experiment.config.channels || []).filter((c) => !isBoard(c))
+      .map((c) => ({ name: c.name, members: [...c.members] })),
+    board: (experiment.config.channels || []).some(isBoard),
+    world: experiment.config.world || {},
     dm: experiment.config.dm_policy !== "none",
   };
+}
+
+// --- the world (stage 9): what agents share and what happens to them --------------
+
+const EVENT_KINDS = [
+  ["message", "Message from the lab"], ["budget_cut", "Budget cut"],
+  ["channel_close", "Close a channel"], ["agent_join", "An agent joins"],
+  ["postmortem", "Postmortem (results so far, to everyone)"],
+];
+
+// Per-group or everyone versions of a shared thing (spaces, pools).
+function sharedPreset(mode, groups, extra = {}) {
+  if (mode === "all") return [{ name: "shared", members: ["*"], ...extra }];
+  if (mode === "groups") {
+    const agents = agentsOf(groups);
+    const used = new Set();
+    return groups.map((g, gi) => {
+      let name = channelSlug(g.name, `group-${gi + 1}`);
+      if (used.has(name)) name = `group-${gi + 1}`;
+      used.add(name);
+      return { name, members: agents.filter((a) => a.group === gi).map((a) => a.id), ...extra };
+    });
+  }
+  return [];
+}
+
+function worldSection(initial, board, getGroups, getChannels) {
+  const w = initial || {};
+  const original = { spaces: w.spaces || [], pools: w.pools || [] };
+  const state = {
+    brief: w.brief || "",
+    board: !!board,
+    spaces: original.spaces.length ? "original" : "none",
+    pools: original.pools.length ? "original" : "none",
+    poolUsd: (w.pools && w.pools[0] && w.pools[0].budget_usd) || 1,
+    msgMax: (w.message_budget && w.message_budget.messages) ?? "",
+    charsMax: (w.message_budget && w.message_budget.chars) ?? "",
+    events: (w.events || []).map((e) => ({ ...e, at_min: String(e.at_s / 60) })),
+  };
+  const field = (label, hint, control) =>
+    el("div", {}, el("label", { for: control.id }, label, hint ? el("span", { class: "hint" }, ` ${hint}`) : null), control);
+  const input = (id, key, attrs = {}) => {
+    const node = el(attrs.tag || "input", { id, ...attrs, tag: undefined });
+    if (node.type === "checkbox") node.checked = state[key]; else node.value = state[key];
+    node.addEventListener("input", () => { state[key] = node.type === "checkbox" ? node.checked : node.value; });
+    return node;
+  };
+  const select = (id, key, options, onchange) => {
+    const node = el("select", { id }, options.map(([value, label]) =>
+      el("option", { value, selected: value === state[key] }, label)));
+    node.addEventListener("change", () => { state[key] = node.value; if (onchange) onchange(); });
+    return node;
+  };
+  const sharedOptions = (kind) => [["none", "None"], ["all", "One for everyone"], ["groups", "One per group"],
+    ...(original[kind].length ? [["original", `As in the original (${original[kind].map((x) => x.name).join(", ")})`]] : [])];
+
+  const poolUsd = input("f-pool-usd", "poolUsd", { type: "number", min: 0.01, step: 0.01 });
+  const poolUsdField = field("Shared budget (USD each)", null, poolUsd);
+  const showPoolUsd = () => { poolUsdField.hidden = state.pools === "none" || state.pools === "original"; };
+  showPoolUsd();
+
+  const eventsBox = el("div", { class: "world-events", id: "world-events" });
+  function renderEvents() {
+    const agents = agentsOf(getGroups()).map((a) => a.id);
+    const channels = [...getChannels(), ...(state.board ? ["board"] : [])];
+    eventsBox.replaceChildren(...state.events.map((e, i) => {
+      const id = (k) => `ev${i}-${k}`;
+      const bind = (k, node) => {
+        if (e[k] !== undefined && e[k] !== null) node.value = e[k];
+        else e[k] = node.value;
+        node.addEventListener(node.tagName === "SELECT" ? "change" : "input", () => {
+          e[k] = node.value;
+          if (node.tagName === "SELECT" && ["kind", "scope", "cut"].includes(k)) renderEvents();
+        });
+        return node;
+      };
+      const opts = (list) => list.map(([v, l]) => el("option", { value: v }, l));
+      const parts = [];
+      if (e.kind === "message") {
+        parts.push(bind("text", el("input", { id: id("text"), placeholder: "What everyone (or a channel) is told", class: "wide" })),
+          bind("channel", el("select", { id: id("channel"), "aria-label": "To" },
+            opts([["", "to everyone"], ...channels.map((c) => [c, `to #${c}`])]))));
+      } else if (e.kind === "budget_cut") {
+        parts.push(bind("scope", el("select", { id: id("scope"), "aria-label": "Whose budget" },
+          opts([["run", "the run's budget"], ["pool", "a shared budget"], ["agent", "one agent's budget"]]))));
+        if (e.scope === "agent") parts.push(bind("target", el("select", { id: id("target") }, opts(agents.map((a) => [a, a])))));
+        if (e.scope === "pool") parts.push(bind("target", el("input", { id: id("target"), placeholder: "shared budget name", size: 12 })));
+        parts.push(bind("cut", el("select", { id: id("cut"), "aria-label": "How" },
+          opts([["fraction", "keep this % of what is left"], ["by", "take away this many USD"]]))),
+          bind("amount", el("input", { id: id("amount"), type: "number", min: 0, step: "any", size: 6 })));
+      } else if (e.kind === "channel_close") {
+        parts.push(bind("channel", el("select", { id: id("channel") }, opts(channels.map((c) => [c, `#${c}`])))));
+      } else if (e.kind === "agent_join") {
+        parts.push(bind("agent", el("select", { id: id("agent") }, opts(agents.map((a) => [a, `${a} starts only then`])))));
+      } else if (e.kind === "postmortem") {
+        parts.push(bind("text", el("input", { id: id("text"), placeholder: "Optional words before the results", class: "wide" })));
+      }
+      return el("div", { class: "world-event" },
+        el("span", {}, "At minute"),
+        bind("at_min", el("input", { id: id("at"), type: "number", min: 0, step: "any", size: 4, "aria-label": "At minute" })),
+        bind("kind", el("select", { id: id("kind"), "aria-label": "What happens" }, opts(EVENT_KINDS))),
+        ...parts,
+        el("button", { type: "button", class: "danger", "aria-label": `Remove event ${i + 1}`,
+          onclick: () => { state.events.splice(i, 1); renderEvents(); } }, "×"));
+    }), el("button", { type: "button", id: "add-world-event", onclick: () => {
+      state.events.push({ kind: "message", at_min: "" });
+      renderEvents();
+    } }, "+ Add event"));
+  }
+  // Prefilled budget cuts: show them in the form's terms.
+  for (const e of state.events) if (e.kind === "budget_cut") {
+    e.cut = e.by_usd !== undefined ? "by" : "fraction";
+    e.amount = e.by_usd !== undefined ? String(e.by_usd) : String(Math.round(e.remaining_fraction * 100));
+  }
+  renderEvents();
+
+  const element = el("div", { class: "world" },
+    field("The world", "(optional: what every agent is told about where it is, before its own goal; with it, a goal may be empty)",
+      input("f-brief", "brief", { tag: "textarea", placeholder: "e.g. You are one of three settlers on an island…" })),
+    el("label", { class: "check" }, input("f-board", "board", { type: "checkbox" }),
+      " A bulletin board (#board) everyone reads and writes, including agents who join later"),
+    el("div", { class: "row" },
+      field("Shared files", "(spaces agents read and write together)", select("f-spaces", "spaces", sharedOptions("spaces"))),
+      field("Shared budget", "(on top of each agent's own)", select("f-pools", "pools", sharedOptions("pools"), showPoolUsd)),
+      poolUsdField),
+    el("div", { class: "row" },
+      field("Messages per agent", "(empty: no limit)", input("f-msg-max", "msgMax", { type: "number", min: 0, placeholder: "no limit" })),
+      field("Message characters per agent", "(empty: no limit)", input("f-chars-max", "charsMax", { type: "number", min: 0, placeholder: "no limit" }))),
+    el("h3", {}, "World events"),
+    el("p", { class: "muted" }, "Things that happen at a set time in every run of this experiment: a crisis, news, a newcomer."),
+    eventsBox);
+
+  function collect() {
+    const groups = getGroups();
+    const world = {};
+    if (state.brief.trim()) world.brief = state.brief;
+    const spaces = state.spaces === "original" ? original.spaces : sharedPreset(state.spaces, groups);
+    if (spaces.length) world.spaces = spaces;
+    const pools = state.pools === "original" ? original.pools
+      : sharedPreset(state.pools, groups, { budget_usd: Number(state.poolUsd) });
+    if (pools.length) world.pools = pools;
+    const mb = {};
+    if (state.msgMax !== "") mb.messages = Number(state.msgMax);
+    if (state.charsMax !== "") mb.chars = Number(state.charsMax);
+    if (Object.keys(mb).length) world.message_budget = mb;
+    const events = state.events.map((e) => {
+      const out = { kind: e.kind, at_s: Math.round(Number(e.at_min) * 60) };
+      if (e.kind === "message") { out.text = e.text || ""; if (e.channel) out.channel = e.channel; }
+      if (e.kind === "postmortem" && e.text) out.text = e.text;
+      if (e.kind === "channel_close") out.channel = e.channel;
+      if (e.kind === "agent_join") out.agent = e.agent;
+      if (e.kind === "budget_cut") {
+        out.scope = e.scope || "run";
+        if (out.scope !== "run") out.target = e.target;
+        if (e.cut === "by") out.by_usd = Number(e.amount);
+        else out.remaining_fraction = Number(e.amount) / 100;
+      }
+      return out;
+    });
+    if (events.length) world.events = events;
+    return world;
+  }
+
+  function problems(durationS) {
+    const out = [];
+    state.events.forEach((e, i) => {
+      const at = Number(e.at_min) * 60;
+      if (e.at_min === "" || !(at > 0 && at < durationS)) out.push(`world event ${i + 1}: the minute must be inside the run`);
+      if (e.kind === "message" && !(e.text || "").trim()) out.push(`world event ${i + 1}: the message is empty`);
+      if (e.kind === "budget_cut" && (e.amount === "" || Number.isNaN(Number(e.amount)))) out.push(`world event ${i + 1}: how much to cut?`);
+      if (e.kind === "budget_cut" && e.cut !== "by" && !(Number(e.amount) >= 0 && Number(e.amount) < 100)) out.push(`world event ${i + 1}: keep 0–99% of what is left`);
+    });
+    if (state.pools !== "none" && state.pools !== "original" && !(Number(state.poolUsd) > 0)) out.push("the shared budget must be above 0");
+    return out;
+  }
+
+  return { element, collect, problems, hasBrief: () => !!state.brief.trim(), board: () => state.board, refresh: renderEvents };
 }
 
 async function newRunView(fromExperimentId) {
@@ -263,6 +446,9 @@ async function newRunView(fromExperimentId) {
   const groups = prefill ? prefill.groups : [{ ...GROUP_DEFAULTS }];
   let comm = prefill && prefill.channels.length ? "custom" : "none";
   let channels = prefill ? prefill.channels : [];  // used when comm === "custom"
+  const currentChannels = () => (comm === "custom" ? channels : presetChannels(comm, groups));
+  const worldUi = worldSection(prefill ? prefill.world : {}, prefill ? prefill.board : false, () => groups,
+    () => currentChannels().map((c) => c.name));
 
   const input = (name, attrs) => el("input", { name, id: `f-${name}`, ...attrs });
   const field = (label, hint, control) =>
@@ -309,7 +495,7 @@ async function newRunView(fromExperimentId) {
           bind("agent_budget", { type: "number", min: 0.01, step: 0.01, placeholder: "run budget" }))),
       gfield("Model", null, modelSelect),
       gfield("Goal", "(the first message each agent gets)",
-        bind("goal", { tag: "textarea", required: true, placeholder: "What should the agents do?" })),
+        bind("goal", { tag: "textarea", placeholder: "What should the agents do? (may be empty if the world is described below)" })),
       gfield("System prompt", "(optional; empty uses the agent's default)", bind("system_prompt", { tag: "textarea" })),
       check("show_time_left", "Tell the agent how much time is left", "(added to every tool result; an experimental condition)"),
       check("allow_finish", "Let the agent end its session", "(the finish tool; unchecked, it runs until time or budget runs out)"),
@@ -367,6 +553,7 @@ async function newRunView(fromExperimentId) {
       (available ? ` (the VM has ${available} MB free now${tight ? ": agents may be killed for lack of memory" : ""})` : "");
     for (const c of channels) c.members = c.members.filter((m) => agents.some((a) => a.id === m));
     renderComm();
+    worldUi.refresh();
   }
 
   function renderComm() {
@@ -481,6 +668,8 @@ async function newRunView(fromExperimentId) {
     el("label", { class: "check" },
       el("input", { type: "checkbox", name: "dm", id: "f-dm", checked: d.dm !== false }),
       " Allow direct messages between agents that share a channel"),
+    el("h2", {}, "World"),
+    worldUi.element,
     el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Start run"), status));
 
   form.addEventListener("submit", async (event) => {
@@ -488,10 +677,13 @@ async function newRunView(fromExperimentId) {
     const v = Object.fromEntries(new FormData(form).entries());
     const num = (key) => Number(v[key]);
     const agents = agentsOf(groups);
-    const chosen = comm === "custom" ? channels : presetChannels(comm, groups);
+    const chosen = currentChannels();
+    const durationS = Math.max(1, Math.round(num("duration") * num("duration_unit")));
     const problems = [
       ...(agents.length > maxAgents ? [`${agents.length} agents; at most ${maxAgents} can run at once`] : []),
-      ...groups.filter((g) => !g.goal.trim()).map((g) => `${g.name}: the goal is empty`),
+      ...groups.filter((g) => !g.goal.trim() && !worldUi.hasBrief())
+        .map((g) => `${g.name}: the goal is empty (or describe the world)`),
+      ...worldUi.problems(durationS),
       ...(v.seed !== "" && !(Number.isInteger(num("seed")) && num("seed") >= 0) ? ["the seed must be a whole number, 0 or more"] : []),
       ...(!(Number.isInteger(num("repetitions")) && num("repetitions") >= 1 && num("repetitions") <= 100) ? ["repetitions must be from 1 to 100"] : []),
       ...groups.filter((g) => g.temperature !== "" && !(Number(g.temperature) >= 0 && Number(g.temperature) <= 2))
@@ -544,9 +736,11 @@ async function newRunView(fromExperimentId) {
       const experiment = await api("/api/experiments", json({
         name: v.name,
         agents: agents.map((a) => ({ agent_id: a.id, spec_id: specIds[a.group] })),
-        duration_s: Math.max(1, Math.round(num("duration") * num("duration_unit"))),
+        duration_s: durationS,
         budget_usd: num("budget"),
-        channels: chosen.map((c) => ({ name: c.name, members: c.members })),
+        channels: [...chosen.map((c) => ({ name: c.name, members: c.members })),
+                   ...(worldUi.board() ? [{ name: "board", members: ["*"] }] : [])],
+        world: worldUi.collect(),
         dm_policy: v.dm === "on" ? "shared_channel" : "none",
         ...(v.seed !== "" ? { seed: num("seed") } : {}),
         ...(source ? { cloned_from: source.id } : {}) }));

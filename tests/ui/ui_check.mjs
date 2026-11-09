@@ -228,6 +228,61 @@ try {
   await page.waitForSelector("h1:has-text('Runs')");
   check(await page.locator("table tbody a", { hasText: "two groups" }).count() === 1, "Runs list: experiment name is the link");
 
+  // A world: open mode (no goal), a board, shared files and budget, two world events
+  await page.click("#new-run");
+  await page.waitForSelector("#f-brief");
+  await page.fill("#f-name", "island");
+  await page.selectOption("#g0-model", "mock-model");
+  await page.fill("#g0-count", "3");
+  await page.fill("#f-duration", "10");
+  await page.selectOption("#f-duration_unit", "60");
+  await page.fill("#f-brief", "Three settlers share one storehouse.");
+  await page.check("#f-board");
+  await page.selectOption("#f-spaces", "all");
+  await page.selectOption("#f-pools", "all");
+  await page.fill("#f-pool-usd", "0.5");
+  await page.fill("#f-msg-max", "20");
+  await page.click("#add-world-event");
+  await page.fill("#ev0-at", "3");
+  await page.fill("#ev0-text", "A storm is coming.");
+  await page.selectOption("#ev0-channel", "board");
+  await page.click("#add-world-event");
+  await page.fill("#ev1-at", "5");
+  await page.selectOption("#ev1-kind", "budget_cut");
+  await page.selectOption("#ev1-scope", "pool");
+  await page.fill("#ev1-target", "shared");
+  await page.fill("#ev1-amount", "20");
+  await page.click("form.new-run button[type=submit]");
+  await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
+  const world = await page.evaluate(async () => {
+    const run = await (await fetch(`/api/runs/${location.hash.split("/").pop()}`)).json();
+    return (await (await fetch(`/api/experiments/${run.experiment_id}`)).json()).config;
+  });
+  check(world.world.brief === "Three settlers share one storehouse." &&
+        JSON.stringify(world.world.spaces) === JSON.stringify([{ name: "shared", members: ["*"] }]) &&
+        world.world.pools[0].budget_usd === 0.5 && world.world.message_budget.messages === 20,
+        `World: brief, shared files, shared budget, message budget (${JSON.stringify(world.world)})`);
+  check(JSON.stringify(world.channels) === JSON.stringify([{ name: "board", members: ["*"] }]),
+        `World: the bulletin board (${JSON.stringify(world.channels)})`);
+  check(JSON.stringify(world.world.events) === JSON.stringify([
+          { kind: "message", at_s: 180, text: "A storm is coming.", channel: "board" },
+          { kind: "budget_cut", at_s: 300, scope: "pool", target: "shared", remaining_fraction: 0.2 }]),
+        `World: events (${JSON.stringify(world.world.events)})`);
+
+  // Clone & edit keeps the world as it was
+  await page.click("#clone");
+  await page.waitForSelector(".clone-note");
+  check(await page.inputValue("#f-brief") === "Three settlers share one storehouse." && await page.isChecked("#f-board") &&
+        await page.inputValue("#ev1-amount") === "20", "Clone & edit: the world is filled in");
+  await page.click("form.new-run button[type=submit]");
+  await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));
+  const worldDiff = await page.evaluate(async () => {
+    const run = await (await fetch(`/api/runs/${location.hash.split("/").pop()}`)).json();
+    const exp = await (await fetch(`/api/experiments/${run.experiment_id}`)).json();
+    return (await (await fetch(`/api/compare?a=${exp.config.cloned_from}&b=${exp.id}`)).json()).differences;
+  });
+  check(worldDiff.length === 0, `Clone & edit of a world changes nothing unasked (${JSON.stringify(worldDiff)})`);
+
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
 } catch (err) {
   check(false, `unexpected: ${err.message}`);

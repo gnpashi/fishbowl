@@ -129,6 +129,14 @@ table.agents-summary tbody th { white-space: nowrap; }
 .notable .meta { color: var(--muted); font-size: 12px; white-space: nowrap; min-width: 220px; font-family: ui-monospace, monospace; }
 .notable .text { word-break: break-word; }
 
+form.new-run h3 { font-size: 14px; margin: 16px 0 2px; }
+.world-events { display: flex; flex-direction: column; gap: 8px; margin: 8px 0; }
+.world-event { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+form.new-run .world-event input, form.new-run .world-event select { width: auto; }
+form.new-run .world-event input.wide { flex: 1; min-width: 200px; }
+#add-world-event { align-self: flex-start; }
+
 /* Phones: no sideways page scroll; less important columns hidden; rows stacked. */
 @media (max-width: 600px) {
   header { padding: 8px 12px; gap: 8px; }

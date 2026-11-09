@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
@@ -26,7 +27,12 @@ from fastapi.responses import JSONResponse
 from lab import __version__
 from lab.gateway import messages, sampling
 from lab.gateway.config import ProvidersConfig, load_providers
-from lab.gateway.pricing import actual_nusd, input_tokens_upper_bound, reservation_nusd
+from lab.gateway.pricing import (
+    actual_nusd,
+    input_tokens_upper_bound,
+    off_peak_call,
+    reservation_nusd,
+)
 from lab.gateway.providers import call_provider
 from lab.store import append_event, connect, conversation, migrate
 from lab.store.budget import (
@@ -258,10 +264,14 @@ def _complete(
             extra={"scope": exc.scope, "needed_usd": nusd_to_usd(exc.needed_nusd)},
         )
 
+    started = wall_clock()
     result = call_provider(http, provider, model.provider, upstream_body)
+    # The reservation was priced at peak; the settlement uses off-peak prices only if
+    # the whole call fell outside the provider's peak hours.
+    off_peak = off_peak_call(provider, model, started, wall_clock())
 
     if result.ok:
-        cost = actual_nusd(model, result.body.get("usage") or {})
+        cost = actual_nusd(model, result.body.get("usage") or {}, off_peak=off_peak)
         usage_known = cost is not None
         after = settle(
             db,
@@ -274,6 +284,7 @@ def _complete(
                 "choices": result.body.get("choices"),
                 "usage": result.body.get("usage"),
                 "usage_known": usage_known,
+                "price_period": "off_peak" if off_peak else "peak",
                 "actual_usd": nusd_to_usd(cost if usage_known else reserved),
                 "latency_ms": result.latency_ms,
             },
@@ -352,6 +363,11 @@ def _record_report(db: sqlite3.Connection, cred: Credential, raw: bytes) -> JSON
         payload={"kind": body["kind"], "data": data},
     )
     return JSONResponse({"ok": True})
+
+
+def wall_clock() -> float:
+    """Time used to pick peak or off-peak prices (replaced in tests)."""
+    return time.time()
 
 
 def _validate(body: Any) -> str | None:

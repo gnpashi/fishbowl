@@ -150,7 +150,12 @@ def test_token_is_stored_only_as_a_hash(db_file):
 # --- a successful call ------------------------------------------------------
 
 
-def test_successful_call_is_reserved_settled_and_logged(gateway, db_file, upstream):
+PEAK = 1762650000.0  # 01:00 UTC: inside DeepSeek's peak hours
+OFF_PEAK = 1762713000.0  # 18:30 UTC
+
+
+def test_successful_call_is_reserved_settled_and_logged(gateway, db_file, upstream, monkeypatch):
+    monkeypatch.setattr("lab.gateway.app.wall_clock", lambda: PEAK)
     headers = make_agent(db_file)
     response = chat(gateway, headers)
     assert response.status_code == 200
@@ -464,3 +469,21 @@ def test_rate_limit_says_when_to_retry(gateway, db_file, monkeypatch):
 @pytest.mark.parametrize("path", ["/openapi.json", "/docs", "/redoc"])
 def test_no_api_map_for_agents(gateway, path):
     assert gateway.get(path).status_code == 404
+
+
+def test_off_peak_calls_settle_at_off_peak_prices(gateway, db_file, monkeypatch):
+    monkeypatch.setattr("lab.gateway.app.wall_clock", lambda: OFF_PEAK)
+    headers = make_agent(db_file)
+    assert chat(gateway, headers).status_code == 200
+    response = next(e for e in events(db_file) if e.type == "llm.response").payload
+    assert response["price_period"] == "off_peak"
+    usage = response["usage"]
+    m = load_providers().models["deepseek-flash"].off_peak
+    expected = (
+        usage["prompt_cache_miss_tokens"] * m.price_in_per_m
+        + usage["prompt_cache_hit_tokens"] * m.price_in_cached_per_m
+        + usage["completion_tokens"] * m.price_out_per_m
+    ) / 1e6
+    assert response["actual_usd"] == pytest.approx(expected, abs=1e-9)
+    reserved = next(e for e in events(db_file) if e.type == "budget.reserved").payload
+    assert reserved["reserved_usd"] > 2 * response["actual_usd"]  # still reserved at peak

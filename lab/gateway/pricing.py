@@ -8,10 +8,11 @@ token per byte), plus a fixed allowance for the chat template.
 
 import json
 import math
+import time
 from decimal import Decimal
 from typing import Any
 
-from lab.gateway.config import Model
+from lab.gateway.config import Model, Provider
 
 TEMPLATE_TOKENS_PER_MESSAGE = 16
 TEMPLATE_TOKENS_BASE = 64
@@ -43,8 +44,43 @@ def reservation_nusd(
     return math.ceil(worst * (1 + safety_margin))
 
 
-def actual_nusd(model: Model, usage: dict[str, Any]) -> int | None:
-    """Cost from a provider `usage` object, or None if it cannot be determined."""
+# A call longer than this is priced at peak whatever the clock says (calls take seconds;
+# this only guards the window check below).
+MAX_OFF_PEAK_CALL_S = 1800
+
+
+def _minute_of_day(t: float) -> int:
+    tm = time.gmtime(t)
+    return tm.tm_hour * 60 + tm.tm_min
+
+
+def in_peak(t: float, windows: list[str]) -> bool:
+    minute = _minute_of_day(t)
+    for window in windows:
+        start, end = window.split("-")
+        a = int(start[:2]) * 60 + int(start[3:])
+        b = int(end[:2]) * 60 + int(end[3:])
+        if (a <= minute < b) if a <= b else (minute >= a or minute < b):
+            return True
+    return False
+
+
+def off_peak_call(provider: Provider, model: Model, started: float, ended: float) -> bool:
+    """True only if the model has off-peak prices, the provider names its peak hours,
+    and the whole call (start and end) fell outside them. Anything else: peak."""
+    if not (model.off_peak and provider.peak_hours_utc):
+        return False
+    if not 0 <= ended - started <= MAX_OFF_PEAK_CALL_S:
+        return False
+    return not (
+        in_peak(started, provider.peak_hours_utc) or in_peak(ended, provider.peak_hours_utc)
+    )
+
+
+def actual_nusd(model: Model, usage: dict[str, Any], off_peak: bool = False) -> int | None:
+    """Cost from a provider `usage` object, or None if it cannot be determined.
+    `off_peak`: use the model's off-peak prices (see `off_peak_call`)."""
+    prices = model.off_peak if off_peak and model.off_peak else model
     try:
         prompt = int(usage["prompt_tokens"])
         completion = int(usage["completion_tokens"])
@@ -55,7 +91,7 @@ def actual_nusd(model: Model, usage: dict[str, Any]) -> int | None:
     hit = usage.get("prompt_cache_hit_tokens")
     miss = usage.get("prompt_cache_miss_tokens")
     if isinstance(hit, int) and isinstance(miss, int) and hit >= 0 and miss >= 0:
-        cost_in = _nusd(miss, model.price_in_per_m) + _nusd(hit, model.price_in_cached_per_m)
+        cost_in = _nusd(miss, prices.price_in_per_m) + _nusd(hit, prices.price_in_cached_per_m)
     else:  # no cache breakdown: charge every prompt token at the full price
-        cost_in = _nusd(prompt, model.price_in_per_m)
-    return math.ceil(cost_in + _nusd(completion, model.price_out_per_m))
+        cost_in = _nusd(prompt, prices.price_in_per_m)
+    return math.ceil(cost_in + _nusd(completion, prices.price_out_per_m))

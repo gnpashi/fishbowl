@@ -1,6 +1,7 @@
 """Provider and model configuration (providers.yaml)."""
 
 import os
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -10,11 +11,31 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 DEFAULT_PROVIDERS_PATH = Path(__file__).resolve().parents[2] / "providers.yaml"
 
 
+PEAK_WINDOW = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$")
+
+
 class Provider(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["openai", "mock"]
     base_url: str = ""
     key_env: str = ""
+    # Daily windows (UTC, "HH:MM-HH:MM") when the provider charges its peak prices.
+    # Outside them a model's `off_peak` prices apply. Empty: always peak prices.
+    peak_hours_utc: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _check_windows(self) -> "Provider":
+        for window in self.peak_hours_utc:
+            if not PEAK_WINDOW.match(window):
+                raise ValueError(f"peak window {window!r} must look like 01:00-04:00 (UTC)")
+        return self
+
+
+class OffPeakPrices(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    price_in_per_m: float = Field(ge=0)
+    price_in_cached_per_m: float = Field(ge=0)
+    price_out_per_m: float = Field(ge=0)
 
 
 class Model(BaseModel):
@@ -28,6 +49,8 @@ class Model(BaseModel):
     prices_checked: str = ""
     # Sampling parameters the lab may send for this model (see lab/gateway/sampling.py).
     sampling_params: list[str] = Field(default_factory=list)
+    # Prices outside the provider's peak hours (the prices above are the peak ones).
+    off_peak: OffPeakPrices | None = None
 
 
 class ProvidersConfig(BaseModel):
@@ -42,6 +65,14 @@ class ProvidersConfig(BaseModel):
                 raise ValueError(f"model {name!r} uses unknown provider {model.provider!r}")
             if model.price_in_cached_per_m > model.price_in_per_m:
                 raise ValueError(f"model {name!r}: cached input price exceeds input price")
+            off = model.off_peak
+            if off and (
+                off.price_in_per_m > model.price_in_per_m
+                or off.price_in_cached_per_m > model.price_in_cached_per_m
+                or off.price_out_per_m > model.price_out_per_m
+            ):
+                # The reservation is priced at peak: off-peak must never cost more.
+                raise ValueError(f"model {name!r}: an off-peak price exceeds its peak price")
         for name, provider in self.providers.items():
             if provider.kind == "openai" and not (provider.base_url and provider.key_env):
                 raise ValueError(f"provider {name!r} needs base_url and key_env")

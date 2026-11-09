@@ -12,6 +12,13 @@ providers:
     kind: openai            # OpenAI-compatible chat completions API
     base_url: https://api.deepseek.com
     key_env: DEEPSEEK_API_KEY
+    # Peak hours (UTC). Since Aug 16, 2026 DeepSeek charges twice the off-peak price in
+    # these windows (source: reports of DeepSeek's announcement; not stated on the
+    # pricing page when read). Checked against the user's bill: a 30-minute run at
+    # 18:28-18:58 UTC recorded $4.34 at peak prices and was billed ~$2. Applied every
+    # day: if peak hours really are weekdays only, weekend calls are over-recorded, the
+    # safe direction. A call is priced off-peak only if it starts and ends outside these.
+    peak_hours_utc: ["01:00-04:00", "06:00-10:00"]
   mock:
     kind: mock              # in-process fake provider: no network, no cost to anyone
     base_url: ""
@@ -23,9 +30,9 @@ models:
   # in thinking mode temperature and top_p are accepted but have no effect. Runs on
   # these models record the seed and temperature as "not supported by the model".
   # Prices from https://api-docs.deepseek.com/quick_start/pricing (read 2026-11-08).
-  # DeepSeek bills PEAK and OFF-PEAK hours differently (off-peak = half). The page does
-  # not say when peak is, so we price every call at the PEAK rate: recorded costs can be
-  # up to 2x the real bill, but never below it. Off-peak rates are noted for reference.
+  # The price_* fields are PEAK prices; every reservation uses them, so a call can never
+  # cost more than was reserved. `off_peak` prices settle calls made wholly outside the
+  # provider's peak_hours_utc.
   # Thinking mode is on by default; reasoning tokens are billed as output tokens.
   deepseek-flash:
     provider: deepseek
@@ -35,6 +42,7 @@ models:
     price_out_per_m: 1.20          # peak (off-peak 0.60)
     max_output: 8192               # our cap; the provider allows up to 384K
     prices_checked: "2026-11-08, official pricing page, peak rates (DeepSeek-V4.1-Flash-1017)"
+    off_peak: {price_in_per_m: 0.15, price_in_cached_per_m: 0.003, price_out_per_m: 0.60}
 
   deepseek-v4-pro:
     provider: deepseek
@@ -44,6 +52,7 @@ models:
     price_out_per_m: 3.96          # peak (off-peak 1.98)
     max_output: 8192
     prices_checked: "2026-11-08, official pricing page, peak rates (DeepSeek-V4-Pro-0813)"
+    off_peak: {price_in_per_m: 0.66, price_in_cached_per_m: 0.022, price_out_per_m: 1.98}
 
   mock-model:
     provider: mock

@@ -98,7 +98,8 @@ function route() {
   else if (location.hash === "#/new") newRunView();
   else if (location.hash === "#/compare") compareView();
   else if (location.hash === "#/settings") settingsView();
-  else if (/^#\/new\/exp-[a-z0-9]+$/.test(location.hash)) newRunView(location.hash.split("/").pop());
+  else if (/^#\/new\/exp-[a-z0-9]+$/.test(location.hash)) newRunView({ experimentId: location.hash.split("/").pop() });
+  else if (/^#\/new\/yaml\/exp-[a-z0-9]+$/.test(location.hash)) newRunView({ yamlOf: location.hash.split("/").pop() });
   else runsView();
 }
 window.addEventListener("hashchange", route);
@@ -450,7 +451,35 @@ async function formFromExperiment(experiment) {
     board: (experiment.config.channels || []).some(isBoard),
     world: experiment.config.world || {},
     evaluation: experiment.config.evaluation || null,
+    cloned_from: experiment.id,
     dm: experiment.config.dm_policy !== "none",
+  };
+}
+
+// The form's state from a checked design (POST /api/designs/check), for "Open in form".
+function formFromDesign(design) {
+  const groups = design.groups.map((g, gi) => {
+    const c = g.config;
+    const group = {
+      ...GROUP_DEFAULTS, name: g.name || `Group ${String.fromCharCode(65 + gi)}`, count: g.count,
+      goal: c.goal || "", system_prompt: c.system_prompt || "", model: c.model || GROUP_DEFAULTS.model,
+      show_time_left: !!c.show_time_left, allow_finish: c.allow_finish !== false,
+      max_steps: c.max_steps ?? GROUP_DEFAULTS.max_steps, max_tokens: c.max_tokens ?? GROUP_DEFAULTS.max_tokens,
+      rate_per_min: c.rate_per_min ?? GROUP_DEFAULTS.rate_per_min,
+      max_history_chars: c.max_history_chars ?? GROUP_DEFAULTS.max_history_chars,
+      agent_budget: c.budget_usd !== undefined && c.budget_usd < design.budget_usd ? String(c.budget_usd) : "",
+      temperature: c.temperature ?? "", ids: [...g.agents], base: c,
+    };
+    group.prefilled = Object.fromEntries(GROUP_FIELDS.map((f) => [f, group[f]]));
+    return group;
+  });
+  const [duration, unit] = durationParts(design.duration_s);
+  return {
+    name: design.name, budget: design.budget_usd, duration, duration_unit: unit, seed: design.seed ?? "",
+    repetitions: design.repetitions, mode: design.mode, groups,
+    channels: (design.channels || []).filter((c) => !isBoard(c)).map((c) => ({ name: c.name, members: [...c.members] })),
+    board: (design.channels || []).some(isBoard), world: design.world || {}, evaluation: design.evaluation || null,
+    dm: design.dm_policy !== "none", cloned_from: design.cloned_from || null,
   };
 }
 
@@ -631,17 +660,28 @@ function worldSection(initial, board, getGroups, getChannels) {
   return { element, collect, problems, hasBrief: () => !!state.brief.trim(), board: () => state.board, refresh: renderEvents };
 }
 
-async function newRunView(fromExperimentId) {
+async function newRunView(options = {}) {
   let models = [];
   let limits = {};
   let suites = [];
   let source = null;
   let prefill = null;
+  let startYaml = "";
   try {
     [models, limits, suites] = await Promise.all([api("/api/models"), api("/api/limits"), api("/api/eval-suites")]);
-    if (fromExperimentId) {
-      source = await api(`/api/experiments/${fromExperimentId}`);
+    if (options.experimentId) {
+      source = await api(`/api/experiments/${options.experimentId}`);
       prefill = await formFromExperiment(source);
+    } else if (options.design) {
+      prefill = formFromDesign(options.design);
+    } else if (options.yamlOf) {
+      // Edit an experiment as YAML: a new experiment, recorded as cloned from it.
+      const got = await api(`/api/experiments/${options.yamlOf}/design`);
+      const design = { ...got.design, name: `${got.design.name} (clone)`, cloned_from: options.yamlOf };
+      startYaml = (await api("/api/designs/render", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ design }) })).yaml;
+    } else if (options.yaml) {
+      startYaml = options.yaml;
     }
   } catch (err) {
     app.replaceChildren(el("div", { class: "empty" }, `Cannot load models: ${err.message}`));
@@ -888,9 +928,10 @@ async function newRunView(fromExperimentId) {
           [["1", "seconds"], ["60", "minutes"], ["3600", "hours"]].map(([value, label]) =>
             el("option", { value, selected: value === d.duration_unit }, label)))))),
     el("div", { class: "row" },
-      field("Repetitions", "(runs of the same experiment)", input("repetitions", { type: "number", min: 1, max: 100, value: 1 })),
+      field("Repetitions", "(runs of the same experiment)", input("repetitions", { type: "number", min: 1, max: 100, value: d.repetitions || 1 })),
       field("Repeat", null, el("select", { name: "mode", id: "f-mode" },
-        el("option", { value: "parallel" }, "all at once"), el("option", { value: "sequential" }, "one after another"))),
+        el("option", { value: "parallel", selected: d.mode === "parallel" }, "all at once"),
+        el("option", { value: "sequential", selected: d.mode === "sequential" }, "one after another"))),
       field("Seed", "(empty: random; repetition i uses seed + i)",
         input("seed", { type: "number", min: 0, step: 1, value: d.seed, placeholder: "random" }))),
     el("h2", {}, "Agents"),
@@ -908,6 +949,66 @@ async function newRunView(fromExperimentId) {
     worldUi.element,
     el("div", { class: "actions" }, el("button", { type: "submit", class: "primary" }, "Start run"), status));
 
+  // The form as a design (the same document as the YAML editor). Unchanged fields of a
+  // cloned group stay as they were in its source (fields the form does not show too).
+  function buildDesign() {
+    const v = Object.fromEntries(new FormData(form).entries());
+    const num = (key) => Number(v[key]);
+    const agents = agentsOf(groups);
+    const runBudget = num("budget");
+    let numbered = 0;
+    const designGroups = groups.map((g, gi) => {
+      const ids = agents.filter((a) => a.group === gi).map((a) => a.id);
+      const config = {
+        goal: g.goal, model: g.model, max_steps: g.max_steps,
+        max_tokens: g.max_tokens, rate_per_min: g.rate_per_min, max_history_chars: g.max_history_chars,
+        show_time_left: g.show_time_left, allow_finish: g.allow_finish,
+      };
+      if (g.agent_budget !== "") config.budget_usd = Math.min(Number(g.agent_budget), runBudget);
+      if (g.system_prompt.trim()) config.system_prompt = g.system_prompt;
+      if (g.temperature !== "") config.temperature = Number(g.temperature);
+      let out = config;
+      if (g.base) {
+        out = { ...g.base };
+        const field = { agent_budget: "budget_usd" };
+        for (const f of GROUP_FIELDS) {
+          const key = field[f] || f;
+          const changed = !g.prefilled || g[f] !== g.prefilled[f];
+          // An empty budget per agent follows the run's budget if that changed.
+          const followsRun = f === "agent_budget" && g.agent_budget === "" && d.budget !== runBudget;
+          if (changed || followsRun) {
+            if (key in config) out[key] = config[key]; else delete out[key];
+          }
+        }
+      }
+      delete out.agents; delete out.count; delete out.name;
+      const group = { name: g.name, count: g.count, ...out };
+      const expected = ids.map((_, i) => `agent-${numbered + i + 1}`);
+      numbered += ids.length;
+      if (ids.join() !== expected.join()) group.agents = ids;
+      return group;
+    });
+    const world = worldUi.collect();
+    return {
+      name: v.name, duration: Math.max(1, Math.round(num("duration") * num("duration_unit"))), budget_usd: runBudget,
+      repetitions: num("repetitions"), mode: v.mode,
+      ...(v.seed !== "" ? { seed: num("seed") } : {}),
+      dm_policy: v.dm === "on" ? "shared_channel" : "none",
+      channels: [...currentChannels().map((c) => ({ name: c.name, members: c.members })),
+                 ...(worldUi.board() ? [{ name: "board", members: ["*"] }] : [])],
+      groups: designGroups,
+      ...(Object.keys(world).length ? { world } : {}),
+      ...(evaluation.suite ? { evaluation: { suite: evaluation.suite, aggregate: evaluation.aggregate } } : {}),
+      ...(d.cloned_from ? { cloned_from: d.cloned_from } : {}),
+    };
+  }
+
+  async function startDesign(body, report) {
+    const r = await api("/api/designs/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    report(`Created ${r.experiment.name}`);
+    location.hash = r.runs.length === 1 ? `#/runs/${r.runs[0].id}` : "#/";
+  }
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const v = Object.fromEntries(new FormData(form).entries());
@@ -917,7 +1018,7 @@ async function newRunView(fromExperimentId) {
     const durationS = Math.max(1, Math.round(num("duration") * num("duration_unit")));
     const problems = [
       ...(agents.length > maxAgents ? [`${agents.length} agents; at most ${maxAgents} can run at once`] : []),
-      ...groups.filter((g) => !g.goal.trim() && !worldUi.hasBrief())
+      ...groups.filter((g) => !g.goal.trim() && !worldUi.hasBrief() && !evaluation.suite)
         .map((g) => `${g.name}: the goal is empty (or describe the world)`),
       ...worldUi.problems(durationS),
       ...(v.seed !== "" && !(Number.isInteger(num("seed")) && num("seed") >= 0) ? ["the seed must be a whole number, 0 or more"] : []),
@@ -938,65 +1039,82 @@ async function newRunView(fromExperimentId) {
     status.className = "muted";
     status.textContent = "Creating...";
     try {
-      const json = (body) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const specIds = [];
-      for (const g of groups) {
-        const changed = (f) => !g.prefilled || g[f] !== g.prefilled[f];
-        const config = {
-          goal: g.goal, model: g.model, max_steps: g.max_steps,
-          // Each agent's own cap; without one, an agent may spend up to the run's budget.
-          budget_usd: g.agent_budget === "" ? num("budget") : Math.min(Number(g.agent_budget), num("budget")),
-          max_tokens: g.max_tokens, rate_per_min: g.rate_per_min, max_history_chars: g.max_history_chars,
-          show_time_left: g.show_time_left, allow_finish: g.allow_finish,
-        };
-        if (g.system_prompt.trim()) config.system_prompt = g.system_prompt;
-        if (g.temperature !== "") config.temperature = Number(g.temperature);
-        if (g.base) {
-          // A clone: start from the source spec and apply only what was changed here.
-          const fromForm = config;
-          const spec = { ...g.base };
-          const field = { agent_budget: "budget_usd" };
-          for (const f of GROUP_FIELDS) {
-            const key = field[f] || f;
-            // An empty budget per agent follows the run's budget if that changed.
-            const followsRun = f === "agent_budget" && g.agent_budget === "" && num("budget") !== source.config.budget_usd;
-            if (changed(f) || followsRun)
-              spec[key] = key in fromForm ? fromForm[key] : null;
-          }
-          Object.keys(config).forEach((k) => delete config[k]);
-          Object.assign(config, spec);
-        }
-        const name = groups.length > 1 ? `${v.name} / ${g.name}` : v.name;
-        specIds.push((await api("/api/agent-specs", json({ name, config }))).id);
-      }
-      const experiment = await api("/api/experiments", json({
-        name: v.name,
-        agents: agents.map((a) => ({ agent_id: a.id, spec_id: specIds[a.group] })),
-        duration_s: durationS,
-        budget_usd: num("budget"),
-        channels: [...chosen.map((c) => ({ name: c.name, members: c.members })),
-                   ...(worldUi.board() ? [{ name: "board", members: ["*"] }] : [])],
-        world: worldUi.collect(),
-        ...(evaluation.suite ? { evaluation: { suite: evaluation.suite, aggregate: evaluation.aggregate } } : {}),
-        dm_policy: v.dm === "on" ? "shared_channel" : "none",
-        ...(v.seed !== "" ? { seed: num("seed") } : {}),
-        ...(source ? { cloned_from: source.id } : {}) }));
-      if (num("repetitions") > 1) {
-        await api(`/api/experiments/${experiment.id}/series`,
-          json({ repetitions: num("repetitions"), mode: v.mode }));
-        location.hash = "#/";
-        return;
-      }
-      const run = await api(`/api/experiments/${experiment.id}/runs`, { method: "POST" });
-      location.hash = `#/runs/${run.id}`;
+      await startDesign({ design: buildDesign() }, (msg) => { status.textContent = msg; });
     } catch (err) {
       status.className = "error";
       status.textContent = `Could not start: ${err.message}`;
       button.disabled = false;
     }
   });
+
+  // --- the same experiment as YAML ------------------------------------------------------
+  const yamlText = el("textarea", { id: "design-yaml", class: "yaml", spellcheck: "false", placeholder: "name: my experiment\nduration: 10m\nbudget_usd: 0.3\ngroups:\n  - count: 1\n    goal: ..." });
+  yamlText.value = startYaml;
+  const yamlErrors = el("div", { id: "design-errors" });
+  const showErrors = (errors, ok) => yamlErrors.replaceChildren(ok ? el("div", { class: "eval-ok" }, ok)
+    : el("ul", { class: "error" }, errors.map((e) => el("li", {}, e))));
+  const check = async () => {
+    const r = await api("/api/designs/check", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ yaml: yamlText.value }) });
+    if (r.ok) {
+      const n = r.design.groups.reduce((k, g) => k + g.count, 0);
+      showErrors([], `Valid: ${n} agent${n === 1 ? "" : "s"}, ${duration(r.design.duration_s)}, $${r.design.budget_usd}, ${r.design.repetitions} run${r.design.repetitions === 1 ? "" : "s"}.`);
+    } else showErrors(r.errors);
+    return r;
+  };
+  const examples = el("select", { id: "design-example", "aria-label": "Load an example" }, el("option", { value: "" }, "Load an example…"));
+  api("/api/designs/examples").then((list) => {
+    for (const x of list) examples.append(el("option", { value: x.yaml }, x.name));
+  }).catch(() => {});
+  examples.addEventListener("change", () => { if (examples.value) { yamlText.value = examples.value; check(); } examples.value = ""; });
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([yamlText.value], { type: "application/yaml" }));
+    const a = el("a", { href: url, download: "experiment.yaml" });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const yamlPanel = el("div", { class: "yaml-panel new-run" },
+    el("p", { class: "muted" }, "The experiment as YAML: every setting in one document you can save, share and edit. ",
+      el("a", { href: "#/", onclick: (e) => { e.preventDefault(); examples.focus(); } }, "Start from an example"), " or from the form (Show as YAML)."),
+    el("div", { class: "filters" }, examples,
+      el("button", { type: "button", id: "design-check", onclick: check }, "Check"),
+      el("button", { type: "button", id: "design-to-form", onclick: async () => {
+        const r = await check();
+        if (r.ok) newRunView({ design: r.design });
+      } }, "Open in form"),
+      el("button", { type: "button", onclick: download }, "Download"),
+      el("button", { type: "button", class: "primary", id: "design-start", onclick: async () => {
+        const r = await check();
+        if (!r.ok) return;
+        try { await startDesign({ yaml: yamlText.value }, (msg) => showErrors([], msg)); }
+        catch (err) { showErrors([err.message]); }
+      } }, "Start")),
+    yamlText, yamlErrors);
+
+  const toForm = el("button", { type: "button", id: "mode-form" }, "Form");
+  const toYaml = el("button", { type: "button", id: "mode-yaml" }, "YAML");
+  const setMode = (mode) => {
+    form.hidden = mode !== "form";
+    yamlPanel.hidden = mode !== "yaml";
+    toForm.className = mode === "form" ? "active" : "";
+    toYaml.className = mode === "yaml" ? "active" : "";
+  };
+  toForm.addEventListener("click", () => setMode("form"));
+  toYaml.addEventListener("click", () => setMode("yaml"));
+  const asYaml = el("button", { type: "button", id: "form-to-yaml", onclick: async () => {
+    try {
+      const r = await api("/api/designs/render", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ design: buildDesign() }) });
+      yamlText.value = r.yaml;
+      setMode("yaml");
+      check();
+    } catch (err) { toast(`Cannot show as YAML: ${err.message}`); }
+  } }, "Show as YAML");
+  form.querySelector(".actions").append(asYaml);
+
   renderGroups();
-  app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "New run"), form);
+  setMode(startYaml ? "yaml" : "form");
+  app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "New run"),
+    el("div", { class: "tabs mode" }, toForm, toYaml), form, yamlPanel);
+  if (startYaml) check();
 }
 
 // A group's own name: specs of multi-group runs are named "<experiment> / <group>".
@@ -1090,6 +1208,7 @@ async function runView(runId) {
         el("button", { type: "button", "data-action": "again", onclick: () => control("again") }, "Run again"),
         el("button", { type: "button", "data-action": "repeat", onclick: () => togglePanel("repeat") }, "Repeat…"),
         el("a", { class: "button", id: "clone", href: `#/new/${run.experiment_id}` }, "Clone & edit"),
+        el("a", { class: "button", id: "edit-yaml", href: `#/new/yaml/${run.experiment_id}`, title: "This experiment as YAML" }, "YAML"),
         el("button", { type: "button", "data-action": "compare", onclick: () => togglePanel("compare") }, "Compare…"),
         el("a", { class: "button", href: `/api/runs/${runId}/export`, download: true, title: "Export this run", "aria-label": "Export" }, downloadIcon())),
       state.panel ? (state.panelEl ||= panelView()) : "",  // DOM replaceChildren would print null

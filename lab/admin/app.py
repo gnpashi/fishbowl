@@ -514,6 +514,83 @@ def _run_events(run_id: str) -> Iterator[dict[str, Any]]:
         conn.close()
 
 
+class DesignIn(BaseModel):
+    yaml: str | None = None
+    design: dict[str, Any] | None = None
+    start: bool = True
+
+
+def _design_source(body: DesignIn):
+    if (body.yaml is None) == (body.design is None):
+        raise HTTPException(422, "give exactly one of yaml or design")
+    return body.yaml if body.yaml is not None else body.design
+
+
+@app.get("/api/experiments/{experiment_id}/design")
+def experiment_design(experiment_id: str, manager: Mgr) -> dict[str, Any]:
+    """An experiment as a design: the YAML text and the same as JSON."""
+    from lab.admin.design import design_of, to_yaml
+
+    design = _call(design_of, manager, experiment_id)
+    return {"yaml": to_yaml(design), "design": design}
+
+
+@app.get("/api/experiments/{experiment_id}/design.yaml")
+def experiment_design_file(experiment_id: str, manager: Mgr):
+    from fastapi.responses import Response
+
+    from lab.admin.design import design_of, to_yaml
+
+    design = _call(design_of, manager, experiment_id)
+    name = export_name(design["name"], experiment_id)
+    return Response(to_yaml(design), media_type="application/yaml", headers={
+        "Content-Disposition": f'attachment; filename="{experiment_id}.yaml"; '
+        f"filename*=UTF-8''{quote(name)}.yaml"})  # fmt: skip
+
+
+@app.post("/api/designs/check")
+def check_design(body: DesignIn) -> dict[str, Any]:
+    """Check a design without creating anything: every problem found, or the design
+    normalised (duration in seconds, agent ids filled in)."""
+    from lab.admin.design import DesignError, parse
+
+    try:
+        return {"ok": True, "errors": [], "design": parse(_design_source(body))}
+    except DesignError as exc:
+        return {"ok": False, "errors": exc.errors, "design": None}
+
+
+@app.post("/api/designs/render")
+def render_design(body: DesignIn) -> dict[str, Any]:
+    """A design (as JSON, e.g. from the New run form) as YAML text."""
+    from lab.admin.design import tidy, to_yaml
+
+    if body.design is None:
+        raise HTTPException(422, "give a design")
+    return {"yaml": to_yaml(tidy(body.design))}
+
+
+@app.post("/api/designs/run", status_code=201)
+def run_design(body: DesignIn, manager: Mgr) -> dict[str, Any]:
+    """Create the experiment a design describes and (unless start is false) its runs."""
+    from lab.admin.design import DesignError, create, parse
+
+    try:
+        design = parse(_design_source(body))
+    except DesignError as exc:
+        raise HTTPException(422, "; ".join(exc.errors)) from exc
+    return _call(create, manager, design, body.start)
+
+
+@app.get("/api/designs/examples")
+def design_examples() -> list[dict[str, str]]:
+    """Example designs shipped with the lab (designs/*.yaml)."""
+    root = Path(
+        os.environ.get("FISHBOWL_DESIGNS") or Path(__file__).resolve().parents[2] / "designs"
+    )
+    return [{"name": p.stem, "yaml": p.read_text()} for p in sorted(root.glob("*.yaml"))]
+
+
 @app.get("/api/eval-suites")
 def eval_suites() -> list[dict[str, Any]]:
     """Evaluation suites: their task for agents (the hidden tests are not shown)."""

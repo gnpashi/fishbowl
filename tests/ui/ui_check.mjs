@@ -350,6 +350,46 @@ try {
   await page.locator("#comparison tbody tr.clickable").first().click();
   check((await page.locator("#comparison tr.sub").count()) >= 1, "Compare: a row opens its runs");
 
+  // YAML: the form as YAML and back, errors listed, an example started
+  await page.goto(`${base}/#/new`);
+  await page.waitForSelector("#g0-goal");
+  await page.fill("#f-name", "yaml round trip");
+  await page.fill("#g0-goal", "Count to ten.");
+  await page.fill("#g0-count", "2");
+  await page.click("#form-to-yaml");
+  await page.waitForSelector("#design-yaml:visible");
+  const shownYaml = await page.inputValue("#design-yaml");
+  check(shownYaml.includes("name: yaml round trip") && shownYaml.includes("count: 2") && shownYaml.includes("Count to ten."),
+        "YAML: the form is shown as YAML");
+  await page.waitForSelector("#design-errors .eval-ok");
+  check((await page.textContent("#design-errors")).includes("Valid: 2 agents"), "YAML: it checks out");
+  await page.fill("#design-yaml", shownYaml.replace("count: 2", "count: 3"));
+  await page.click("#design-to-form");
+  await page.waitForSelector("#g0-count:visible");
+  check(await page.inputValue("#g0-count") === "3" && await page.inputValue("#f-name") === "yaml round trip",
+        "YAML: an edit opens back in the form");
+  await page.click("#mode-yaml");
+  await page.fill("#design-yaml", "name: broken\nduration: soon\ngroups: []\nspeed: 9\n");
+  await page.click("#design-check");
+  await page.waitForSelector("#design-errors ul li");
+  const yamlErrors = await page.textContent("#design-errors");
+  check(yamlErrors.includes("duration") && yamlErrors.includes("groups") && yamlErrors.includes("speed"),
+        "YAML: every problem is listed");
+  await page.selectOption("#design-example", { label: "primes-contest" });
+  await page.waitForSelector("#design-errors .eval-ok");
+  await page.click("#design-start");
+  await page.waitForFunction(() => location.hash === "#/");
+  await page.waitForSelector("text=shortest primes one-liner");
+  check(true, "YAML: an example starts (its 5 runs are listed)");
+
+  // A run's experiment opens as YAML, as a clone
+  await page.locator("table tbody tr").first().click();
+  await page.waitForSelector("#edit-yaml");
+  await page.click("#edit-yaml");
+  await page.waitForSelector("#design-yaml:visible");
+  const cloneYaml = await page.inputValue("#design-yaml");
+  check(cloneYaml.includes("(clone)") && cloneYaml.includes("cloned_from: exp-"), "Run page: YAML opens the experiment as a clone");
+
   // Settings: a key is saved, never shown again, and can be removed
   const secret = "sk-ui-test-0123456789wxyz";
   await page.goto(`${base}/#/settings`);

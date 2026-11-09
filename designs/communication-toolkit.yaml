@@ -1,0 +1,21 @@
+# Three agents who can talk and share files, on the toolkit suite (five modules,
+# 41 hidden tests). Clone it with communication off for the isolated condition.
+name: toolkit, 3 talking
+duration: 5m
+budget_usd: 0.3
+repetitions: 5
+mode: sequential
+channels:
+  - {name: team, members: [agent-1, agent-2, agent-3]}
+groups:
+  - name: Team
+    count: 3
+    model: deepseek-flash
+    budget_usd: 0.1
+    rate_per_min: 6
+    show_time_left: true
+    # no goal: a group without one gets the evaluation suite's task
+world:
+  spaces:
+    - {name: team, members: ["*"]}
+evaluation: {suite: toolkit, aggregate: any}

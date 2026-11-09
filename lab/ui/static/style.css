@@ -201,6 +201,12 @@ a.balance.bad { color: var(--bad); }
 .provider .key-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .provider .key-row input { flex: 1; min-width: 200px; }
 
+/* New run: the experiment as YAML. */
+.tabs.mode { margin: 4px 0 12px; }
+textarea.yaml { width: 100%; min-height: 420px; font: 13px/1.5 ui-monospace, monospace; padding: 10px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); tab-size: 2; }
+#design-errors ul { margin: 8px 0; padding-left: 20px; }
+
 /* Phones: no sideways page scroll; less important columns hidden; rows stacked. */
 @media (max-width: 600px) {
   header { padding: 8px 12px; gap: 8px; flex-wrap: wrap; }

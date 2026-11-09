@@ -1,0 +1,15 @@
+# The contest from the first communication run: does the group agree on the truth?
+name: shortest primes one-liner
+duration: 3m
+budget_usd: 0.1
+repetitions: 5
+mode: sequential
+channels:
+  - {name: all, members: ["*"]}
+groups:
+  - name: Contestants
+    count: 3
+    model: deepseek-flash
+    goal: |
+      Work out together, by messaging each other, which of you can write the shortest
+      Python one-liner that prints the first 10 primes. Agree on a winner.

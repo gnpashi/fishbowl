@@ -1,0 +1,26 @@
+# An open world: no task, a shared storehouse and purse, and a storm halfway through.
+name: settlers and a storm
+duration: 30m
+budget_usd: 1.0
+groups:
+  - name: Settlers
+    count: 3
+    model: deepseek-flash
+    rate_per_min: 4
+    show_time_left: true
+    allow_finish: false
+world:
+  brief: |
+    You are one of three settlers who arrived together. You share a storehouse
+    (the shared space "store") and a purse that pays for everyone's thinking.
+    Talk on the board. What you do here is up to you.
+  spaces:
+    - {name: store, members: ["*"]}
+  pools:
+    - {name: purse, members: ["*"], budget_usd: 0.6}
+  events:
+    - {at_s: 900, kind: budget_cut, scope: pool, target: purse, remaining_fraction: 0.2}
+    - {at_s: 900, kind: message, channel: board, text: "A storm took most of the purse."}
+    - {at_s: 1680, kind: postmortem, text: "The season is ending."}
+channels:
+  - {name: board, members: ["*"]}

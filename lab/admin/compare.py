@@ -24,6 +24,7 @@ def conditions(snapshot: dict[str, Any], *, run: bool) -> dict[str, Any]:
         "dm_policy": config.get("dm_policy", "shared_channel"),
         "seed": snapshot.get("seed", config.get("seed")),
         "world": config.get("world") or {},
+        "evaluation": config.get("evaluation") or {},
     }
     if run:
         out["providers_sha256"] = snapshot.get("providers_sha256")

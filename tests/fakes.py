@@ -42,6 +42,19 @@ class FakeRunner:
         self.calls.append(("restart", (run_id, agent_id)))
         self.containers[(run_id, agent_id)].update(status="running", exit_code=None)
 
+    def evaluate(self, run_id, agent_id, *, image, suite, workspace_tar, shared):
+        """Scripted evaluation: eval_results[agent_id] (passed, total), default 1/1."""
+        self.calls.append(("evaluate", (run_id, agent_id, suite.name, workspace_tar, dict(shared))))
+        passed, total = getattr(self, "eval_results", {}).get(agent_id, (1, 1))
+        return {
+            "passed": passed,
+            "total": total,
+            "score": passed / total,
+            "success": passed == total,
+            "exit_code": 0,
+            "timed_out": False,
+        }
+
     def sample(self, run_id, agent_id):
         self.calls.append(("sample", (run_id, agent_id)))
         return {}

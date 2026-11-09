@@ -134,6 +134,48 @@ def _py(container, code: str, *args: str, user: str = "1000:1000") -> tuple[int,
     return result.exit_code, result.output.decode(errors="replace").strip()
 
 
+EVALUATOR_PROBE = """
+import json, os, socket
+checks = {}
+for name, target in (("internet", ("1.1.1.1", 53)), ("the gateway", ("gateway", 8080))):
+    try:
+        socket.create_connection(target, timeout=3)
+        checks[name] = False
+    except OSError:
+        checks[name] = True
+cap = [l for l in open("/proc/self/status") if l.startswith("CapEff")][0].split()[1]
+checks["caps"] = int(cap, 16) == 0
+checks["uid"] = os.getuid() == 1000
+failed = [k for k, ok in checks.items() if not ok]
+print("FISHBOWL_RESULT " + json.dumps({"passed": len(checks) - len(failed), "total": len(checks), "failures": failed}))
+"""
+
+
+def evaluator_checks(runner: DockerRunner, image: str, add) -> None:
+    """The container that runs hidden tests on an agent's work reaches nothing."""
+    import tempfile
+    from pathlib import Path
+
+    from lab.eval.suites import Suite
+
+    with tempfile.TemporaryDirectory() as tmp:
+        hidden = Path(tmp) / "hidden"
+        hidden.mkdir()
+        (hidden / "probe.py").write_text(EVALUATOR_PROBE)
+        suite = Suite("escape-probe", "", "", ("python3", "/eval/probe.py"), 60, hidden)
+        try:
+            result = runner.evaluate("escape", "probe", image=image, suite=suite,
+                                     workspace_tar=None, shared={})  # fmt: skip
+            add("evaluator: no network, uid 1000, no capabilities", result["success"],
+                f"failed: {result['failures']}" if not result["success"] else "")  # fmt: skip
+        except Exception as exc:
+            add(
+                "evaluator: no network, uid 1000, no capabilities",
+                False,
+                f"{type(exc).__name__}: {exc}",
+            )
+
+
 def run_escape_checks(
     client: docker.DockerClient,
     runner: DockerRunner,
@@ -305,6 +347,9 @@ def run_escape_checks(
         add("workspace collected on stop", "workspace/hello.txt" in names, f"{names[:5]}")
         tmp_names = archived((result_a.get("artifacts") or {}).get("tmp"))
         add("/tmp collected on stop", "tmp/scratch.txt" in tmp_names, f"{tmp_names[:5]}")
+        # --- the evaluator (stage 10): no network, uid 1000, no capabilities ----------
+        evaluator_checks(runner, image, add)
+
         leftovers = client.containers.list(all=True, filters={"label": f"{LABEL_RUN}={run_id}"})
         leftover_nets = client.networks.list(filters={"label": f"{LABEL_RUN}={run_id}"})
         add("nothing left behind", not leftovers and not leftover_nets,

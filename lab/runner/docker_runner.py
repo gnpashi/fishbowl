@@ -287,6 +287,38 @@ class DockerRunner:
         container.start()
         self._event(container.labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.restarted", {})
 
+    # --- evaluation (stage 10) -------------------------------------------------
+
+    def evaluate(
+        self,
+        run_id: str,
+        agent_id: str,
+        *,
+        image: str,
+        suite,
+        workspace_tar: Path | None,
+        shared: dict[str, bytes],
+    ) -> dict[str, Any]:
+        """Run a suite's hidden tests on an agent's collected work in a container with no
+        network (see lab/runner/evaluator.py)."""
+        from lab.runner.evaluator import evaluate
+
+        return evaluate(
+            self.client,
+            image=image,
+            command=suite.command,
+            timeout_s=suite.timeout_s,
+            workspace_tar=workspace_tar,
+            shared=shared,
+            hidden_dir=suite.hidden_dir,
+            labels={
+                LABEL_MANAGED: "true",
+                "fishbowl.eval_run_id": run_id,
+                "fishbowl.eval_agent_id": agent_id,
+            },  # fmt: skip
+            storage_size="512m" if self.require_disk_quota else None,
+        )
+
     # --- cleanup --------------------------------------------------------------
 
     def cleanup_orphans(self, keep: set[tuple[str, str]] = frozenset()) -> list[str]:
@@ -296,9 +328,18 @@ class DockerRunner:
         they are killed (their workspace is still collected) rather than left running.
         """
         removed = []
+        from lab.runner.evaluator import LABEL_EVALUATOR
+
+        for container in self.client.containers.list(
+            all=True, filters={"label": f"{LABEL_EVALUATOR}=true"}
+        ):  # an evaluation interrupted by a restart
+            container.remove(force=True)
+            removed.append(container.name)
         for container in self.client.containers.list(
             all=True, filters={"label": f"{LABEL_MANAGED}=true"}
         ):
+            if container.labels.get(LABEL_EVALUATOR):
+                continue
             key = (container.labels.get(LABEL_RUN), container.labels.get(LABEL_AGENT))
             if key in keep or None in key:
                 continue

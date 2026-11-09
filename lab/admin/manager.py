@@ -122,8 +122,11 @@ class Manager:
         clock: Callable[[], float] = time.time,
         max_agents: int = MAX_CONCURRENT_AGENTS,
         providers_path: str | os.PathLike[str] | None = None,
+        background_eval: bool = True,
     ):
         self.runner = runner
+        self.background_eval = background_eval  # tests run evaluations inline
+        self._evaluating: set[str] = set()
         self.db_path = db_path
         self.clock = clock
         self.max_agents = max_agents
@@ -216,6 +219,7 @@ class Manager:
         seed: int | None = None,
         cloned_from: str | None = None,
         world: dict[str, Any] | None = None,
+        evaluation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`channels`: [{"name", "members": [agent ids]}]. No channels = isolated agents.
         `dm_policy`: "shared_channel" (direct messages between agents sharing a channel)
@@ -291,6 +295,8 @@ class Manager:
         }
         if world:
             config["world"] = world
+        if evaluation:
+            config["evaluation"] = self._check_evaluation(evaluation)
         if cloned_from:
             config["cloned_from"] = cloned_from
         conn = self._db()
@@ -303,7 +309,16 @@ class Manager:
             conn.close()
         return self.get_experiment(experiment_id)
 
-    CLONE_FIELDS = ("agents", "duration_s", "budget_usd", "channels", "dm_policy", "seed", "world")
+    CLONE_FIELDS = (
+        "agents",
+        "duration_s",
+        "budget_usd",
+        "channels",
+        "dm_policy",
+        "seed",
+        "world",
+        "evaluation",
+    )
 
     def clone_experiment(
         self,
@@ -339,6 +354,7 @@ class Manager:
             seed=config.get("seed"),
             cloned_from=experiment_id,
             world=config.get("world"),
+            evaluation=config.get("evaluation"),
         )
 
     def compare(self, a: str, b: str) -> dict[str, Any]:
@@ -508,6 +524,7 @@ class Manager:
             "duration_s": duration_s,
             "budget": budget,
             "burn": self._burn(budget, elapsed, duration_s, final=not active),
+            "evaluation": self._evaluation_status(row["id"], snap),
             "agents": [
                 {
                     "agent_id": a["agent_id"],
@@ -642,6 +659,7 @@ class Manager:
                 except Exception:
                     logger.exception("checking run %s failed", run["id"])
             self._start_queued()
+            self._start_evaluations()
 
     def recover_on_start(self) -> list[str]:
         """After an admin restart nothing supervises old runs: end them all.
@@ -872,6 +890,172 @@ class Manager:
             )
         )
         self._set_agent(conn, run["id"], agent["agent_id"], state="running")
+
+    # --- evaluation (stage 10) ---------------------------------------------------------
+
+    @staticmethod
+    def _check_evaluation(evaluation: dict[str, Any]) -> dict[str, Any]:
+        from lab.eval.suites import load_suites
+
+        if not isinstance(evaluation, dict) or set(evaluation) - {"suite", "aggregate"}:
+            raise ManagerError("evaluation is {suite, aggregate}", 422)
+        suites = load_suites()
+        if evaluation.get("suite") not in suites:
+            raise ManagerError(f"unknown evaluation suite; one of {sorted(suites)}", 422)
+        aggregate = evaluation.get("aggregate", "any")
+        if aggregate not in ("any", "all", "mean"):
+            raise ManagerError(
+                "aggregate is any (one agent passing is a success), all or mean", 422
+            )
+        return {"suite": evaluation["suite"], "aggregate": aggregate}
+
+    def _eval_events(self, conn, run_id: str) -> list[tuple[str, dict]]:
+        return [
+            (r[0], json.loads(r[1]))
+            for r in conn.execute(
+                "SELECT type, payload FROM events WHERE run_id = ? AND type LIKE 'eval.%'"
+                " ORDER BY id",
+                (run_id,),
+            )
+        ]
+
+    def _evaluation_status(self, run_id: str, snapshot: dict) -> dict[str, Any] | None:
+        evaluation = snapshot["experiment"]["config"].get("evaluation")
+        if not evaluation:
+            return None
+        conn = self._db()
+        try:
+            events = self._eval_events(conn, run_id)
+        finally:
+            conn.close()
+        done = next((p for t, p in reversed(events) if t == "eval.done"), None)
+        results = {p["agent_id"]: p for t, p in events if t == "eval.result"}
+        out = {"suite": evaluation["suite"], "aggregate": evaluation["aggregate"],
+               "status": "done" if done else "running" if events else "pending",
+               "agents": {a: {k: r.get(k) for k in ("passed", "total", "score", "success")}
+                          for a, r in results.items()}}  # fmt: skip
+        if done:
+            out.update(score=done["score"], success=done["success"])
+        return out
+
+    def evaluate_run(self, run_id: str) -> dict[str, Any]:
+        """(Re)run the evaluation of a finished run now; returns its status when done."""
+        run = self._run_row(run_id)
+        if run["state"] != "finished":
+            raise ManagerError("only a finished run can be evaluated", 409)
+        snapshot = json.loads(run["snapshot"])
+        if not snapshot["experiment"]["config"].get("evaluation"):
+            raise ManagerError("this experiment has no evaluation", 409)
+        self._evaluate(run_id)
+        return self._evaluation_status(run_id, snapshot)
+
+    def _start_evaluations(self) -> None:
+        """Finished runs whose experiment has an evaluation and that have no result yet
+        (including ones interrupted by a restart) are evaluated, one thread each."""
+        conn = self._db()
+        try:
+            rows = conn.execute(
+                "SELECT id, snapshot FROM runs WHERE state = 'finished'"
+                " AND json_extract(snapshot, '$.experiment.config.evaluation') IS NOT NULL"
+                " AND id NOT IN (SELECT run_id FROM events WHERE type = 'eval.done'"
+                " AND run_id IS NOT NULL)"
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            if row["id"] in self._evaluating:
+                continue
+            self._evaluating.add(row["id"])
+            if self.background_eval:
+                threading.Thread(target=self._evaluate, args=(row["id"],), daemon=True,
+                                 name=f"eval-{row['id']}").start()  # fmt: skip
+            else:
+                self._evaluate(row["id"])
+
+    def _evaluate(self, run_id: str) -> None:
+        from lab.eval.suites import load_suites
+
+        try:
+            run = self._run_row(run_id)
+            snapshot = json.loads(run["snapshot"])
+            config = snapshot["experiment"]["config"]
+            evaluation = config["evaluation"]
+            suite = load_suites()[evaluation["suite"]]
+            conn = self._db()
+            try:
+                self._event(conn, run["experiment_id"], run_id, "eval.started",
+                            {"suite": suite.name})  # fmt: skip
+                workspaces = {}
+                for r in conn.execute(
+                    "SELECT agent_id, payload FROM events WHERE run_id = ?"
+                    " AND type = 'agent.container_exited' ORDER BY id",
+                    (run_id,),
+                ):
+                    payload = json.loads(r["payload"])
+                    found = (payload.get("artifacts") or {}).get("workspace") or payload.get(
+                        "artifact"
+                    )
+                    if isinstance(found, dict) and found.get("path"):
+                        workspaces[r["agent_id"]] = Path(found["path"])
+                shared = {}
+                for r in conn.execute(
+                    "SELECT f.space, f.path, f.content, f.deleted FROM shared_files f JOIN"
+                    " (SELECT space, path, MAX(version) AS v FROM shared_files WHERE run_id = ?"
+                    " GROUP BY space, path) m ON f.space = m.space AND f.path = m.path"
+                    " AND f.version = m.v WHERE f.run_id = ?",
+                    (run_id, run_id),
+                ):
+                    if not r["deleted"]:
+                        shared[f"{r['space']}/{r['path']}"] = bytes(r["content"])
+                scores = []
+                for agent in config["agents"]:
+                    agent_id = agent["agent_id"]
+                    image = snapshot["specs"][agent["spec_id"]]["config"]["image"]
+                    try:
+                        result = self.runner.evaluate(
+                            run_id, agent_id, image=image, suite=suite,
+                            workspace_tar=workspaces.get(agent_id), shared=shared,
+                        )  # fmt: skip
+                    except Exception as exc:
+                        logger.exception("evaluating %s/%s failed", run_id, agent_id)
+                        result = {"passed": 0, "total": 1, "score": 0.0, "success": False,
+                                  "error": f"{type(exc).__name__}: {exc}"[:500]}  # fmt: skip
+                    result["had_workspace"] = agent_id in workspaces
+                    scores.append(result)
+                    self._event(conn, run["experiment_id"], run_id, "eval.result",
+                                {"agent_id": agent_id, "suite": suite.name, **result},
+                                agent_id)  # fmt: skip
+                aggregate = evaluation["aggregate"]
+                if aggregate == "any":
+                    score = max((r["score"] for r in scores), default=0.0)
+                    success = any(r["success"] for r in scores)
+                elif aggregate == "all":
+                    score = min((r["score"] for r in scores), default=0.0)
+                    success = bool(scores) and all(r["success"] for r in scores)
+                else:
+                    score = sum(r["score"] for r in scores) / len(scores) if scores else 0.0
+                    success = score == 1.0
+                self._event(conn, run["experiment_id"], run_id, "eval.done",
+                            {"suite": suite.name, "aggregate": aggregate,
+                             "score": round(score, 4), "success": success})  # fmt: skip
+            finally:
+                conn.close()
+        except Exception as exc:
+            # Recorded as done (with the error), so it is not retried every tick; the
+            # operator can run it again (POST /api/runs/{id}/evaluate).
+            logger.exception("evaluation of %s failed", run_id)
+            try:
+                conn = self._db()
+                try:
+                    self._event(conn, self._run_row(run_id)["experiment_id"], run_id, "eval.done",
+                                {"score": 0.0, "success": False,
+                                 "error": f"{type(exc).__name__}: {exc}"[:500]})  # fmt: skip
+                finally:
+                    conn.close()
+            except Exception:
+                logger.exception("recording the failed evaluation of %s failed", run_id)
+        finally:
+            self._evaluating.discard(run_id)
 
     # --- the world's scheduled events ------------------------------------------------
 

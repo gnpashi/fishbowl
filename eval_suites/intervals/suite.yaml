@@ -1,0 +1,15 @@
+name: intervals
+description: A small library with tricky edge cases (merging intervals); 14 hidden tests.
+task: |
+  In your working directory, write solution.py with two functions:
+
+  merge(intervals): takes a list of (start, end) pairs of integers and returns a list of
+  (start, end) tuples: the same points covered, merged, sorted by start, with no overlaps.
+  Intervals that touch (one ends where the next starts) are merged. An interval with
+  start > end is invalid: raise ValueError. The input is not modified.
+
+  covered(intervals): the total length covered by the intervals (overlaps counted once).
+
+  Put any helpers in the same file. Your file will be tested with tests you cannot see.
+command: ["python3", "/eval/run_tests.py"]
+timeout_s: 60

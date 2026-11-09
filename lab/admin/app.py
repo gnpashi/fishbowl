@@ -348,6 +348,7 @@ class ExperimentIn(BaseModel):
     seed: int | None = None
     cloned_from: str | None = None
     world: dict[str, Any] | None = None
+    evaluation: dict[str, Any] | None = None
 
 
 class SeriesIn(BaseModel):
@@ -390,6 +391,7 @@ def create_experiment(body: ExperimentIn, manager: Mgr) -> dict[str, Any]:
         body.seed,
         body.cloned_from,
         body.world,
+        body.evaluation,
     )
 
 
@@ -508,6 +510,40 @@ def _run_events(run_id: str) -> Iterator[dict[str, Any]]:
             cursor = page.next_cursor
     finally:
         conn.close()
+
+
+@app.get("/api/eval-suites")
+def eval_suites() -> list[dict[str, Any]]:
+    """Evaluation suites: their task for agents (the hidden tests are not shown)."""
+    from lab.eval.suites import load_suites
+
+    return [s.to_dict() for s in load_suites().values()]
+
+
+@app.post("/api/runs/{run_id}/evaluate")
+def evaluate_run(run_id: str, manager: Mgr) -> dict[str, Any]:
+    """Run (again) the evaluation of a finished run; waits for it."""
+    return _call(manager.evaluate_run, run_id)
+
+
+@app.get("/api/comparison")
+def comparison(manager: Mgr, experiments: str = "") -> list[dict[str, Any]]:
+    """Experiments side by side: each one's finished runs and the mean, standard
+    deviation and N of success, score, cost, time, model calls and messages.
+    `experiments`: comma-separated ids (default: every experiment with a finished run)."""
+    from lab.admin.metrics import compare_experiments
+
+    all_runs = manager.list_runs()
+    if experiments:
+        chosen = [_call(manager.get_experiment, e) for e in experiments.split(",") if e]
+    else:
+        with_runs = {r["experiment_id"] for r in all_runs if r["state"] == "finished"}
+        chosen = [e for e in manager.list_experiments() if e["id"] in with_runs]
+    return compare_experiments(
+        chosen,
+        lambda exp_id: [r for r in all_runs if r["experiment_id"] == exp_id],
+        _run_events,
+    )
 
 
 @app.get("/api/runs/{run_id}/files")

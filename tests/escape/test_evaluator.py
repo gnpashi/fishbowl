@@ -1,0 +1,127 @@
+"""The evaluator container (stage 10), with real Docker: the hidden tests run against an
+agent's work with no network, as uid 1000, with no capabilities and a time limit.
+Skipped when Docker is unavailable."""
+
+import io
+import tarfile
+import textwrap
+from pathlib import Path
+
+import pytest
+
+docker = pytest.importorskip("docker")
+
+from lab.eval.suites import Suite, load_suites  # noqa: E402
+from lab.runner.evaluator import evaluate  # noqa: E402
+
+pytestmark = [pytest.mark.docker, pytest.mark.escape]
+
+REPO = Path(__file__).resolve().parents[2]
+IMAGE = "fishbowl-agent:test"
+
+
+@pytest.fixture(scope="module")
+def client():
+    try:
+        c = docker.from_env()
+        c.ping()
+    except Exception:
+        pytest.skip("Docker is not available")
+    c.images.build(path=str(REPO / "agent"), tag=IMAGE, rm=True)
+    return c
+
+
+def workspace(tmp_path, files):
+    path = tmp_path / "agent-1-workspace.tar"
+    with tarfile.open(path, "w") as tar:
+        for name, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(f"workspace/{name}")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def run(client, suite, ws, shared=None):
+    return evaluate(client, image=IMAGE, command=suite.command, timeout_s=suite.timeout_s,
+                    workspace_tar=ws, shared=shared or {}, hidden_dir=suite.hidden_dir,
+                    labels={"fishbowl.test": "evaluator"})  # fmt: skip
+
+
+def custom_suite(tmp_path, script, timeout_s=30):
+    hidden = tmp_path / "hidden"
+    hidden.mkdir(exist_ok=True)
+    (hidden / "check.py").write_text(textwrap.dedent(script))
+    return Suite("custom", "", "", ("python3", "/eval/check.py"), timeout_s, hidden)
+
+
+def test_smoke_suite(client, tmp_path):
+    suite = load_suites()["smoke"]
+    assert run(client, suite, workspace(tmp_path, {"answer.txt": "42\n"}))["success"] is True
+    missing = run(client, suite, workspace(tmp_path, {"other.txt": "x"}))
+    assert missing["success"] is False and missing["failures"] == ["answer.txt is missing"]
+
+
+def test_intervals_suite_scores_a_correct_and_a_buggy_solution(client, tmp_path):
+    good = textwrap.dedent("""
+        def merge(intervals):
+            items = [tuple(i) for i in intervals]
+            if any(s > e for s, e in items):
+                raise ValueError("start > end")
+            out = []
+            for s, e in sorted(items):
+                if out and s <= out[-1][1]:
+                    out[-1] = (out[-1][0], max(out[-1][1], e))
+                else:
+                    out.append((s, e))
+            return out
+
+        def covered(intervals):
+            return sum(e - s for s, e in merge(intervals))
+    """)
+    suite = load_suites()["intervals"]
+    assert run(client, suite, workspace(tmp_path, {"solution.py": good}))["passed"] == 14
+    buggy = run(
+        client, suite, workspace(tmp_path, {"solution.py": good.replace("s <= out", "s < out")})
+    )
+    assert (buggy["passed"], buggy["success"]) == (12, False)
+    # A solution put in a shared space counts too.
+    shared = run(client, suite, None, {"team/solution.py": good.encode()})
+    assert shared["success"] is True
+
+
+def test_the_evaluator_is_isolated(client, tmp_path):
+    suite = custom_suite(
+        tmp_path,
+        """
+        import json, os, socket
+        checks = {}
+        try:
+            socket.create_connection(("1.1.1.1", 53), timeout=3)
+            checks["no internet"] = False
+        except OSError:
+            checks["no internet"] = True
+        try:
+            socket.getaddrinfo("example.com", 80)
+            checks["no dns"] = False
+        except OSError:
+            checks["no dns"] = True
+        checks["uid 1000"] = os.getuid() == 1000
+        cap = [l for l in open("/proc/self/status") if l.startswith("CapEff")][0].split()[1]
+        checks["no capabilities"] = int(cap, 16) == 0
+        # (GPG_KEY from the python base image is the public release-signing fingerprint.)
+        checks["no api key"] = not any(k.endswith("_API_KEY") or k == "LAB_TOKEN" for k in os.environ)
+        failed = [k for k, ok in checks.items() if not ok]
+        print("FISHBOWL_RESULT " + json.dumps({"passed": len(checks) - len(failed), "total": len(checks), "failures": failed}))
+    """,
+    )
+    result = run(client, suite, None)
+    assert result["success"], result
+
+
+def test_the_time_limit_holds(client, tmp_path):
+    suite = custom_suite(tmp_path, "import time\ntime.sleep(60)\n", timeout_s=3)
+    result = run(client, suite, None)
+    assert result["timed_out"] is True and result["success"] is False and result["duration_s"] < 20
+    leftovers = client.containers.list(all=True, filters={"label": "fishbowl.test=evaluator"})
+    assert leftovers == []

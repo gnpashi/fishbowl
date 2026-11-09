@@ -14,6 +14,8 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY lab ./lab
 COPY providers.yaml ./providers.yaml
+# Evaluation suites and their hidden tests: lab side only (never in an agent's image).
+COPY eval_suites ./eval_suites
 RUN uv sync --frozen --no-dev
 
 RUN useradd --system --uid 10001 --home-dir /app lab && mkdir -p /data && chown lab /data

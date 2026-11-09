@@ -1,0 +1,6 @@
+name: smoke
+description: The smallest possible check of the evaluation pipeline.
+task: |
+  Create the file answer.txt in your working directory, containing only the number 42.
+command: ["python3", "/eval/check.py"]
+timeout_s: 30

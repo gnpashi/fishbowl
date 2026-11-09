@@ -97,6 +97,7 @@ def test_escape_checks(escape_results):
         "memory limit",
         "workspace collected",
         "/tmp collected",
+        "evaluator: no network",
         "nothing left behind",
     ],
 )

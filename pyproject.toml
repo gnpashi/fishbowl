@@ -36,6 +36,8 @@ select = ["E", "F", "I", "B", "UP", "SIM"]
 [tool.ruff.lint.per-file-ignores]
 # Test data tables (marked "fmt: skip") read better on one line than wrapped.
 "tests/**" = ["E501"]
+"eval_suites/**" = ["E501"]  # test tables, like tests/
+"lab/runner/escape.py" = ["E501"]  # the evaluator probe is a script in a string
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

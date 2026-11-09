@@ -181,6 +181,17 @@ table.comparison tr.sub td { background: var(--code); font-size: 13px; }
 .small { font-size: 11px; }
 label.pick { display: inline-flex; gap: 4px; align-items: center; margin-right: 10px; }
 
+/* Runs list: selection and export. */
+.toolbar { display: flex; gap: 10px; align-items: center; margin: 8px 0 10px; min-height: 32px; }
+.toolbar .button { display: inline-flex; gap: 6px; align-items: center; }
+table.runs td.pick, table.runs th.pick { width: 28px; text-align: center; padding-left: 6px; padding-right: 6px; }
+table.runs tr.picked td { background: var(--code); }
+a.icon-button { display: inline-flex; padding: 4px; border-radius: 6px; color: var(--muted); }
+a.icon-button:hover { color: var(--accent); background: var(--code); }
+.icon-download { display: block; }
+a.button .icon-download { display: inline-block; vertical-align: -3px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
 /* Phones: no sideways page scroll; less important columns hidden; rows stacked. */
 @media (max-width: 600px) {
   header { padding: 8px 12px; gap: 8px; }

@@ -671,6 +671,9 @@ def run_summary(run_id: str, manager: Mgr) -> dict[str, Any]:
 EXPORT_CHUNK = 64 * 1024
 
 
+MAX_BATCH_EXPORT = 200
+
+
 @app.get("/api/runs/{run_id}/export")
 def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
     """Everything needed to study a run later, as one .tar.gz: run.json, snapshot.json,
@@ -683,6 +686,31 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
     run = _call(manager.get_run, run_id)
     snapshot = manager.snapshot(run_id)
     folder = export_name(snapshot["experiment"]["name"], run_id)
+    return _stream_export([(run, snapshot, folder)], f"fishbowl-{run_id}", folder)
+
+
+@app.get("/api/export")
+def export_runs(manager: Mgr, runs: str = "") -> StreamingResponse:
+    """Several runs in one .tar.gz, each in its own folder exactly as its own export.
+    `runs`: comma-separated run ids."""
+    ids = list(dict.fromkeys(r for r in runs.split(",") if r))
+    if not ids:
+        raise HTTPException(422, "give at least one run id: ?runs=run-a,run-b")
+    if len(ids) > MAX_BATCH_EXPORT:
+        raise HTTPException(422, f"at most {MAX_BATCH_EXPORT} runs per export")
+    items = []
+    for run_id in ids:
+        run = _call(manager.get_run, run_id)
+        snapshot = manager.snapshot(run_id)
+        items.append((run, snapshot, export_name(snapshot["experiment"]["name"], run_id)))
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    name = f"fishbowl-{len(ids)}-runs-{stamp}"
+    return _stream_export(items, name, name, top=name)
+
+
+def _stream_export(items, ascii_name: str, display_name: str, top: str | None = None):
+    """Stream a .tar.gz of runs, built in a thread into a pipe. `top`: a folder that
+    holds every run's folder (batch exports)."""
     artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
     scratch: Path | None = artifacts_root.parent / "tmp"
     try:
@@ -697,13 +725,15 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
                 os.fdopen(write_fd, "wb") as out,
                 tarfile.open(fileobj=out, mode="w|gz", compresslevel=6) as tar,
             ):
-                _write_export(tar, run, snapshot, folder, artifacts_root, scratch)
+                for run, snapshot, folder in items:
+                    path = f"{top}/{folder}" if top else folder
+                    _write_export(tar, run, snapshot, path, artifacts_root, scratch)
         except BrokenPipeError:
             pass  # the client went away
         except Exception:
-            logger.exception("export of %s failed", run_id)
+            logger.exception("export of %s failed", ascii_name)
 
-    threading.Thread(target=build, name=f"export-{run_id}", daemon=True).start()
+    threading.Thread(target=build, name=f"export-{ascii_name}", daemon=True).start()
 
     def chunks() -> Iterator[bytes]:
         with os.fdopen(read_fd, "rb") as source:
@@ -715,8 +745,8 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
         media_type="application/gzip",
         headers={
             # ASCII fallback, then the real name (it may be Hebrew) per RFC 6266.
-            "Content-Disposition": f'attachment; filename="fishbowl-{run_id}.tar.gz"; '
-            f"filename*=UTF-8''{quote(folder)}.tar.gz"
+            "Content-Disposition": f'attachment; filename="{ascii_name}.tar.gz"; '
+            f"filename*=UTF-8''{quote(display_name)}.tar.gz"
         },
     )
 

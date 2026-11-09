@@ -30,6 +30,21 @@ try {
   const listText = await page.textContent("main");
   check(listText.includes("ui test") && listText.includes("running"), "list shows experiment name and state");
 
+  // Runs list: an export icon per run, and several runs in one file
+  check(await page.locator(`a.icon-button[href="/api/runs/${runId}/export"]`).count() === 1, "Runs list: an export icon per run");
+  await page.check(`input.pick-run[data-run="${runId}"]`);
+  await page.waitForSelector("#export-selected");
+  check((await page.textContent("#export-selected")).includes("Export 1 run"), "Runs list: ticking a run offers a batch export");
+  await page.waitForTimeout(3500);  // the list refreshes every 3 s; the choice must survive it
+  check(await page.isChecked(`input.pick-run[data-run="${runId}"]`), "Runs list: the selection survives a refresh");
+  const batch = await page.evaluate(async () => {
+    const href = document.querySelector("#export-selected").getAttribute("href");
+    const r = await fetch(href);
+    return { status: r.status, type: r.headers.get("content-type"), size: (await r.arrayBuffer()).byteLength, href };
+  });
+  check(batch.status === 200 && batch.type.includes("gzip") && batch.size > 0, `Batch export downloads (${JSON.stringify(batch)})`);
+  await page.uncheck(`input.pick-run[data-run="${runId}"]`);
+
   // Run page
   await page.click(`a[href="#/runs/${runId}"]`);
   // Summary tab (the default): counts from the events; agent text shown literally

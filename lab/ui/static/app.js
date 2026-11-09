@@ -122,27 +122,63 @@ function evalBadge(evaluation) {
 
 // --- runs list ----------------------------------------------------------------------
 
+// A download icon (SVG, so it needs no font or image file).
+const downloadIcon = () => svg("svg", { width: 16, height: 16, viewBox: "0 0 16 16", class: "icon-download", "aria-hidden": "true" },
+  svg("path", { d: "M8 1.5v8.5M4.5 6.5 8 10l3.5-3.5M2 12.5v1.5h12v-1.5", fill: "none", stroke: "currentColor",
+    "stroke-width": 1.6, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+
+const exportLink = (href, label) => el("a", { href, download: true, class: "icon-button", title: label, "aria-label": label,
+  onclick: (e) => e.stopPropagation() }, downloadIcon());
+
+// Runs picked for a batch export; kept across the list's refreshes.
+const selectedRuns = new Set();
+
 async function runsView() {
   let timer;
   const render = async () => {
     try {
       const [runs, experiments] = await Promise.all([api("/api/runs"), api("/api/experiments")]);
       const names = Object.fromEntries(experiments.map((e) => [e.id, e.name]));
+      for (const id of [...selectedRuns]) if (!runs.some((r) => r.id === id)) selectedRuns.delete(id);
+      const pick = (run) => {
+        const box = el("input", { type: "checkbox", class: "pick-run", "data-run": run.id, checked: selectedRuns.has(run.id),
+          "aria-label": `Select ${run.id} for export`, onclick: (e) => e.stopPropagation() });
+        box.addEventListener("change", () => { box.checked ? selectedRuns.add(run.id) : selectedRuns.delete(run.id); render(); });
+        return box;
+      };
+      const all = el("input", { type: "checkbox", id: "pick-all", "aria-label": "Select all runs",
+        checked: runs.length > 0 && runs.every((r) => selectedRuns.has(r.id)) });
+      all.addEventListener("change", () => {
+        for (const r of runs) all.checked ? selectedRuns.add(r.id) : selectedRuns.delete(r.id);
+        render();
+      });
+      const n = selectedRuns.size;
+      const toolbar = el("div", { class: "toolbar" },
+        n ? el("a", { class: "button primary", id: "export-selected", download: true,
+              href: `/api/export?runs=${encodeURIComponent([...selectedRuns].join(","))}` },
+            downloadIcon(), ` Export ${n} run${n === 1 ? "" : "s"} (one file)`)
+          : el("span", { class: "muted" }, "Tick runs to export several in one file."),
+        n ? el("button", { type: "button", onclick: () => { selectedRuns.clear(); render(); } }, "Clear") : null);
       const rows = runs.slice().reverse().map((run) =>
-        el("tr", { class: "clickable", onclick: () => (location.hash = `#/runs/${run.id}`) },
+        el("tr", { class: `clickable${selectedRuns.has(run.id) ? " picked" : ""}`, onclick: () => (location.hash = `#/runs/${run.id}`) },
+          el("td", { class: "pick" }, pick(run)),
           el("td", {}, el("a", { href: `#/runs/${run.id}` }, run.experiment_name || names[run.experiment_id] || run.id)),
           el("td", { class: "muted opt" }, run.id, run.series ? ` · ${run.series.index + 1}/${run.series.of}` : ""),
           el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
-          el("td", {}, run.agents.length),
+          el("td", { class: "opt" }, run.agents.length),
           el("td", {}, evalBadge(run.evaluation)),
           el("td", { class: "opt" }, time(run.started_at || run.created_at)),
-          el("td", {}, duration(runDuration(run))),
-          el("td", {}, spentBar(run.budget))));
+          el("td", { class: "opt" }, duration(runDuration(run))),
+          el("td", {}, spentBar(run.budget)),
+          el("td", { class: "pick" }, exportLink(`/api/runs/${run.id}/export`, `Export ${run.id}`))));
       app.replaceChildren(
         el("h1", {}, "Runs"),
+        runs.length ? toolbar : null,
         runs.length
-          ? el("table", {},
-              el("thead", {}, el("tr", {}, ["Experiment", "Run", "State", "Agents", "Result", "Started", "Time", "Spent"].map((h) => el("th", { class: ["Run", "Started"].includes(h) ? "opt" : "" }, h)))),
+          ? el("table", { class: "runs" },
+              el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all),
+                ["Experiment", "Run", "State", "Agents", "Result", "Started", "Time", "Spent"].map((h) => el("th", { class: ["Run", "Agents", "Started", "Time"].includes(h) ? "opt" : "" }, h)),
+                el("th", { class: "pick" }, el("span", { class: "sr-only" }, "Export")))),
               el("tbody", {}, rows))
           : el("div", { class: "empty" }, "No runs yet. Create agent specs, an experiment and a run through the Admin API."));
     } catch (err) {
@@ -966,7 +1002,7 @@ async function runView(runId) {
         el("button", { type: "button", "data-action": "repeat", onclick: () => togglePanel("repeat") }, "Repeat…"),
         el("a", { class: "button", id: "clone", href: `#/new/${run.experiment_id}` }, "Clone & edit"),
         el("button", { type: "button", "data-action": "compare", onclick: () => togglePanel("compare") }, "Compare…"),
-        el("a", { class: "button", href: `/api/runs/${runId}/export`, download: true }, "Export")),
+        el("a", { class: "button", href: `/api/runs/${runId}/export`, download: true, title: "Export this run", "aria-label": "Export" }, downloadIcon())),
       state.panel ? (state.panelEl ||= panelView()) : "",  // DOM replaceChildren would print null
       el("h2", {}, "Agents"),
       el("table", {},

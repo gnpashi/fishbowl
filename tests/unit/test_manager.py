@@ -513,3 +513,24 @@ def test_export_without_a_data_disk(api, manager, monkeypatch):
     run_id = manager.create_run(make_experiment(manager)["id"])["id"]
     response = api.get(f"/api/runs/{run_id}/export")
     assert response.status_code == 200 and len(response.content) > 0
+
+
+def test_batch_export(api, manager, tmp_path, monkeypatch):
+    import io
+    import tarfile
+
+    monkeypatch.setenv("FISHBOWL_ARTIFACTS", str(tmp_path / "artifacts"))
+    exp = make_experiment(manager)
+    a = manager.create_run(exp["id"])["id"]
+    b = manager.create_run(exp["id"])["id"]
+    response = api.get("/api/export", params={"runs": f"{a},{b},{a}"})  # a duplicate is ignored
+    assert response.status_code == 200
+    assert "-2-runs-" in response.headers["content-disposition"]
+    with tarfile.open(fileobj=io.BytesIO(response.content)) as tar:
+        names = tar.getnames()
+    top = names[0].split("/")[0]
+    assert top.startswith("fishbowl-2-runs-")
+    for run_id in (a, b):
+        assert f"{top}/exp-{run_id}/run.json" in names and f"{top}/exp-{run_id}/events.jsonl" in names
+    assert api.get("/api/export").status_code == 422
+    assert api.get("/api/export", params={"runs": "run-nope"}).status_code == 404

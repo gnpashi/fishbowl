@@ -20,6 +20,7 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `create-vm.sh` | Downloads Ubuntu 24.04 minimal (checksum verified), defines the network and creates the VM | Server |
 | `make-seed.sh` | Builds the cloud-init setup disk (called by `create-vm.sh`) | Server |
 | `sync-to-vm.sh` | Copies the repo (git-tracked files only) into the VM | Server |
+| `deploy.sh` | Sync, rebuild and restart the lab in the VM, then run the escape check | Server |
 | `ui-remote.sh` | Serves the UI to your own devices over Tailscale (tunnel service + `tailscale serve`) | Server, once (`sudo`) |
 | `add-docker-disk.sh` | Adds the Docker data disk to an existing VM (new VMs have it) | Server |
 | `set-boot-disk.py` | Marks the system disk as the boot disk (used by `add-docker-disk.sh`) | Server |

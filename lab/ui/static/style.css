@@ -192,9 +192,19 @@ a.icon-button:hover { color: var(--accent); background: var(--code); }
 a.button .icon-download { display: inline-block; vertical-align: -3px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* Header balance and Settings. */
+a.balance { color: var(--muted); text-decoration: none; font-size: 13px; white-space: nowrap; }
+a.balance:hover { color: var(--accent); }
+a.balance.bad { color: var(--bad); }
+.providers { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
+.provider.card { display: flex; flex-direction: column; gap: 6px; }
+.provider .key-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.provider .key-row input { flex: 1; min-width: 200px; }
+
 /* Phones: no sideways page scroll; less important columns hidden; rows stacked. */
 @media (max-width: 600px) {
-  header { padding: 8px 12px; gap: 8px; }
+  header { padding: 8px 12px; gap: 8px; flex-wrap: wrap; }
+  a.balance { order: 10; flex-basis: 100%; }
   header .subtitle { display: none; }
   header .button, header button { padding: 4px 10px; font-size: 13px; }
   main { padding: 12px; }

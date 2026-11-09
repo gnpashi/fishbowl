@@ -97,7 +97,9 @@ def _seed_conversation(db_file, run):
 
 
 @pytest.fixture
-def ui_server(db_file):
+def ui_server(db_file, tmp_path, monkeypatch):
+    monkeypatch.setenv("FISHBOWL_SECRETS_DIR", str(tmp_path / "secrets"))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     manager = Manager(FakeRunner(), db_path=db_file)
     spec = manager.create_spec("worker", {"goal": "x"})
     exp = manager.create_experiment(

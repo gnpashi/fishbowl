@@ -97,6 +97,7 @@ function route() {
   if (match) runView(match[1]);
   else if (location.hash === "#/new") newRunView();
   else if (location.hash === "#/compare") compareView();
+  else if (location.hash === "#/settings") settingsView();
   else if (/^#\/new\/exp-[a-z0-9]+$/.test(location.hash)) newRunView(location.hash.split("/").pop());
   else runsView();
 }
@@ -188,6 +189,94 @@ async function runsView() {
   await render();
   timer = setInterval(render, 3000);
   cleanup = () => clearInterval(timer);
+}
+
+// --- providers: balance in the header, keys and checks in Settings ------------------
+
+const ago = (t) => {
+  if (!t) return "never";
+  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+};
+const money = (v, currency) => `${currency === "USD" || !currency ? "$" : currency + " "}${Number(v).toFixed(2)}`;
+
+// The account balance as the gateway last read it, in the header (refreshed every minute).
+async function refreshBalance() {
+  const chip = document.getElementById("balance");
+  if (!chip) return;
+  try {
+    const providers = await api("/api/providers");
+    const p = providers.find((x) => x.status && x.status.balance);
+    const bad = providers.find((x) => x.status && x.status.ok === false && x.kind === "openai");
+    chip.className = `balance${bad ? " bad" : ""}`;
+    chip.textContent = p ? `${p.name} ${money(p.status.balance.total, p.status.balance.currency)}` : bad ? `${bad.name}: key problem` : "";
+  } catch { chip.textContent = ""; }
+}
+refreshBalance();
+setInterval(refreshBalance, 60000);
+
+async function settingsView() {
+  let providers;
+  try {
+    providers = await api("/api/providers");
+  } catch (err) {
+    app.replaceChildren(el("div", { class: "empty" }, `Cannot load providers: ${err.message}`));
+    return;
+  }
+  const card = (p) => {
+    const s = p.status;
+    const source = p.ui_key ? `set here (${p.ui_key.hint}, ${ago(p.ui_key.set_at)})`
+      : s && s.key_source === "env" ? "from .env in the VM" : p.kind === "mock" ? "none needed" : "none";
+    const keyInput = el("input", { type: "password", id: `key-${p.name}`, placeholder: "paste a new API key", autocomplete: "off", spellcheck: "false" });
+    const busy = el("span", { class: "muted" });
+    const waitForCheck = async (requestedAt) => {
+      busy.textContent = "Checking…";
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        const now = (await api("/api/providers")).find((x) => x.name === p.name);
+        if (now.status && now.status.checked_at >= requestedAt - 1) { settingsView(); refreshBalance(); return; }
+      }
+      busy.textContent = "No answer from the gateway yet (is it running?).";
+    };
+    const json = (body) => ({ method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const spend = (x, label) => x ? el("div", {}, `${label}: the provider's balance fell by ${money(x.provider_spent, x.currency)}; the lab recorded ${money(x.lab_recorded, "USD")}`,
+      x.topped_up ? el("span", { class: "muted" }, " (the balance was topped up in between: not comparable)") : null) : null;
+    return el("div", { class: "provider card" },
+      el("div", { class: "head" }, el("strong", {}, p.name), el("span", { class: "muted" }, ` ${p.kind}`)),
+      p.kind === "openai" ? [
+        el("div", {}, "Key: ", source),
+        el("div", {}, "Status: ", !s ? el("span", { class: "muted" }, "not checked yet")
+          : s.ok ? el("span", { class: "eval-ok" }, `works (checked ${ago(s.checked_at)})`)
+          : el("span", { class: "eval-bad" }, `${s.error || "failed"} (checked ${ago(s.checked_at)})`)),
+        s && s.balance ? el("div", {}, "Balance: ", el("strong", {}, money(s.balance.total, s.balance.currency))) : null,
+        spend(p.spending_24h, "Last 24 h"), spend(p.spending_all, "Since the first reading"),
+        el("div", { class: "key-row" }, keyInput,
+          el("button", { type: "button", class: "primary", id: `save-${p.name}`, onclick: async () => {
+            if (!keyInput.value.trim()) return;
+            try {
+              const r = await api(`/api/providers/${p.name}/key`, json({ key: keyInput.value.trim() }));
+              keyInput.value = "";
+              toast("Key saved");
+              waitForCheck(r.check_requested_at);
+            } catch (err) { toast(`Not saved: ${err.message}`); }
+          } }, "Save key"),
+          el("button", { type: "button", id: `check-${p.name}`, onclick: async () => {
+            const r = await api(`/api/providers/${p.name}/check`, { method: "POST" });
+            waitForCheck(r.check_requested_at);
+          } }, "Test"),
+          p.ui_key ? el("button", { type: "button", class: "danger", onclick: async () => {
+            if (!confirm(`Remove the key set here for ${p.name}? The gateway falls back to .env, if it has one.`)) return;
+            const r = await api(`/api/providers/${p.name}/key`, { method: "DELETE" });
+            toast(r.removed ? "Key removed" : "No key to remove");
+            settingsView();
+          } }, "Remove") : null),
+        busy,
+      ] : el("div", { class: "muted" }, "Runs in the gateway itself; no key, no cost."));
+  };
+  app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "Settings"),
+    el("h2", {}, "Model providers"),
+    el("p", { class: "muted" }, "A key saved here is stored on the lab's data disk for the gateway only. It is never shown again, sent to agents, logged or exported. The gateway checks keys and reads the balance every 10 minutes, or when you press Test."),
+    el("div", { class: "providers" }, providers.map(card)));
 }
 
 // --- compare experiments (stage 10) -------------------------------------------------

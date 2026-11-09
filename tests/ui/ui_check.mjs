@@ -350,6 +350,24 @@ try {
   await page.locator("#comparison tbody tr.clickable").first().click();
   check((await page.locator("#comparison tr.sub").count()) >= 1, "Compare: a row opens its runs");
 
+  // Settings: a key is saved, never shown again, and can be removed
+  const secret = "sk-ui-test-0123456789wxyz";
+  await page.goto(`${base}/#/settings`);
+  await page.waitForSelector("#key-deepseek");
+  check((await page.textContent(".providers")).includes("Key: none"), "Settings: no key yet");
+  await page.fill("#key-deepseek", secret);
+  await page.click("#save-deepseek");
+  await page.waitForSelector("text=Key saved");
+  await page.goto(`${base}/#/runs`);
+  await page.goto(`${base}/#/settings`);
+  await page.waitForSelector("text=set here (…wxyz");
+  const shown = await page.evaluate(async () => (await (await fetch("/api/providers")).text()) + document.body.innerHTML);
+  check(!shown.includes(secret), "Settings: the key is never shown again (page or API)");
+  check(await page.inputValue("#key-deepseek") === "", "Settings: the key field is empty after saving");
+  await page.click(".provider button.danger");  // the confirm is accepted by the page's dialog handler
+  await page.waitForSelector("text=Key removed");
+  check(true, "Settings: the key can be removed");
+
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
 } catch (err) {
   check(false, `unexpected: ${err.message}`);

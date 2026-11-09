@@ -30,6 +30,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from lab import __version__
 from lab.admin.manager import Manager, ManagerError
+from lab.admin.providers_api import router as providers_router
 from lab.admin.summary import summarize
 from lab.gateway.files import file_versions
 from lab.store import connect, migrate, read_events
@@ -120,6 +121,7 @@ async def protect(request: Request, call_next):
 
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+app.include_router(providers_router)
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui" / "static"
 app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")

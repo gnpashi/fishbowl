@@ -4,13 +4,13 @@ The provider API key is read from the gateway's environment at call time and sen
 only to the provider. It never appears in a response to the agent or in an event.
 """
 
-import os
 import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
+from lab import provider_keys
 from lab.gateway.config import Provider
 
 PROVIDER_TIMEOUT_S = 120.0
@@ -37,7 +37,7 @@ def call_provider(
 ) -> ProviderResult:
     if provider.kind == "mock":
         return _mock_completion(body)
-    key = os.environ.get(provider.key_env, "")
+    key = provider_keys.provider_key(provider_name, provider.key_env)
     if not key:
         raise ProviderUnavailable(f"no API key configured for provider {provider_name!r}")
     url = provider.base_url.rstrip("/") + "/chat/completions"

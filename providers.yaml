@@ -19,6 +19,7 @@ providers:
     # day: if peak hours really are weekdays only, weekend calls are over-recorded, the
     # safe direction. A call is priced off-peak only if it starts and ends outside these.
     peak_hours_utc: ["01:00-04:00", "06:00-10:00"]
+    balance_url: https://api.deepseek.com/user/balance   # read by the gateway's monitor
   mock:
     kind: mock              # in-process fake provider: no network, no cost to anyone
     base_url: ""

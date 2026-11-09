@@ -10,8 +10,8 @@ settle the actual cost. Each step is recorded as an event.
 
 import hashlib
 import json
-import os
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -24,8 +24,8 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from lab import __version__
-from lab.gateway import files, messages, sampling
+from lab import __version__, provider_keys
+from lab.gateway import files, messages, monitor, sampling
 from lab.gateway.config import ProvidersConfig, load_providers
 from lab.gateway.pricing import (
     actual_nusd,
@@ -60,8 +60,12 @@ MAX_LOGGED_MESSAGES_BYTES = MAX_PAYLOAD_BYTES - 50_000
 def create_app(
     providers: ProvidersConfig | None = None,
     transport: httpx.BaseTransport | None = None,
+    monitor_providers: bool | None = None,
 ) -> FastAPI:
-    """Build the gateway. Tests pass a config and a mock HTTP transport."""
+    """Build the gateway. Tests pass a config and a mock HTTP transport. The provider
+    monitor (keys, balances) runs in the service, not in tests, unless asked."""
+    if monitor_providers is None:
+        monitor_providers = providers is None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -72,7 +76,11 @@ def create_app(
             migrate(conn)
         finally:
             conn.close()
+        stop = threading.Event()
+        if monitor_providers:
+            monitor.start(app.state.http, app.state.providers, stop)
         yield
+        stop.set()
         app.state.http.close()
 
     # No schema or docs pages: agents can reach this service, and a map of its
@@ -236,7 +244,9 @@ def _complete(
     if lab_model not in cred.allowed_models or model is None:
         return _reject(db, cred, 403, "model_not_allowed", f"model {lab_model!r} is not allowed")
     provider = config.providers[model.provider]
-    if provider.kind == "openai" and not os.environ.get(provider.key_env):
+    if provider.kind == "openai" and not provider_keys.provider_key(
+        model.provider, provider.key_env
+    ):
         return _reject(
             db, cred, 503, "provider_unavailable", f"provider {model.provider!r} not configured"
         )

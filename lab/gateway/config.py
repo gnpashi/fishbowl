@@ -22,6 +22,8 @@ class Provider(BaseModel):
     # Daily windows (UTC, "HH:MM-HH:MM") when the provider charges its peak prices.
     # Outside them a model's `off_peak` prices apply. Empty: always peak prices.
     peak_hours_utc: list[str] = Field(default_factory=list)
+    # Where the gateway reads the account balance (DeepSeek's /user/balance format).
+    balance_url: str = ""
 
     @model_validator(mode="after")
     def _check_windows(self) -> "Provider":

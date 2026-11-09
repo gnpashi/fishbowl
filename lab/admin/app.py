@@ -684,8 +684,11 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
     snapshot = manager.snapshot(run_id)
     folder = export_name(snapshot["experiment"]["name"], run_id)
     artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
-    scratch = artifacts_root.parent / "tmp"
-    scratch.mkdir(parents=True, exist_ok=True)
+    scratch: Path | None = artifacts_root.parent / "tmp"
+    try:
+        scratch.mkdir(parents=True, exist_ok=True)
+    except OSError:  # no data disk here (a development machine, CI): the system's temp
+        scratch = None
     read_fd, write_fd = os.pipe()
 
     def build() -> None:
@@ -718,7 +721,7 @@ def export_run(run_id: str, manager: Mgr) -> StreamingResponse:
     )
 
 
-def _write_export(tar, run, snapshot, folder, artifacts_root: Path, scratch: Path) -> None:
+def _write_export(tar, run, snapshot, folder, artifacts_root: Path, scratch: Path | None) -> None:
     run_id = run["id"]
 
     def add_bytes(name: str, data: bytes) -> None:

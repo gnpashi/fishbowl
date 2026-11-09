@@ -504,3 +504,12 @@ def test_series_clone_compare_and_summary_endpoints(api, manager):
     assert bad.status_code == 422
     summary = api.get(f"/api/runs/{runs[0]['id']}/summary").json()
     assert summary["run_id"] == runs[0]["id"] and "a" in summary["agents"]
+
+
+def test_export_without_a_data_disk(api, manager, monkeypatch):
+    """CI and dev machines have no writable /data: the export falls back to the system's
+    temp directory (CI failed on this; root here could always create /data)."""
+    monkeypatch.setenv("FISHBOWL_ARTIFACTS", "/proc/no-such-dir/artifacts")
+    run_id = manager.create_run(make_experiment(manager)["id"])["id"]
+    response = api.get(f"/api/runs/{run_id}/export")
+    assert response.status_code == 200 and len(response.content) > 0

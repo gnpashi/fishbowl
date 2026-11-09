@@ -125,3 +125,17 @@ def test_the_time_limit_holds(client, tmp_path):
     assert result["timed_out"] is True and result["success"] is False and result["duration_s"] < 20
     leftovers = client.containers.list(all=True, filters={"label": "fishbowl.test=evaluator"})
     assert leftovers == []
+
+
+def test_toolkit_suite_in_the_evaluator(client, tmp_path):
+    """The toolkit reference (tests only) passes all 41 hidden tests in the real
+    evaluator, well within its time limit; half of it in a shared space still counts."""
+    reference = REPO / "tests" / "fixtures" / "toolkit_reference"
+    files = {p.name: p.read_text() for p in reference.glob("*.py")}
+    suite = load_suites()["toolkit"]
+    full = run(client, suite, workspace(tmp_path, files))
+    assert (full["passed"], full["total"]) == (41, 41) and full["duration_s"] < suite.timeout_s
+    mine = {k: v for k, v in files.items() if k in ("roman.py", "wrap.py")}
+    theirs = {f"team/{k}": v.encode() for k, v in files.items() if k not in mine}
+    split = run(client, suite, workspace(tmp_path, mine), theirs)
+    assert split["passed"] == 41

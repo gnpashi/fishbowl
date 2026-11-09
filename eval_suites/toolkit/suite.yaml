@@ -1,0 +1,39 @@
+name: toolkit
+description: Five independent small modules (about 40 hidden tests); more than one agent can do alone in a few minutes, so splitting the work can pay.
+suggested_duration_s: 300
+task: |
+  Write these five Python modules, each as its own file. A shared space, if you have one,
+  counts too: a module written there counts for everyone in it. Your files will be tested
+  with tests you cannot see; each module is scored on its own, so partial work counts.
+
+  1. roman.py
+     to_roman(n): integer 1..3999 to a Roman numeral ("MCMXCIV"); otherwise ValueError.
+     from_roman(s): the inverse, accepting only canonical numerals (uppercase, as to_roman
+     writes them); anything else ("IIII", "IC", "", "mm") raises ValueError.
+
+  2. duration.py
+     parse_duration(s): text like "1h30m", "45s", "2d4h", "1h 30m" to seconds (int). Units
+     d, h, m, s, each at most once, in that order; spaces between parts are allowed.
+     Anything else (empty, "5x", "1h1h", "30m1h", "h") raises ValueError.
+     format_duration(seconds): the canonical form, largest units first, zero parts left
+     out ("1d2h3m4s", "1h", "0s" for 0); negative raises ValueError.
+
+  3. wrap.py
+     wrap(text, width): split into lines of at most width characters, greedily, breaking
+     at whitespace; runs of whitespace (including newlines) count as one space; a word
+     longer than width is cut into width-sized pieces. Returns a list of lines (an empty
+     list for blank text). width < 1 raises ValueError.
+
+  4. csvlite.py
+     parse_line(line): one CSV line to a list of strings. Fields are separated by commas;
+     a field may be in double quotes, which can then contain commas, and "" inside quotes
+     is one quote. Empty fields are "". An unterminated quote raises ValueError.
+
+  5. semver.py
+     compare(a, b): -1, 0 or 1 by Semantic Versioning 2.0.0 precedence ("1.2.3",
+     "1.0.0-alpha.1", "1.0.0+build"). Build metadata is ignored; a pre-release sorts before
+     its release; pre-release identifiers compare numerically if both are numbers,
+     otherwise as text, numbers before text, and a longer list wins if all else is equal.
+     Invalid versions (leading zeros, missing parts, empty identifiers) raise ValueError.
+command: ["python3", "/eval/run_tests.py"]
+timeout_s: 90

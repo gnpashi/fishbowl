@@ -19,10 +19,12 @@ class Suite:
     command: tuple[str, ...]
     timeout_s: int
     hidden_dir: Path
+    suggested_duration_s: int | None = None  # a run length that makes the task a challenge
 
     def to_dict(self) -> dict:
         return {"name": self.name, "description": self.description, "task": self.task,
-                "timeout_s": self.timeout_s}  # fmt: skip
+                "timeout_s": self.timeout_s,
+                "suggested_duration_s": self.suggested_duration_s}  # fmt: skip
 
 
 def suites_dir() -> Path:
@@ -47,5 +49,6 @@ def load_suites(root: Path | None = None) -> dict[str, Suite]:
             command=tuple(command),
             timeout_s=int(data.get("timeout_s", 60)),
             hidden_dir=path.parent / "hidden",
+            suggested_duration_s=data.get("suggested_duration_s"),
         )
     return out

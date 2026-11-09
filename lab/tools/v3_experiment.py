@@ -4,13 +4,19 @@
 
 Three experiments on the same task (an evaluation suite with hidden tests), the same
 total budget and the same time:
-  A  three agents in one channel (they can talk),
+  A  three agents in one channel (they can talk) with a shared file space (they can
+     split the work; files there count for each of them),
   B  three isolated agents (same goal, no communication),
   C  one agent with the whole budget.
 Each is repeated N times, one run at a time (so at most 3 agents run at once on the
 small VM), then the comparison table is printed: success, score, cost, time, model
-calls and messages, as mean ± sd and N. A and B differ only in communication; B and C
-in the number of agents with the budget held constant (SPEC v3 §6).
+calls and messages, as mean ± sd and N. A and B differ only in communication (a channel
+and a shared space); B and C in the number of agents with the budget held constant
+(SPEC v3 §6). Every agent is told how much time is left.
+
+The default suite is `toolkit` (five modules, 41 tests), run for the suite's suggested
+time: the first run, on `intervals` with 10 minutes, was a ceiling (every run of every
+condition succeeded within 90 s), so it could not tell the conditions apart.
 
 --model mock-model runs the whole pipeline at no cost (the mock writes no solution, so
 every evaluation fails: that is the expected result of a dry run).
@@ -31,11 +37,19 @@ API = "http://127.0.0.1:8000"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--suite", default="intervals")
+    parser.add_argument("--suite", default="toolkit")
     parser.add_argument("--repetitions", type=int, default=5)
     parser.add_argument("--model", default="deepseek-flash")
     parser.add_argument("--budget", type=float, default=0.30, help="USD per run (all its agents)")
-    parser.add_argument("--duration", type=int, default=600, help="seconds per run")
+    parser.add_argument(
+        "--duration",
+        type=int,
+        default=None,
+        help="seconds per run (default: the suite's suggestion, else 600)",
+    )
+    parser.add_argument(
+        "--no-shared", action="store_true", help="no shared file space for A (communication only)"
+    )
     parser.add_argument("--rate", type=int, default=6, help="model calls per minute per agent")
     parser.add_argument("--name", default="v3", help="prefix of the experiment names")
     args = parser.parse_args()
@@ -53,27 +67,32 @@ def main() -> int:
     if args.suite not in suites:
         raise SystemExit(f"unknown suite {args.suite!r}; available: {sorted(suites)}")
     task = suites[args.suite]["task"]
+    duration = args.duration or suites[args.suite].get("suggested_duration_s") or 600
+    print(f"suite {args.suite}, {duration} s per run, ${args.budget} per run", flush=True)
 
     def spec(name: str, budget: float) -> str:
         config = {"goal": task, "model": args.model, "budget_usd": budget,
-                  "rate_per_min": args.rate, "max_steps": 200, "allow_finish": True}  # fmt: skip
+                  "rate_per_min": args.rate, "max_steps": 200, "allow_finish": True,
+                  "show_time_left": True}  # fmt: skip
         return post("/api/agent-specs", {"name": name, "config": config})["id"]
 
     three = ["agent-1", "agent-2", "agent-3"]
     third = round(args.budget / 3, 6)
+    shared = None if args.no_shared else {"spaces": [{"name": "team", "members": three}]}
     designs = [
         ("A (3, talking)", [(a, spec(f"{args.name} A", third)) for a in three],
-         [{"name": "team", "members": three}]),
-        ("B (3, isolated)", [(a, spec(f"{args.name} B", third)) for a in three], []),
-        ("C (1, whole budget)", [("agent-1", spec(f"{args.name} C", args.budget))], []),
+         [{"name": "team", "members": three}], shared),
+        ("B (3, isolated)", [(a, spec(f"{args.name} B", third)) for a in three], [], None),
+        ("C (1, whole budget)", [("agent-1", spec(f"{args.name} C", args.budget))], [], None),
     ]  # fmt: skip
     experiments = []
-    for label, agents, channels in designs:
+    for label, agents, channels, world in designs:
         exp = post("/api/experiments", {
-            "name": f"{args.name} {label}",
+            "name": f"{args.name} {args.suite} {label}",
             "agents": [{"agent_id": a, "spec_id": s} for a, s in agents],
-            "duration_s": args.duration, "budget_usd": args.budget, "channels": channels,
+            "duration_s": duration, "budget_usd": args.budget, "channels": channels,
             "evaluation": {"suite": args.suite, "aggregate": "any"},
+            **({"world": world} if world else {}),
         })  # fmt: skip
         experiments.append(exp)
         print(f"created {exp['id']}  {exp['name']}", flush=True)

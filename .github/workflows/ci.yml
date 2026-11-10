@@ -58,3 +58,5 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y nftables iproute2 iputils-ping netcat-openbsd
       - run: sudo nft -c -f infra/host-nftables.conf
       - run: sudo infra/test-firewall.sh
+      - run: sed -e 's/@WAN_IF@/eth0/' -e 's/@SSH_PORT@/22/' infra/vps-nftables.conf | sudo nft -c -f -
+      - run: sudo infra/test-vps-firewall.sh

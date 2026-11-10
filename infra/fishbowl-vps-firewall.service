@@ -1,0 +1,17 @@
+[Unit]
+Description=Fishbowl VPS firewall: containers cannot reach the provider's private network, cloud metadata or the tailnet; inbound only SSH and Tailscale
+After=network-online.target
+Wants=network-online.target
+# Load before Docker, so no container ever runs without the rules. If loading fails,
+# Docker does not start (fail closed); SSH stays reachable because the rules did not load.
+Before=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/fishbowl/vps-nftables.conf
+ExecStop=/usr/sbin/nft delete table inet fishbowl_vps
+
+[Install]
+WantedBy=multi-user.target
+RequiredBy=docker.service

@@ -29,8 +29,51 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `verify-isolation.sh` | Checks from inside the VM that isolation works | **Inside the VM** |
 | `destroy-vm.sh` | Deletes the VM and its disk | Server |
 | `test-firewall.sh` | Tests the rules in a simulation (network namespaces), in CI | CI / dev machine |
+| `vps-setup.sh` | **VPS instead of a home server:** Docker on XFS with quotas, address pool for 100+ agents, firewall, account | VPS, once (`sudo`) |
+| `vps-nftables.conf`, `fishbowl-vps-firewall.service` | The VPS firewall (inbound SSH and Tailscale only; containers cannot reach the provider's private network, cloud metadata, the tailnet or the VPS) | VPS (installed for you) |
+| `deploy-vps.sh` | Copy the repo to the VPS, rebuild, run the escape check | Your computer / the server |
+| `vps-check.sh` | Proves the firewall on real Docker traffic | VPS, once (`sudo`) |
+| `vps-ui.sh` | The UI over Tailscale (`tailscale serve`) | VPS (`sudo`) |
+| `test-vps-firewall.sh` | Tests the VPS rules in a simulation (network namespaces), in CI | CI / dev machine |
 
-## Before you start
+## Alternative: a VPS, without a VM
+
+The home setup puts the lab in a VM so that an escape from a container cannot reach the home
+network. A VPS has no home network: run Docker on it directly, and use the VPS for the lab
+**and nothing else** (if an agent ever escaped its container, the VPS is what you would lose;
+the model key on it is the lab's own, with a small balance). The code is the same.
+
+Needs a **KVM** VPS (not LXC/OpenVZ), Ubuntu 24.04, root access, and a provider console in
+case a firewall mistake locks you out of SSH. As a guide (not measured): 6 GB RAM for about
+30 agents at once, 12 GB for 100; the model API, not the machine, is the cost.
+
+```
+# 1. On the VPS, as root, with the repo's infra/ folder there (git clone, or scp -r):
+sudo ./infra/vps-setup.sh --dry-run      # read what it would do
+sudo ./infra/vps-setup.sh --with-tailscale
+
+# 2. From your computer or the home server, in the repo:
+./infra/deploy-vps.sh fishbowl@<vps address>
+
+# 3. On the VPS: prove the firewall on real traffic, then the UI over Tailscale
+sudo ./infra/vps-check.sh
+tailscale up && sudo ./infra/vps-ui.sh   # from ~fishbowl/fishbowl after the first deploy
+```
+
+Things to know:
+
+- **The firewall has a safety net.** `vps-setup.sh` applies it, then asks you to open a *second*
+  SSH session; unless you answer `yes`, it removes the rules after 2 minutes. Keep the provider
+  console at hand anyway.
+- **Docker's disk** is an XFS file (`/var/lib/fishbowl/docker.img`, loop-mounted, project quotas):
+  the VPS has one disk. Docker's old data is moved aside, not deleted.
+- **Networks:** each agent has a network of its own; Docker's default pool runs out at about 30.
+  `vps-setup.sh` sets a pool for tens of thousands and proves it by creating 120 networks.
+- **Not exposed:** the Admin API stays on 127.0.0.1; only `tailscale serve` (your tailnet) reaches it.
+  Never `tailscale funnel`.
+- Set the model keys in the UI (Settings), not on the command line.
+
+## Before you start (home server)
 
 - Ubuntu Server (24.04 or newer), up to date, with previous services turned off.
 - Read access to the repo from the server. The repo is private and GitHub does not accept passwords for git, so add a read-only **deploy key** (step 0).

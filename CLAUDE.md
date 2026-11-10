@@ -24,7 +24,7 @@ Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan:
 - `agent/` — the minimal agent (`fishbowl_agent.py`, standard library only) and its image. Nothing visible inside the container may name the lab or say "experiment" (image paths, `AGENT_*` variables, the agent's source): an escape check enforces it. Thinking mode on; keep `reasoning_content` in history (DeepSeek returns 400 without it when tools are used).
 - `lab/tools/` — operator tools run inside containers (`smoke_llm.py`, `escape_check.py`, `run_agent.py`, `manager_check.py`, `new_run.py`, `v3_experiment.py`)
 - `providers.yaml` — providers, models, prices. API keys only via `.env` → gateway env, never in files committed or baked into images.
-- `infra/` — host and VM setup scripts; run by the user on the home server, never by the lab
+- `infra/` — host and VM setup scripts; run by the user on the home server, never by the lab. `vps-setup.sh` is the alternative for a dedicated VPS with no VM (Docker directly: XFS quota disk, address pool for 100+ agent networks, `vps-nftables.conf` firewall tested by `test-vps-firewall.sh`)
 - `tests/unit`, `tests/integration` (gateway + agent over HTTP, no Docker), `tests/escape` (sandbox escape tests, need Docker) and `tests/ui` (Chromium via Node Playwright; skipped without it)
 
 ## Commands

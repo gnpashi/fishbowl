@@ -166,3 +166,80 @@ def test_analysis_of_a_whole_experiment(lab, db_file):
     done = manager.delete_experiment(experiment_id)
     assert started["id"] in done["deleted_runs"]  # the experiment's analysis goes with it
     assert manager.list_runs() == []
+
+
+def live_tar(text: str) -> bytes:
+    """What Docker returns for one file of a running container: a tar of report.md."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        data = text.encode()
+        info = tarfile.TarInfo("report.md")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def test_the_report_is_shown_live_and_then_final(lab, db_file):
+    """The analysis run's own page shows report.md as the agent writes it (read from its
+    running container), then from the collected workspace, with the citation check:
+    nothing to download."""
+    manager, runner, run, noted, tmp = lab
+    end(manager, runner, db_file, run, "a1")
+    started = manager.create_analysis(run, model="mock-model")
+    manager.tick()
+    rid = started["id"]
+
+    nothing = manager.analysis_report(rid)  # the agent has not written anything yet
+    assert nothing["live"] is True and nothing["report"] is None and nothing["of"] == run
+
+    runner.files = {(rid, analysis.ANALYST_ID, "/workspace/report.md"):
+                    live_tar(f"# Draft\nOne note [event {noted.id}], one invented [event 424242].")}  # fmt: skip
+    live = manager.analysis_report(rid)
+    assert live["live"] is True and live["report"].startswith("# Draft")
+    assert live["citations"]["unknown"] == [424242]
+    assert live["citations"]["runs"] == {str(noted.id): run}
+
+    final_text = f"# Final\nChecked [event {noted.id}]."
+    ws = workspace_with(tmp / "final-ws.tar", final_text)
+    end(manager, runner, db_file, rid, analysis.ANALYST_ID, ws)
+    final = manager.analysis_report(rid)
+    assert final["live"] is False and final["state"] == "finished"
+    assert final["report"] == final_text and final["citations"]["unknown"] == []
+
+    with pytest.raises(ManagerError) as err:
+        manager.analysis_report(run)  # an ordinary run is not an analysis
+    assert err.value.status == 404
+
+
+def test_report_endpoints_and_the_export(lab, db_file):
+    manager, runner, run, noted, tmp = lab
+    end(manager, runner, db_file, run, "a1")
+    from lab.admin import app as admin_module
+
+    admin_module.app.state.manager = manager
+    with TestClient(admin_module.app, headers={"X-Fishbowl-Request": "1"}) as client:
+        admin_module.app.state.manager = manager
+        started = client.post(f"/api/runs/{run}/analyses", json={"model": "mock-model"}).json()
+        rid = started["id"]
+        manager.tick()
+        assert client.get(f"/api/runs/{rid}/report").json()["report"] is None
+        assert client.get(f"/api/runs/{rid}/report.md").status_code == 404  # nothing yet
+        assert client.get(f"/api/runs/{run}/report").status_code == 404  # not an analysis
+        (tmp / "artifacts").mkdir(exist_ok=True)  # where the runner keeps what it collects
+        ws = workspace_with(
+            tmp / "artifacts" / "analyst-workspace.tar", f"# Findings\nSee [event {noted.id}]."
+        )
+        end(manager, runner, db_file, rid, analysis.ANALYST_ID, ws)
+        got = client.get(f"/api/runs/{rid}/report").json()
+        assert got["report"].startswith("# Findings") and got["live"] is False
+        md = client.get(f"/api/runs/{rid}/report.md")
+        assert md.status_code == 200 and md.headers["content-type"].startswith("text/markdown")
+        assert md.text.startswith("# Findings")
+        # The export of the analysis run holds report.md itself, beside the workspace tar.
+        exported = client.get(f"/api/runs/{rid}/export")
+        assert exported.status_code == 200
+    with tarfile.open(fileobj=io.BytesIO(exported.content), mode="r:gz") as tar:
+        names = tar.getnames()
+        assert any(n.endswith("/report.md") for n in names), names
+        member = next(n for n in names if n.endswith("/report.md"))
+        assert tar.extractfile(member).read().decode().startswith("# Findings")

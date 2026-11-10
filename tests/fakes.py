@@ -35,6 +35,11 @@ class FakeRunner:
         c = self.containers.get((run_id, agent_id))
         return c["status"] if c else None
 
+    def read_file(self, run_id, agent_id, path, limit=400_000):
+        """A file of a (running) container as the tar Docker would return: set
+        files[(run_id, agent_id, path)] to the tar's bytes."""
+        return getattr(self, "files", {}).get((run_id, agent_id, path))
+
     def statuses(self, run_id):
         """Every agent of a run in one call (the manager asks once per run, not per agent)."""
         self.calls.append(("statuses", run_id))

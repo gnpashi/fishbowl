@@ -134,6 +134,11 @@ def goal(question: str | None, experiment: bool = False) -> str:
     return base
 
 
+def _text(data: bytes) -> str:
+    text = data[:MAX_REPORT_BYTES].decode("utf-8", errors="replace")
+    return text + ("\n\n[report cut at 200 KB]" if len(data) > MAX_REPORT_BYTES else "")
+
+
 def read_report(workspace_tar: Path | None) -> str | None:
     """report.md from the analysis agent's collected workspace, if it wrote one."""
     if workspace_tar is None or not workspace_tar.is_file():
@@ -143,10 +148,22 @@ def read_report(workspace_tar: Path | None) -> str | None:
             for member in tar:
                 if member.isfile() and member.name.lstrip("./") == "workspace/report.md":
                     f = tar.extractfile(member)
-                    data = f.read(MAX_REPORT_BYTES + 1) if f else b""
-                    text = data[:MAX_REPORT_BYTES].decode("utf-8", errors="replace")
-                    return text + ("\n\n[report cut at 200 KB]" if len(data) > MAX_REPORT_BYTES
-                                   else "")  # fmt: skip
+                    return _text(f.read(MAX_REPORT_BYTES + 1) if f else b"")
+    except (tarfile.TarError, OSError):
+        return None
+    return None
+
+
+def report_from_tar_bytes(data: bytes | None) -> str | None:
+    """report.md from the tar Docker returns for that one file of a running container."""
+    if not data:
+        return None
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            for member in tar:
+                if member.isfile() and member.name.endswith("report.md"):
+                    f = tar.extractfile(member)
+                    return _text(f.read(MAX_REPORT_BYTES + 1) if f else b"")
     except (tarfile.TarError, OSError):
         return None
     return None

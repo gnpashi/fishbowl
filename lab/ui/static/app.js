@@ -271,23 +271,113 @@ async function runsView() {
   cleanup = () => clearInterval(timer);
 }
 
-// An analysis report as text; each [event N] becomes whatever `linkFor(id, runId)` returns
-// (never HTML: the report is written by a model), or a mark when the event does not exist.
+// Markdown as DOM nodes (a model wrote it: never HTML). Headings, paragraphs, lists, tables,
+// fenced code, quotes, rules; inline `code`, **bold**, *italic*, links as plain text, and
+// each [event N] becomes whatever opts.cite(id) returns.
+function renderMarkdown(text, opts = {}) {
+  const cite = opts.cite || ((id) => document.createTextNode(`[event ${id}]`));
+  const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[event\s+#?\d+\])|(\[[^\]\n]+\]\([^)\n]+\))|(\*[^*\s][^*\n]*\*)/gi;
+  const inline = (line) => {
+    const out = [];
+    let last = 0;
+    for (const m of line.matchAll(INLINE)) {
+      if (m.index > last) out.push(document.createTextNode(line.slice(last, m.index)));
+      const t = m[0];
+      if (m[1]) out.push(el("code", {}, t.slice(1, -1)));
+      else if (m[2]) out.push(el("strong", {}, ...inline(t.slice(2, -2))));
+      else if (m[3]) out.push(cite(Number(t.match(/\d+/)[0])));
+      else if (m[4]) {
+        const label = t.slice(1, t.indexOf("]("));
+        out.push(document.createTextNode(label), el("span", { class: "muted" }, ` (${t.slice(t.indexOf("](") + 2, -1)})`));
+      } else out.push(el("em", {}, ...inline(t.slice(1, -1))));
+      last = m.index + t.length;
+    }
+    if (last < line.length) out.push(document.createTextNode(line.slice(last)));
+    return out;
+  };
+  const cells = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const isRule = (l) => /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
+  const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(l);
+  const lines = String(text).replace(/\r\n?/g, "\n").split("\n");
+  const root = el("div", { class: "md" });
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) { i += 1; continue; }
+    const fence = line.match(/^\s*(```|~~~)/);
+    if (fence) {
+      const body = [];
+      i += 1;
+      while (i < lines.length && !lines[i].trim().startsWith(fence[1])) { body.push(lines[i]); i += 1; }
+      i += 1;
+      root.append(el("pre", {}, el("code", {}, body.join("\n"))));
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (heading) {
+      const level = Math.min(5, heading[1].length + 1);  // the page has its own h1
+      root.append(el(`h${level}`, {}, ...inline(heading[2])));
+      i += 1;
+      continue;
+    }
+    if (isRule(line)) { root.append(el("hr")); i += 1; continue; }
+    if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const head = cells(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) { rows.push(cells(lines[i])); i += 1; }
+      root.append(el("div", { class: "scroll" }, el("table", { class: "md-table" },
+        el("thead", {}, el("tr", {}, head.map((h) => el("th", {}, ...inline(h))))),
+        el("tbody", {}, rows.map((r) => el("tr", {}, head.map((_, k) => el("td", {}, ...inline(r[k] || "")))))))));
+      continue;
+    }
+    if (/^\s*>/.test(line)) {
+      const body = [];
+      while (i < lines.length && /^\s*>/.test(lines[i])) { body.push(lines[i].replace(/^\s*>\s?/, "")); i += 1; }
+      root.append(el("blockquote", {}, ...inline(body.join(" "))));
+      continue;
+    }
+    const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      const ordered = /\d/.test(item[2]);
+      const list = el(ordered ? "ol" : "ul", {});
+      while (i < lines.length) {
+        const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+        if (!m) break;
+        const depth = Math.min(3, Math.floor(m[1].replace(/\t/g, "  ").length / 2));
+        list.append(el("li", { class: depth ? `md-depth-${depth}` : "" }, ...inline(m[3])));
+        i += 1;
+        // a wrapped line of the same item
+        while (i < lines.length && lines[i].trim() && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*+]|\d+[.)])\s+/.test(lines[i])) {
+          list.lastChild.append(document.createTextNode(` ${lines[i].trim()}`));
+          i += 1;
+        }
+      }
+      root.append(list);
+      continue;
+    }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !/^\s*(```|~~~|#{1,6}\s|>|([-*+]|\d+[.)])\s)/.test(lines[i]) && !isRule(lines[i])
+      && !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))) {
+      para.push(lines[i].trim());
+      i += 1;
+    }
+    if (!para.length) { para.push(line.trim()); i += 1; }
+    root.append(el("p", {}, ...inline(para.join(" "))));
+  }
+  return root;
+}
+
+// An analysis report; each [event N] becomes whatever `linkFor(id, runId)` returns, or a mark
+// when the event does not exist in the runs it studied.
 function renderReport(text, citations, linkFor) {
   const unknown = new Set((citations && citations.unknown) || []);
   const runs = (citations && citations.runs) || {};
-  const out = el("div", { class: "analysis-report" });
-  let last = 0;
-  for (const m of text.matchAll(/\[event\s+#?(\d+)\]/gi)) {
-    out.append(document.createTextNode(text.slice(last, m.index)));
-    const id = Number(m[1]);
-    out.append(unknown.has(id)
-      ? el("span", { class: "eval-bad", title: "No such event here" }, `${m[0]} (no such event)`)
-      : linkFor(id, runs[String(id)]));
-    last = m.index + m[0].length;
-  }
-  out.append(document.createTextNode(text.slice(last)));
-  return out;
+  const node = renderMarkdown(text, { cite: (id) => unknown.has(id)
+    ? el("span", { class: "eval-bad", title: "No such event here" }, `[event ${id}] (no such event)`)
+    : linkFor(id, runs[String(id)]) });
+  node.classList.add("analysis-report");
+  return node;
 }
 
 // Analysis of a whole experiment: an agent that studies every ended run together.
@@ -1453,7 +1543,11 @@ async function runView(runId) {
   async function loadRun() {
     try {
       state.run = await api(`/api/runs/${runId}`);
-      if (!state.experiment) state.experiment = await api(`/api/experiments/${state.run.experiment_id}`);
+      if (!state.experiment) {
+        state.experiment = await api(`/api/experiments/${state.run.experiment_id}`);
+        // An analysis run opens on its report: what you came for.
+        if (state.run.analysis_of || state.run.analysis_of_experiment) state.tab = "report";
+      }
       if (!state.agent && state.run.agents.length) state.agent = state.run.agents[0].agent_id;
       renderHeader();
     } catch (err) {
@@ -1604,8 +1698,10 @@ async function runView(runId) {
   }
 
   function renderBody() {
+    const isAnalysis = !!(state.run && (state.run.analysis_of || state.run.analysis_of_experiment));
     const tabs = el("div", { class: "tabs" },
-      [["summary", "Summary"],
+      [...(isAnalysis ? [["report", "Report"]] : []),
+       ["summary", "Summary"],
        ["timeline", "Timeline"],
        ["conversation", "Conversation"],
        ["messages", state.eventsStatus === "ready" ? `Messages (${state.events.filter((e) => e.type.startsWith("message.") && e.type !== "message.read").length})` : "Messages"],
@@ -1613,12 +1709,12 @@ async function runView(runId) {
        ["events", state.eventsStatus === "ready" ? `Events (${state.events.length})` : "Events"],
        ["search", "Search"],
        ["notes", `Notes (${(state.notes || []).length})`],
-       ["analysis", state.analyses && state.analyses.length ? `Analysis (${state.analyses.length})` : "Analysis"]].map(([key, label]) =>
+       ...(isAnalysis ? [] : [["analysis", state.analyses && state.analyses.length ? `Analysis (${state.analyses.length})` : "Analysis"]])].map(([key, label]) =>
         el("button", { type: "button", class: state.tab === key ? "active" : "",
                        onclick: () => { state.tab = key; renderBody(); } }, label)));
     const view = { summary: summaryView, timeline: timelineView, conversation, messages: messagesView,
                    files: filesView, events: eventsTable, search: searchView, notes: notesView,
-                   analysis: analysisView }[state.tab] || conversation;
+                   analysis: analysisView, report: reportView }[state.tab] || conversation;
     if (EVENT_TABS.has(state.tab) && state.eventsStatus !== "ready") {
       ensureEvents();
       body.replaceChildren(tabs, el("div", { class: "empty", id: "events-loading" },
@@ -1838,6 +1934,47 @@ async function runView(runId) {
         : el("div", { class: "muted" }, "No notes yet."),
       text,
       el("button", { type: "button", id: "note-save", class: "primary", onclick: () => text.value.trim() && saveNote(text.value.trim()) }, "Add note"));
+  }
+
+  // The report of an analysis run, as the agent writes it (read from its container while it
+  // works, from its collected workspace afterwards); refreshed every few seconds until it ends.
+  async function loadReport() {
+    try {
+      const got = await api(`/api/runs/${runId}/report`);
+      const changed = !state.reportData || state.reportData.report !== got.report
+        || state.reportData.live !== got.live || state.reportData.state !== got.state;
+      state.reportData = got;
+      if (changed && state.tab === "report") renderBody();
+    } catch (err) { state.reportError = err.message; }
+    state.reportAt = Date.now();
+  }
+
+  function reportView() {
+    const over = state.run && (state.run.state === "finished" || state.run.state === "failed");
+    if (!state.reportAt || (!over && Date.now() - state.reportAt > 4000) || (over && state.reportData && state.reportData.live)) {
+      state.reportAt = Date.now();
+      loadReport();
+    }
+    const got = state.reportData;
+    const study = got && got.of ? el("a", { href: `#/runs/${got.of}` }, got.of)
+      : got && got.of_experiment ? el("a", { href: `#/experiments/${got.of_experiment}` }, "the whole experiment") : null;
+    const cited = got && got.citations ? (got.citations.unknown.length
+      ? el("span", { class: "eval-bad" }, `${got.citations.unknown.length} of ${got.citations.cited.length} cited events do not exist in what it studied`)
+      : got.citations.cited.length ? el("span", { class: "eval-ok" }, `all ${got.citations.cited.length} cited events exist`) : null) : null;
+    return el("div", { class: "report-tab", id: "report-tab" },
+      el("div", { class: "muted" }, "Analysis of ", study || "…",
+        got && got.question ? ` · question: ${got.question}` : "",
+        got && got.live ? " · the agent is still working: this updates every few seconds"
+          : got ? " · final report" : ""),
+      cited ? el("div", {}, cited) : null,
+      got && got.report
+        ? el("div", {}, renderReport(got.report, got.citations, (id, studied) =>
+            el("a", { href: studied ? `#/runs/${studied}` : "#", class: "cite",
+              title: studied ? `Event ${id} of ${studied}: open the run, then Events` : "" }, `[event ${id}]`)),
+          el("p", { class: "muted small" }, el("a", { href: `/api/runs/${runId}/report.md`, target: "_blank" }, "Open as plain Markdown"),
+            " (select all and copy to keep it)."))
+        : el("div", { class: "empty" }, got ? (got.live ? "Nothing written yet: the agent writes report.md while it works."
+            : "The agent did not write report.md.") : state.reportError ? `Cannot load the report: ${state.reportError}` : "Loading…"));
   }
 
   // Analysis: an agent that studies this run (after it ended) in a run of its own and
@@ -2202,6 +2339,7 @@ async function runView(runId) {
   renderBody();
   const timer = setInterval(() => {
     loadRun();
+    if (state.tab === "report" && state.run && !["finished", "failed"].includes(state.run.state)) loadReport();
     // Without the event stream, the open tab is refreshed with the run.
     const live = state.run && !["finished", "failed"].includes(state.run.state);
     if (live && state.eventsStatus !== "ready" && state.tab === "summary") scheduleRender();

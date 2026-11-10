@@ -244,8 +244,7 @@ textarea.yaml { width: 100%; min-height: 420px; font: 13px/1.5 ui-monospace, mon
 .analysis-form textarea { width: 100%; min-height: 50px; font: inherit; padding: 6px; }
 .analysis-form input[type=number] { width: 7em; }
 .card.analysis { margin-bottom: 12px; }
-.analysis-report { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5; margin-top: 8px;
-  max-height: 70vh; overflow: auto; }
+.analysis-report { word-break: break-word; font-size: 14px; line-height: 1.55; margin-top: 8px; }
 .analysis-report .cite { white-space: nowrap; }
 
 /* Runs grouped by experiment */
@@ -258,3 +257,22 @@ table.runs td.nowrap { white-space: nowrap; }
 table.runs tr.in-experiment td.run-cell { padding-left: 34px; }
 table.runs tr.in-experiment td:first-child { border-left: 3px solid var(--line); }
 button.exp-toggle { border: 0; background: none; padding: 0 6px; font-size: 14px; cursor: pointer; color: var(--text); }
+
+/* Markdown (analysis reports) */
+.md h2, .md h3, .md h4, .md h5 { margin: 1.2em 0 0.4em; line-height: 1.25; }
+.md h2 { font-size: 1.25em; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+.md h3 { font-size: 1.1em; }
+.md h4, .md h5 { font-size: 1em; }
+.md p { margin: 0.5em 0; }
+.md ul, .md ol { margin: 0.4em 0 0.4em 1.4em; padding: 0; }
+.md li { margin: 0.15em 0; }
+.md li.md-depth-1 { margin-left: 1.2em; } .md li.md-depth-2 { margin-left: 2.4em; } .md li.md-depth-3 { margin-left: 3.6em; }
+.md code { background: var(--code); padding: 1px 4px; border-radius: 4px; font: 12.5px ui-monospace, monospace; }
+.md pre { background: var(--code); padding: 10px 12px; border-radius: 6px; overflow: auto; margin: 0.6em 0; }
+.md pre code { background: none; padding: 0; white-space: pre; }
+.md blockquote { border-left: 3px solid var(--line); margin: 0.6em 0; padding: 0 12px; color: var(--muted); }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
+table.md-table { border-collapse: collapse; margin: 0.6em 0; font-size: 13px; }
+table.md-table th, table.md-table td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
+table.md-table th { background: var(--code); }
+.report-tab .analysis-report { max-width: 900px; }

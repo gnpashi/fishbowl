@@ -78,6 +78,13 @@ def _write_export(tar, run, snapshot, folder, artifacts_root: Path, scratch: Pat
         resolved = Path(path).resolve()
         if resolved.is_file() and resolved.is_relative_to(artifacts_root):
             tar.add(resolved, arcname=f"{folder}/workspaces/{resolved.name}")
+            if (snapshot["experiment"]["config"].get("analysis")
+                    and resolved.name.endswith("-workspace.tar")):  # fmt: skip
+                from lab.admin.analysis import read_report
+
+                report = read_report(resolved)  # an analysis run: the report, ready to read
+                if report is not None:
+                    add_bytes("report.md", report.encode())
     conn = connect()
     try:
         versions = file_versions(conn, run_id)

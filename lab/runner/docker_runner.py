@@ -317,6 +317,24 @@ class DockerRunner:
         )
         return sample
 
+    def read_file(self, run_id: str, agent_id: str, path: str, limit: int = 400_000):
+        """One file of an agent's container as a tar (what Docker returns), or None: the
+        container is gone, or has no such file. Works while it runs; reads at most
+        `limit` bytes of the tar."""
+        container = self._find_container(run_id, agent_id)
+        if container is None:
+            return None
+        try:
+            chunks, _ = container.get_archive(path)
+            data = b""
+            for chunk in chunks:
+                data += chunk
+                if len(data) > limit:
+                    break
+            return data
+        except (NotFound, APIError):
+            return None
+
     def statuses(self, run_id: str) -> dict[str, str]:
         """Every agent container's status in one call: {agent id: status}."""
         return {

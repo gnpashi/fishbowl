@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -638,6 +638,22 @@ def create_experiment_analysis(
 def list_experiment_analyses(experiment_id: str, manager: Mgr) -> list[dict[str, Any]]:
     """An experiment's analyses, newest first, each with its report and citation check."""
     return _call(manager.list_experiment_analyses, experiment_id)
+
+
+@app.get("/api/runs/{run_id}/report")
+def analysis_report(run_id: str, manager: Mgr) -> dict[str, Any]:
+    """An analysis run's report.md as it is now (live while the agent works), with the
+    lab's check of the events it cites. 404 for a run that is not an analysis."""
+    return _call(manager.analysis_report, run_id)
+
+
+@app.get("/api/runs/{run_id}/report.md")
+def analysis_report_markdown(run_id: str, manager: Mgr) -> Response:
+    """The same report as plain Markdown (to save or paste elsewhere)."""
+    got = _call(manager.analysis_report, run_id)
+    if got["report"] is None:
+        raise HTTPException(404, "the analysis agent has not written report.md yet")
+    return Response(got["report"], media_type="text/markdown; charset=utf-8")
 
 
 @app.get("/api/comparison")

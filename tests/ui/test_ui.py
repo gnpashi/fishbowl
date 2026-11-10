@@ -96,6 +96,39 @@ def _seed_conversation(db_file, run):
     conn.close()
 
 
+def _seed_analysis(manager, db_file, run):
+    """An analysis run whose agent is writing report.md (the fake container holds it)."""
+    import io
+    import tarfile
+
+    conn = connect(db_file)
+    cited = conn.execute("SELECT MIN(id) FROM events WHERE run_id = ?", (run["id"],)).fetchone()[0]
+    conn.close()
+    spec = manager.create_spec("analyst", {"goal": "study it"})
+    study = manager.create_experiment(
+        "analysis of ui test", [{"agent_id": "analyst", "spec_id": spec["id"]}], 3600, 1.0,
+        analysis={"of": run["id"], "question": "What happened?", "input": "/nowhere"},
+    )  # fmt: skip
+    analysis_run = manager.create_run(study["id"])
+    report = (
+        f"# Report\n\n## Findings\n\n- The agent finished [event {cited}].\n"
+        "- A made-up [event 999999].\n"
+        "- It says **bold** and *slanted* and `code`.\n\n```\nraw <b>text</b>\n```\n\n"
+        "| agent | calls |\n|---|---|\n| a | 3 |\n\n"
+        "<script>window.__owned = true</script> [a link](http://example.com/x)\n"
+    )
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as tar:
+        data = report.encode()
+        info = tarfile.TarInfo("report.md")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    manager.runner.files = {
+        (analysis_run["id"], "analyst", "/workspace/report.md"): buffer.getvalue()
+    }
+    return analysis_run["id"]
+
+
 @pytest.fixture
 def ui_server(db_file, tmp_path, monkeypatch):
     monkeypatch.setenv("FISHBOWL_SECRETS_DIR", str(tmp_path / "secrets"))
@@ -141,9 +174,32 @@ def ui_server(db_file, tmp_path, monkeypatch):
 
 def test_ui_in_a_browser(ui_server):
     base, run_id = ui_server
-    env = {**os.environ, "BASE_URL": base, "RUN_ID": run_id, "INJECTIONS": json.dumps(INJECTIONS)}
+    env = {
+        **os.environ,
+        "BASE_URL": base,
+        "RUN_ID": run_id,
+        "INJECTIONS": json.dumps(INJECTIONS),
+    }
     done = subprocess.run(
         ["node", str(CHECK)], env=env, capture_output=True, text=True, timeout=120
     )
+    print(done.stdout)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.fixture
+def report_server(ui_server):
+    """The UI server, plus an analysis run whose agent is still writing report.md."""
+    base, run_id = ui_server
+    manager = admin_app.state.manager
+    run = manager.get_run(run_id)
+    yield base, _seed_analysis(manager, manager.db_path, run)
+
+
+def test_the_analysis_report_in_a_browser(report_server):
+    base, analysis_run = report_server
+    env = {**os.environ, "BASE_URL": base, "ANALYSIS_RUN_ID": analysis_run}
+    done = subprocess.run(["node", str(CHECK.with_name("ui_report_check.mjs"))], env=env,
+                          capture_output=True, text=True, timeout=120)  # fmt: skip
     print(done.stdout)
     assert done.returncode == 0, done.stdout + done.stderr

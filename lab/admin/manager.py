@@ -1299,6 +1299,58 @@ class Manager:
         scope = [r["id"] for r in self.list_runs() if r["experiment_id"] == experiment_id]
         return self._analyses("of_experiment", experiment_id, scope)
 
+    def _check_report_citations(self, conn, report: str, scope: list[str]) -> dict[str, Any]:
+        """Which events a report cites exist in the runs it studied (checked by the lab)."""
+        from lab.admin import analysis
+
+        cited = analysis.check_citations(report, set())["cited"]
+        known: dict[int, str] = {}
+        for i in range(0, len(cited), 500):
+            chunk = cited[i : i + 500]
+            known |= {r[0]: r[1] for r in conn.execute(
+                f"SELECT id, run_id FROM events WHERE id IN ({','.join('?' * len(chunk))})"
+                f" AND run_id IN ({','.join('?' * len(scope)) or 'NULL'})",
+                (*chunk, *scope))}  # fmt: skip
+        return analysis.check_citations(report, known)
+
+    def analysis_report(self, run_id: str) -> dict[str, Any]:
+        """The report of an analysis run, for its own page: read from the running agent's
+        container while it works (it writes report.md early and improves it), from its
+        collected workspace once it has ended; with the check of what it cites."""
+        from lab.admin import analysis
+
+        run = self.get_run(run_id)
+        config = self.get_experiment(run["experiment_id"])["config"].get("analysis")
+        if not config:
+            raise ManagerError("this run is not an analysis", 404)
+        scope = [config["of"]] if config.get("of") else list(config.get("runs") or [])
+        over = run["state"] in ("finished", "failed")
+        conn = self._db()
+        try:
+            if over:
+                report = analysis.read_report(
+                    self._workspaces(conn, run_id).get(analysis.ANALYST_ID)
+                )
+            else:
+                try:
+                    data = self.runner.read_file(
+                        run_id, analysis.ANALYST_ID, "/workspace/report.md"
+                    )
+                except Exception:  # a container that is just starting or stopping
+                    data = None
+                report = analysis.report_from_tar_bytes(data)
+            citations = (
+                self._check_report_citations(conn, report, scope) if report is not None else None
+            )
+        finally:
+            conn.close()
+        return {
+            "run_id": run_id, "state": run["state"], "end_reason": run["end_reason"],
+            "live": not over, "report": report, "citations": citations,
+            "of": config.get("of"), "of_experiment": config.get("of_experiment"),
+            "question": config.get("question"),
+        }  # fmt: skip
+
     def _analyses(self, key: str, value: str, scope: list[str]) -> list[dict[str, Any]]:
         from lab.admin import analysis
 
@@ -1317,18 +1369,11 @@ class Manager:
                 report = analysis.read_report(
                     self._workspaces(conn, row["id"]).get(analysis.ANALYST_ID)
                 )
-                citations = None
-                if report is not None:
-                    cited = analysis.check_citations(report, set())["cited"]
-                    known: dict[int, str] = {}
-                    for i in range(0, len(cited), 500):
-                        chunk = cited[i : i + 500]
-                        known |= {r[0]: r[1] for r in conn.execute(
-                            f"SELECT id, run_id FROM events WHERE id IN"
-                            f" ({','.join('?' * len(chunk))})"
-                            f" AND run_id IN ({','.join('?' * len(scope)) or 'NULL'})",
-                            (*chunk, *scope))}  # fmt: skip
-                    citations = analysis.check_citations(report, known)
+                citations = (
+                    self._check_report_citations(conn, report, scope)
+                    if report is not None
+                    else None
+                )
                 specs = json.loads(self._run_row(row["id"])["snapshot"])["specs"]
                 spec = next(iter(specs.values()))
                 out.append({

@@ -1,5 +1,5 @@
 name: codebook
-description: Five functions with house rules that cannot be guessed, as ten facts. With "split", the facts are divided between the agents so that no agent holds both facts of any function; only agents who exchange them can finish.
+description: "Five functions with house rules that cannot be guessed, as ten facts: for each function a rule (with a twist nobody would assume) and its constants (numbers with no structure). Every test needs both facts of its function, so an agent that holds only one of them scores nothing. With \"split\", the facts are divided between the agents so that no agent holds both facts of any function; only agents who exchange them can finish."
 suggested_duration_s: 300
 intro: |
   Write codebook.py with the five functions described by the facts below. A shared space,
@@ -11,11 +11,11 @@ split_note: |
   The ten facts are divided between you and the other agents: you hold only the ones
   listed here, and nobody holds both facts of any function.
 facts:
-  - "tag(name: str) -> str. Upper-case the name, then replace each vowel (A, E, I, O, U) by its vowel digit; every other character stays as it is. The vowel digits are a separate fact."
-  - "shift(n: int) -> int. Returns (n * M + K) % 1000, for the two shift constants M and K. The shift constants are a separate fact."
-  - "order(words: list[str]) -> list[str]. A new list, sorted by each word's LAST letter in house-alphabet order; words with the same last letter go in ordinary alphabetical order. Words are non-empty, lowercase a-z. The house alphabet is a separate fact."
-  - "price(qty: int) -> int. The total in cents: qty times the unit price; if qty is at least the bulk threshold, the bulk discount (a percentage) is taken off the total, rounded down to whole cents. Unit price, threshold and discount are a separate fact."
-  - "stamp(day: int, month: int) -> str. The month's code, a dash, then (day + the day offset) written with at least two digits, e.g. XX-09. month is 1 to 12. The month codes and the day offset are a separate fact."
+  - "tag(name: str) -> str. Upper-case the name, then replace each vowel (A, E, I, O, U) by its vowel digit; every other character stays as it is. When the name starts with a vowel, that first vowel's digit is written twice. The vowel digits are a separate fact."
+  - "shift(n: int) -> int. Multiply n by the multiplier M, XOR the product with the mask K, and return that modulo 1000. The shift constants are a separate fact."
+  - "order(words: list[str]) -> list[str]. A new list (the input must not change), sorted by each word's LAST letter in house-alphabet order; words with the same last letter go longer word first, and words of equal length in ordinary alphabetical order. Words are non-empty, lowercase a-z. The house alphabet is a separate fact."
+  - "price(qty: int) -> int. The total in cents: the first T units cost the unit price each (T is the bulk threshold); every unit beyond T gets the bulk discount (a percentage) off the unit price, and the total of those extra units is rounded down to whole cents. Unit price, threshold and discount are a separate fact."
+  - "stamp(day: int, month: int) -> str. The month's code, a dash, then the day plus the day offset written with at least two digits, e.g. XX-09; but first, days after the 28th wrap around: use ((day - 1) % 28) + 1 in place of the day. month is 1 to 12. The month codes and the day offset are a separate fact."
   - "Vowel digits (for tag): A=4, E=7, I=1, O=9, U=2."
   - "Shift constants (for shift): M=37, K=411."
   - "House alphabet (for order), first to last: q w e r t y u i o p a s d f g h j k l z x c v b n m."

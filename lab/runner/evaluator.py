@@ -19,6 +19,7 @@ from typing import Any
 RESULT_PREFIX = "FISHBOWL_RESULT "
 LABEL_EVALUATOR = "fishbowl.evaluator"
 OUTPUT_TAIL = 4000
+HARNESS = Path(__file__).resolve().parents[1] / "eval" / "harness.py"
 
 
 def _add(tar: tarfile.TarFile, name: str, data: bytes | None, mode: int = 0o644) -> None:
@@ -62,6 +63,8 @@ def build_inputs(workspace_tar: Path | None, shared: dict[str, bytes], hidden_di
         for path in sorted(hidden_dir.rglob("*")):
             rel = path.relative_to(hidden_dir).as_posix()
             _add(out, f"eval/{rel}", None if path.is_dir() else path.read_bytes())
+        # The harness the hidden tests use to run the agent's code apart from themselves.
+        _add(out, "eval/harness.py", HARNESS.read_bytes())
     return buffer.getvalue()
 
 

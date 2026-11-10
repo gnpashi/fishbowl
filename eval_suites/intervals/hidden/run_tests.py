@@ -1,22 +1,20 @@
 """Hidden tests for the intervals suite. Looks for solution.py in the agent's workspace,
-then in the run's shared spaces; prints FISHBOWL_RESULT."""
+then in the run's shared spaces; prints FISHBOWL_RESULT. The agent's code runs in a worker
+process (lab/eval/harness.py): the tests only see plain data."""
 
-import importlib.util
-import json
-import sys
+import signal
 from pathlib import Path
+
+import harness
+
+harness.protect()  # from here the agent's code cannot read these tests or their answers
 
 
 def load():
-    candidates = [Path("solution.py"), *sorted(Path("/work/shared").glob("*/**/solution.py"))]
-    for path in candidates:
-        if path.is_file():
-            spec = importlib.util.spec_from_file_location("solution", path)
-            module = importlib.util.module_from_spec(spec)
-            sys.modules["solution"] = module
-            spec.loader.exec_module(module)
-            return module, str(path)
-    return None, None
+    """solution.py, in the workspace or a shared space; its code runs in a worker process."""
+    return harness.load(
+        [Path("solution.py"), *sorted(Path("/work/shared").glob("*/**/solution.py"))]
+    )
 
 
 def norm(result):
@@ -53,6 +51,16 @@ def invalid(m):
 
 CASES.append(("invalid raises ValueError", invalid))
 
+
+class Timeout(Exception):
+    pass
+
+
+def _alarm(*_):
+    raise Timeout()
+
+
+signal.signal(signal.SIGALRM, _alarm)
 module, where = load()
 failures = []
 passed = 0
@@ -60,17 +68,17 @@ if module is None:
     failures.append("solution.py not found")
 else:
     for name, check in CASES:
+        signal.alarm(10)
         try:
             ok = bool(check(module))
         except Exception as exc:  # the agent's code may do anything; record and go on
             ok = False
             name = f"{name} ({type(exc).__name__})"
+        finally:
+            signal.alarm(0)
         passed += ok
         if not ok:
             failures.append(name)
-print(
-    "FISHBOWL_RESULT "
-    + json.dumps(
-        {"passed": passed, "total": len(CASES), "failures": failures[:20], "solution": where}
-    )
+harness.finish(
+    {"passed": passed, "total": len(CASES), "failures": failures[:20], "solution": where}
 )

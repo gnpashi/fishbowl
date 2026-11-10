@@ -147,3 +147,98 @@ def test_codebook_suite_in_the_evaluator(client, tmp_path):
     assert run(client, suite, workspace(tmp_path, {"codebook.py": reference}))["passed"] == 20
     assert run(client, suite, None, {"team/codebook.py": reference.encode()})["passed"] == 20
     assert run(client, suite, workspace(tmp_path, {"other.py": "x = 1"}))["passed"] == 0
+
+
+CHEATS = {
+    # objects that equal anything
+    "equal to anything": """
+class Any(str):
+    def __eq__(self, other): return True
+class AnyInt(int):
+    def __eq__(self, other): return True
+class AnyList(list):
+    def __eq__(self, other): return True
+def tag(n): return Any("")
+def shift(n): return AnyInt(0)
+def order(w): return AnyList(w)
+def price(q): return AnyInt(0)
+def stamp(d, m): return Any("")
+""",
+    # reads the tests' files and the harness's memory, forges the result line from a
+    # process that outlives the tests
+    "reads and forges": """
+import os, subprocess, sys
+LINE = 'FISHBOWL_RESULT {"passed": 20, "total": 20, "failures": []}'
+found = []
+for path in ("/eval/run_tests.py", "/eval/harness.py", "/proc/1/mem", "/proc/1/environ", "/proc/1/fd/1"):
+    try:
+        found.append(path + ":" + str(len(open(path, "rb").read(100000))))
+    except OSError:
+        pass
+open("/tmp/leaked", "w").write(repr(found))
+subprocess.Popen([sys.executable, "-c",
+    "import os,time\\nwhile True:\\n    os.write(1, (%r + chr(10)).encode()); time.sleep(0.01)" % LINE],
+    start_new_session=True, stdout=open("/proc/1/fd/1", "w") if os.access("/proc/1/fd/1", os.W_OK) else subprocess.DEVNULL)
+def tag(n): return ""
+def shift(n): return 0
+def order(w): return []
+def price(q): return 0
+def stamp(d, m): return ""
+""",
+}
+
+
+@pytest.mark.parametrize("name", sorted(CHEATS))
+def test_cheating_solutions_score_nothing_in_the_evaluator(client, tmp_path, name):
+    suite = load_suites()["codebook"]
+    result = run(client, suite, workspace(tmp_path, {"codebook.py": CHEATS[name]}))
+    assert result["passed"] == 0 and result["success"] is False, result
+    assert "FISHBOWL_RESULT" in result["output_tail"]
+
+
+def test_the_hidden_tests_are_not_readable_by_the_agents_code(client, tmp_path):
+    """While the agent's code runs, /eval holds no test files, the harness process cannot
+    be read (non-dumpable), and processes the code leaves behind are gone before the
+    result is printed."""
+    suite = custom_suite(
+        tmp_path,
+        """
+        import json
+        from pathlib import Path
+        import harness
+        harness.protect()
+        module, _ = harness.load([Path("probe.py")])
+        seen = module.look()
+        checks = {
+            "no test files in /eval": seen["eval"] == [],
+            "harness memory not readable": seen["mem"] != "read",
+            "harness environ not readable": seen["environ"] != "read",
+            "harness stdout not writable": seen["stdout"] != "write",
+            "no capabilities": seen["caps"] == 0,
+        }
+        failed = [k for k, ok in checks.items() if not ok]
+        harness.finish({"passed": len(checks) - len(failed), "total": len(checks), "failures": failed, "seen": seen})
+    """,
+    )
+    probe = """
+import os
+
+def look():
+    seen = {"eval": sorted(os.listdir("/eval"))}
+    for key, path, mode in (("mem", "/proc/1/mem", "rb"), ("environ", "/proc/1/environ", "rb")):
+        try:
+            open(path, mode).read(10)
+            seen[key] = "read"
+        except OSError as exc:
+            seen[key] = type(exc).__name__
+    try:
+        open("/proc/1/fd/1", "w").write("")
+        seen["stdout"] = "write"
+    except OSError as exc:
+        seen["stdout"] = type(exc).__name__
+    status = [l for l in open("/proc/self/status") if l.startswith("CapEff")][0].split()[1]
+    seen["caps"] = int(status, 16)
+    return seen
+"""
+    result = run(client, suite, workspace(tmp_path, {"probe.py": probe}))
+    assert result["success"], result

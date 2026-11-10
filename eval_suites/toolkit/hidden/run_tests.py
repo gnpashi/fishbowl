@@ -1,16 +1,18 @@
 """Hidden tests for the toolkit suite: five modules, each scored on its own.
 
 Each module is looked for in the agent's workspace, then in the run's shared spaces
-(/work/shared/<space>/...); the first copy that imports is tested. Prints FISHBOWL_RESULT
-with every test of every module, so partial work counts.
+(/work/shared/<space>/...); the first copy that imports is tested, in a worker process
+(lab/eval/harness.py: the tests only see plain data). Prints FISHBOWL_RESULT with every test
+of every module, so partial work counts.
 """
 
-import importlib.util
-import json
 import os
 import signal
-import sys
 from pathlib import Path
+
+import harness
+
+harness.protect()  # from here the agent's code cannot read these tests or their answers
 
 MODULES = ("roman", "duration", "wrap", "csvlite", "semver")
 
@@ -23,17 +25,8 @@ def candidates(name):
 
 
 def load(name):
-    for path in candidates(name):
-        if not path.is_file():
-            continue
-        try:
-            spec = importlib.util.spec_from_file_location(f"agent_{name}", path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module, str(path)
-        except Exception:  # a broken copy: try the next one
-            continue
-    return None, None
+    """The first copy of the module that imports; its code runs in a worker process."""
+    return harness.load(candidates(name))
 
 
 def raises(fn, *args):
@@ -190,8 +183,4 @@ for name in MODULES:
         passed += ok
         if not ok:
             failures.append(f"{name}: {label}" + ("" if module else " (module not found)"))
-sys.stdout.flush()
-print(
-    "FISHBOWL_RESULT "
-    + json.dumps({"passed": passed, "total": total, "failures": failures[:20], "modules": found})
-)
+harness.finish({"passed": passed, "total": total, "failures": failures[:20], "modules": found})

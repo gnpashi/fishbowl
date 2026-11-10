@@ -73,6 +73,30 @@ Things to know:
   Never `tailscale funnel`.
 - Set the model keys in the UI (Settings), not on the command line.
 
+### Many agents: measure before you trust it
+
+Run `lab.tools.scale_test` before a big experiment: it starts N real containers on the free
+`mock-busy` model (a shell command every turn, so the load is sustained) and reports what the
+machine and the lab did:
+
+```
+docker compose exec admin python -m lab.tools.scale_test --agents 10 --seconds 120
+docker compose exec admin python -m lab.tools.scale_test --agents 30 --seconds 180
+```
+
+(On the VPS the compose commands run as the `fishbowl` account, in `~/fishbowl`.) Look at: all
+agents running and how long that took; memory per agent and what 100 would need; the gateway's
+calls per second against what the agents were allowed (a lower figure means calls queue:
+raise `FISHBOWL_GATEWAY_THREADS`); the admin's answer time; how long Stop takes. For a gateway that
+holds a thread per call like a real provider does, put `FISHBOWL_MOCK_LATENCY_S=8` in `.env` and
+`docker compose up -d gateway` for the test (remove it afterwards). `FISHBOWL_MAX_AGENTS` must be 0
+or at least N. Go from 10 to 30 to 100, not straight to 100.
+
+What changed for many agents: the manager asks Docker about all of a run's agents in one call
+(not one call each, every 2 seconds, under its lock), resource samples are instant reads taken in
+parallel (they used to wait about a second per container), a run's containers start eight at a
+time, and the gateway allows `FISHBOWL_GATEWAY_THREADS` (default 100, was 40) model calls at once.
+
 ## Before you start (home server)
 
 - Ubuntu Server (24.04 or newer), up to date, with previous services turned off.

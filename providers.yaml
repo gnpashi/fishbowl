@@ -71,3 +71,12 @@ models:
     max_output: 8192
     prices_checked: "n/a (mock)"
     sampling_params: [seed, temperature]   # accepted and recorded (the mock ignores them)
+
+  mock-busy:                # scale tests (lab.tools.scale_test): asks for a shell command every turn
+    provider: mock
+    upstream: mock-busy
+    price_in_per_m: 0
+    price_in_cached_per_m: 0
+    price_out_per_m: 0
+    max_output: 8192
+    prices_checked: "n/a (mock, free)"

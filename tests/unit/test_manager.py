@@ -536,3 +536,67 @@ def test_batch_export(api, manager, tmp_path, monkeypatch):
         )
     assert api.get("/api/export").status_code == 422
     assert api.get("/api/export", params={"runs": "run-nope"}).status_code == 404
+
+
+def test_a_tick_asks_for_every_status_once_not_per_agent(db_file):
+    """With many agents the manager used to ask Docker about each one, every 2 seconds,
+    while holding its lock."""
+    runner = FakeRunner()
+    manager = Manager(runner, db_path=db_file, background_eval=False)
+    spec = manager.create_spec("w", {"goal": "x", "model": "mock-model"})["id"]
+    agents = [{"agent_id": f"a{i}", "spec_id": spec} for i in range(1, 31)]
+    exp = manager.create_experiment("many", agents, 60, 1.0)
+    run = manager.create_run(exp["id"])
+    manager.tick()  # starts it
+    runner.calls.clear()
+    manager.tick()
+    manager.tick()
+    asked = [c for c in runner.calls if c[0] == "statuses"]
+    assert asked == [("statuses", run["id"])] * 2  # once per tick, whatever the agent count
+    runner.exit(run["id"], "a7", 0)
+    manager.tick()
+    states = {a["agent_id"]: a["state"] for a in manager.get_run(run["id"])["agents"]}
+    assert states["a7"] == "exited" and states["a8"] == "running"
+
+
+def test_many_agents_start_together_not_one_by_one(db_file):
+    """100 containers started one after another held the manager's lock for about a
+    minute; they start several at a time now, and a failure still cleans up the rest."""
+    import threading
+    import time as _time
+
+    class SlowRunner(FakeRunner):
+        def __init__(self):
+            super().__init__()
+            self.now = 0
+            self.peak = 0
+            self.guard = threading.Lock()
+
+        def start(self, spec):
+            with self.guard:
+                self.now += 1
+                self.peak = max(self.peak, self.now)
+            _time.sleep(0.02)  # a container takes time to start
+            try:
+                return super().start(spec)
+            finally:
+                with self.guard:
+                    self.now -= 1
+
+    runner = SlowRunner()
+    manager = Manager(runner, db_path=db_file, background_eval=False)
+    spec = manager.create_spec("w", {"goal": "x", "model": "mock-model"})["id"]
+    agents = [{"agent_id": f"a{i}", "spec_id": spec} for i in range(1, 41)]
+    exp = manager.create_experiment("many", agents, 60, 1.0)
+    run = manager.create_run(exp["id"])
+    manager.tick()
+    got = manager.get_run(run["id"])
+    assert got["state"] == "running" and all(a["state"] == "running" for a in got["agents"])
+    assert len(runner.containers) == 40 and runner.peak > 1  # several at once
+
+    runner.fail_start_for = {"a17"}
+    second = manager.create_run(exp["id"])
+    manager.tick()
+    failed = manager.get_run(second["id"])
+    assert failed["state"] == "failed" and "docker said no" in failed["end_reason"]
+    assert [k for k in runner.containers if k[0] == second["id"]] == []  # the others killed

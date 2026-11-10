@@ -10,6 +10,7 @@ settle the actual cost. Each step is recorded as an event.
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -19,6 +20,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
+import anyio.to_thread
 import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
@@ -57,6 +59,9 @@ REPORT_KINDS = frozenset({"progress", "status", "artifact", "note"})
 MAX_LOGGED_MESSAGES_BYTES = MAX_PAYLOAD_BYTES - 50_000
 
 
+DEFAULT_THREADS = 100  # concurrent model calls (each waits for the provider in a thread)
+
+
 def create_app(
     providers: ProvidersConfig | None = None,
     transport: httpx.BaseTransport | None = None,
@@ -72,7 +77,15 @@ def create_app(
         app.state.providers = providers or load_providers()
         app.state.fixed_providers = providers is not None
         app.state.extra_mtime = _extra_mtime()
-        app.state.http = httpx.Client(transport=transport)
+        # Every model call waits for the provider in a thread of its own: the default
+        # of 40 threads would queue 100 agents. (Idle threads cost almost nothing.)
+        threads = int(os.environ.get("FISHBOWL_GATEWAY_THREADS", DEFAULT_THREADS))
+        anyio.to_thread.current_default_thread_limiter().total_tokens = threads
+        app.state.threads = threads
+        app.state.http = httpx.Client(
+            transport=transport,
+            limits=httpx.Limits(max_connections=threads + 10, max_keepalive_connections=50),
+        )
         conn = connect()
         try:
             migrate(conn)

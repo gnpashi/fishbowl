@@ -20,6 +20,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -50,6 +51,7 @@ logger = logging.getLogger("fishbowl.manager")
 # decision on Nov 8, 2026). Memory is then the real limit: the UI warns about it.
 MAX_CONCURRENT_AGENTS = int(os.environ.get("FISHBOWL_MAX_AGENTS", "0"))
 MAX_RESTARTS = 2
+START_PARALLELISM = 8  # containers started at once when a run starts
 TICK_SECONDS = 2.0
 SAMPLE_EVERY_SECONDS = 60.0
 STOP_GRACE_SECONDS = 10
@@ -1082,11 +1084,27 @@ class Manager:
             ends_at = int(self.clock()) + config["duration_s"]
             self._inherited = getattr(self, "_inherited", {})
             self._inherited[run["id"]] = self._inheritance(conn, run, snapshot)
-            for agent in config["agents"]:
-                if agent["agent_id"] in later:
-                    continue  # started by its agent_join world event
-                self._start_agent(conn, run, snapshot, agent, ends_at)
-                started.append(agent["agent_id"])
+            # The database work is done one agent at a time; the containers, which is
+            # most of the time (about half a second each), are started several at once.
+            # (100 agents one by one held the manager's lock for about a minute.)
+            prepared = [
+                (agent["agent_id"], self._prepare_agent(conn, run, snapshot, agent, ends_at))
+                for agent in config["agents"]
+                if agent["agent_id"] not in later  # those start by their agent_join event
+            ]
+            failure: Exception | None = None
+            with ThreadPoolExecutor(max_workers=START_PARALLELISM) as pool:
+                futures = [(a, pool.submit(self.runner.start, spec)) for a, spec in prepared]
+                for agent_id, future in futures:
+                    try:
+                        future.result()
+                        started.append(agent_id)
+                    except Exception as exc:  # let the others finish, then fail the run
+                        failure = failure or exc
+            if failure is not None:
+                raise failure
+            for agent_id in started:
+                self._set_agent(conn, run["id"], agent_id, state="running")
             now = self.clock()
             self._transition(
                 conn,
@@ -1111,6 +1129,12 @@ class Manager:
             conn.close()
 
     def _start_agent(self, conn, run, snapshot, agent, ends_at: int) -> None:
+        spec = self._prepare_agent(conn, run, snapshot, agent, ends_at)
+        self.runner.start(spec)
+        self._set_agent(conn, run["id"], agent["agent_id"], state="running")
+
+    def _prepare_agent(self, conn, run, snapshot, agent, ends_at: int) -> AgentSpec:
+        """The agent's credential and everything its container is started with."""
         config = snapshot["experiment"]["config"]
         spec = snapshot["specs"][agent["spec_id"]]["config"]
         token = issue_credential(
@@ -1147,20 +1171,17 @@ class Manager:
             if agent["agent_id"] in inherited["inputs"]:
                 # The tar holds "workspace/...": unpacked at / it fills /workspace.
                 inputs = (("/", inherited["inputs"][agent["agent_id"]]),)
-        self.runner.start(
-            AgentSpec(
-                experiment_id=run["experiment_id"],
-                run_id=run["id"],
-                agent_id=agent["agent_id"],
-                image=spec["image"],
-                token=token,
-                task=task,
-                limits=Limits(**spec["limits"]),
-                command=spec.get("command"),
-                inputs=inputs,
-            )
+        return AgentSpec(
+            experiment_id=run["experiment_id"],
+            run_id=run["id"],
+            agent_id=agent["agent_id"],
+            image=spec["image"],
+            token=token,
+            task=task,
+            limits=Limits(**spec["limits"]),
+            command=spec.get("command"),
+            inputs=inputs,
         )
-        self._set_agent(conn, run["id"], agent["agent_id"], state="running")
 
     # --- analysis agents -----------------------------------------------------------------
 
@@ -1599,8 +1620,10 @@ class Manager:
         conn = self._db()
         try:
             if run["state"] == "running":
-                for agent in self._agents(conn, run_id, ("running",)):
-                    self._check_agent(conn, run, agent)
+                agents = self._agents(conn, run_id, ("running",))
+                statuses = self.runner.statuses(run_id) if agents else {}  # one call, not N
+                for agent in agents:
+                    self._check_agent(conn, run, agent, statuses.get(agent["agent_id"]))
             reason = self._end_reason(conn, run)
         finally:
             conn.close()
@@ -1611,9 +1634,8 @@ class Manager:
             self._fire_world_events(run)
             self._maybe_sample(run_id)
 
-    def _check_agent(self, conn, run, agent) -> None:
+    def _check_agent(self, conn, run, agent, status: str | None) -> None:
         run_id, agent_id = run["id"], agent["agent_id"]
-        status = self.runner.status(run_id, agent_id)
         if status in ("running", "paused", "created", "restarting"):
             return
         if status is None:  # the container vanished
@@ -1663,11 +1685,11 @@ class Manager:
             agents = self._agents(conn, run_id, ("running",))
         finally:
             conn.close()
-        for agent in agents:
+        if agents:
             try:
-                self.runner.sample(run_id, agent["agent_id"])
+                self.runner.sample_run(run_id, [a["agent_id"] for a in agents])
             except Exception:
-                logger.warning("sampling %s/%s failed", run_id, agent["agent_id"])
+                logger.warning("sampling the agents of %s failed", run_id, exc_info=True)
 
     def _stop_run(self, run, reason: str, kill: bool = False) -> None:
         conn = self._db()

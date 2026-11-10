@@ -6,6 +6,8 @@
 #   2. creates .env with DOCKER_GID if it has none, rebuilds and restarts the lab
 #      services and the agent image,
 #   3. runs the sandbox escape check (it must end with all checks passing).
+# A VPS with 5 GB or more also gets roomier memory limits and more concurrent model calls
+# for the admin and gateway services in its .env (once; edit the .env to change them).
 # Restarting the admin service ends any active run (by design: no agent is left running
 # unsupervised), so deploy when nothing important is running.
 #
@@ -36,6 +38,9 @@ echo "Copied commit $commit to $TARGET:~/fishbowl"
 ssh -o BatchMode=yes "$TARGET" "cd ~/fishbowl \
     && umask 077 && touch .env \
     && { grep -q '^DOCKER_GID=' .env || echo \"DOCKER_GID=\$(getent group docker | cut -d: -f3)\" >> .env; } \
+    && { grep -q '^FISHBOWL_GATEWAY_THREADS=' .env || awk '/^MemTotal:/ {mb = int(\$2 / 1024)} END { \
+        if (mb >= 10000) print \"FISHBOWL_ADMIN_MEM=768m\\nFISHBOWL_GATEWAY_MEM=768m\\nFISHBOWL_GATEWAY_THREADS=250\"; \
+        else if (mb >= 5000) print \"FISHBOWL_ADMIN_MEM=384m\\nFISHBOWL_GATEWAY_MEM=512m\\nFISHBOWL_GATEWAY_THREADS=150\" }' /proc/meminfo >> .env; } \
     && docker compose up -d --build \
     && docker build -q -t fishbowl-agent:dev agent/ && $check"
 echo "Deployed $commit to $TARGET."

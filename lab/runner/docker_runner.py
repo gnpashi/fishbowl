@@ -18,9 +18,11 @@ from a crash can be found and removed. Each action is recorded as an event.
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,9 @@ GATEWAY_PORT = 8080
 
 DEFAULT_GATEWAY_CONTAINER = os.environ.get("FISHBOWL_GATEWAY_CONTAINER", "fishbowl-gateway")
 DEFAULT_ARTIFACTS_DIR = os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")
+
+
+logger = logging.getLogger("fishbowl.runner")
 
 
 class RunnerError(Exception):
@@ -98,6 +103,8 @@ class DockerRunner:
         self.artifacts_dir = Path(artifacts_dir)
         self.db_path = db_path
         self.require_disk_quota = require_disk_quota
+        # Each agent's previous (cpu_usage, system_usage), to compute CPU between samples.
+        self._cpu_prev: dict[tuple[str, str], tuple[int, int]] = {}
 
     # --- checks ---------------------------------------------------------------
 
@@ -265,28 +272,63 @@ class DockerRunner:
 
     def sample(self, run_id: str, agent_id: str) -> dict[str, Any]:
         """One resource sample, recorded as an `agent.resource_sample` event."""
-        container = self._require(run_id, agent_id)
-        stats = container.stats(stream=False)
+        return self._sample(self._require(run_id, agent_id), run_id, agent_id)
+
+    def sample_run(self, run_id: str, agent_ids: list[str]) -> None:
+        """Sample these agents of a run: one list call, then the samples in parallel (a
+        sample is a quick read, but 100 of them one after another are not nothing)."""
+        wanted = set(agent_ids)
+        containers = {
+            c.labels[LABEL_AGENT]: c
+            for c in self._run_containers(run_id)
+            if c.labels.get(LABEL_AGENT) in wanted
+        }
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(self._sample, c, run_id, a) for a, c in containers.items()]
+            for future in futures:
+                try:
+                    future.result()
+                except Exception:  # one container that vanished must not stop the others
+                    logger.warning("sampling a container of %s failed", run_id, exc_info=True)
+
+    def _sample(self, container, run_id: str, agent_id: str) -> dict[str, Any]:
+        # one_shot: an instant read. (The default waits about a second per container for
+        # a second reading, which with many agents held the manager for minutes.) CPU is
+        # computed from the previous sample's cumulative counters instead.
+        stats = container.stats(stream=False, one_shot=True)
         memory = stats.get("memory_stats", {})
         cpu = stats.get("cpu_stats", {})
-        precpu = stats.get("precpu_stats", {})
-        cpu_delta = cpu.get("cpu_usage", {}).get("total_usage", 0) - precpu.get(
-            "cpu_usage", {}
-        ).get("total_usage", 0)
-        system_delta = cpu.get("system_cpu_usage", 0) - precpu.get("system_cpu_usage", 0)
+        used = cpu.get("cpu_usage", {}).get("total_usage", 0)
+        system = cpu.get("system_cpu_usage", 0)
         online = cpu.get("online_cpus") or 1
+        before = self._cpu_prev.get((run_id, agent_id))
+        self._cpu_prev[(run_id, agent_id)] = (used, system)
+        cpu_percent = None
+        if before is not None and system > before[1]:
+            cpu_percent = round((used - before[0]) / (system - before[1]) * online * 100, 2)
         sample = {
             "memory_bytes": memory.get("usage"),
             "memory_limit_bytes": memory.get("limit"),
             "pids": stats.get("pids_stats", {}).get("current"),
-            "cpu_percent": (
-                round(cpu_delta / system_delta * online * 100, 2) if system_delta > 0 else None
-            ),
+            "cpu_percent": cpu_percent,
         }
         self._event(
             container.labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.resource_sample", sample
         )
         return sample
+
+    def statuses(self, run_id: str) -> dict[str, str]:
+        """Every agent container's status in one call: {agent id: status}."""
+        return {
+            c.labels[LABEL_AGENT]: c.status
+            for c in self._run_containers(run_id)
+            if LABEL_AGENT in c.labels
+        }
+
+    def _run_containers(self, run_id: str):
+        return self.client.containers.list(
+            all=True, filters={"label": [f"{LABEL_MANAGED}=true", f"{LABEL_RUN}={run_id}"]}
+        )
 
     def status(self, run_id: str, agent_id: str) -> str | None:
         container = self._find_container(run_id, agent_id)

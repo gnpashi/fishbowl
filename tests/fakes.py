@@ -35,6 +35,11 @@ class FakeRunner:
         c = self.containers.get((run_id, agent_id))
         return c["status"] if c else None
 
+    def statuses(self, run_id):
+        """Every agent of a run in one call (the manager asks once per run, not per agent)."""
+        self.calls.append(("statuses", run_id))
+        return {a: c["status"] for (r, a), c in self.containers.items() if r == run_id}
+
     def exit_info(self, run_id, agent_id):
         return {"exit_code": self.containers[(run_id, agent_id)]["exit_code"], "oom_killed": False}
 
@@ -58,6 +63,10 @@ class FakeRunner:
     def sample(self, run_id, agent_id):
         self.calls.append(("sample", (run_id, agent_id)))
         return {}
+
+    def sample_run(self, run_id, agent_ids):
+        for agent_id in agent_ids:
+            self.sample(run_id, agent_id)
 
     def exit(self, run_id, agent_id, code):
         self.containers[(run_id, agent_id)].update(status="exited", exit_code=code)

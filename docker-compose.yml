@@ -40,10 +40,12 @@ services:
       # Host names the UI may be opened under (DNS-rebinding check). infra/ui-remote.sh
       # adds the server's Tailscale name through .env.
       FISHBOWL_ALLOWED_HOSTS: "${FISHBOWL_ALLOWED_HOSTS:-127.0.0.1,localhost}"
+      # Most agents at once (0 = no limit); the UI warns when an experiment needs more.
+      FISHBOWL_MAX_AGENTS: "${FISHBOWL_MAX_AGENTS:-0}"
     ports:
       - "127.0.0.1:8000:8000"   # loopback of the VM only
     networks: [fishbowl-control]
-    mem_limit: 192m
+    mem_limit: ${FISHBOWL_ADMIN_MEM:-192m}
     oom_score_adj: -500
     healthcheck: &health
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
@@ -60,7 +62,7 @@ services:
     env_file:
       - path: .env
         required: false
-    mem_limit: 192m
+    mem_limit: ${FISHBOWL_GATEWAY_MEM:-192m}
     oom_score_adj: -500
     healthcheck:
       <<: *health

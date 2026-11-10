@@ -487,3 +487,43 @@ def test_off_peak_calls_settle_at_off_peak_prices(gateway, db_file, monkeypatch)
     assert response["actual_usd"] == pytest.approx(expected, abs=1e-9)
     reserved = next(e for e in events(db_file) if e.type == "budget.reserved").payload
     assert reserved["reserved_usd"] > 2 * response["actual_usd"]  # still reserved at peak
+
+
+def test_the_gateway_allows_many_concurrent_model_calls(db_file, monkeypatch):
+    """The default of 40 worker threads would queue 100 agents' calls."""
+    import anyio.to_thread
+
+    from lab.gateway.app import DEFAULT_THREADS, create_app
+
+    def limit(env=None):
+        if env:
+            monkeypatch.setenv("FISHBOWL_GATEWAY_THREADS", env)
+        else:
+            monkeypatch.delenv("FISHBOWL_GATEWAY_THREADS", raising=False)
+        app = create_app(providers=load_providers(), monitor_providers=False)
+        with TestClient(app) as client:
+            tokens = client.portal.call(
+                lambda: anyio.to_thread.current_default_thread_limiter().total_tokens
+            )
+            return tokens, app.state.threads
+
+    assert limit() == (DEFAULT_THREADS, DEFAULT_THREADS) and DEFAULT_THREADS > 40
+    assert limit("250") == (250, 250)
+
+
+def test_the_busy_mock_asks_for_a_tool_call_every_turn(monkeypatch):
+    from lab.gateway.providers import BUSY_COMMAND, _mock_completion
+
+    tools = [{"type": "function", "function": {"name": "bash"}}]
+    busy = _mock_completion({"model": "mock-busy", "messages": [{"role": "user", "content": "x"}],
+                             "tools": tools, "max_tokens": 5})  # fmt: skip
+    message = busy.body["choices"][0]["message"]
+    call = message["tool_calls"][0]["function"]
+    assert call["name"] == "bash" and json.loads(call["arguments"]) == {"command": BUSY_COMMAND}
+    assert busy.body["choices"][0]["finish_reason"] == "tool_calls"
+    plain = _mock_completion({"model": "mock", "messages": [{"role": "user", "content": "hi"}],
+                              "tools": tools, "max_tokens": 5})  # fmt: skip
+    assert plain.body["choices"][0]["message"]["content"].startswith("mock reply")
+    monkeypatch.setenv("FISHBOWL_MOCK_LATENCY_S", "0.2")
+    slow = _mock_completion({"model": "mock", "messages": [], "max_tokens": 1})
+    assert slow.latency_ms == 200

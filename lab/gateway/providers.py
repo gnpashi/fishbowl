@@ -4,7 +4,10 @@ The provider API key is read from the gateway's environment at call time and sen
 only to the provider. It never appears in a response to the agent or in an event.
 """
 
+import json
+import os
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,6 +17,8 @@ from lab import provider_keys
 from lab.gateway.config import Provider
 
 PROVIDER_TIMEOUT_S = 120.0
+BUSY_MODEL = "mock-busy"  # upstream name of the mock that keeps asking for tool calls
+BUSY_COMMAND = 'python3 -c "print(sum(i * i for i in range(150000)))"'
 
 
 @dataclass
@@ -86,20 +91,33 @@ def _mock_completion(body: dict[str, Any]) -> ProviderResult:
     max_tokens = int(body.get("max_tokens") or 1)
     prompt_tokens = sum(len(str(m.get("content", ""))) for m in messages if isinstance(m, dict))
     text = f"mock reply to: {str(last)[:200]}"
+    # A provider takes time: this holds a gateway thread like a real call (scale tests).
+    delay = float(os.environ.get("FISHBOWL_MOCK_LATENCY_S") or 0)
+    if delay > 0:
+        time.sleep(delay)
+    message: dict[str, Any] = {"role": "assistant", "content": text}
+    finish = "stop"
+    if body.get("model") == BUSY_MODEL and body.get("tools"):
+        # "mock-busy" never settles: it asks for a (small) shell command every turn, so an
+        # agent keeps calling the model and running tools for as long as the run lasts.
+        message = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{
+                "id": f"call_{uuid.uuid4().hex[:12]}",
+                "type": "function",
+                "function": {"name": "bash", "arguments": json.dumps({"command": BUSY_COMMAND})},
+            }],
+        }  # fmt: skip
+        finish = "tool_calls"
     return ProviderResult(
         status_code=200,
-        latency_ms=0,
+        latency_ms=int(delay * 1000),
         body={
             "id": "mock-completion",
             "object": "chat.completion",
             "model": body.get("model", "mock"),
-            "choices": [
-                {
-                    "index": 0,
-                    "message": {"role": "assistant", "content": text},
-                    "finish_reason": "stop",
-                }
-            ],
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
             "usage": {
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": max_tokens,

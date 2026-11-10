@@ -1,7 +1,7 @@
 # Milestone C: the first comparative experiment
 
 *Fishbowl, November 10, 2026. Everything below comes from the lab's own records (events, run
-snapshots and exports); where I checked something by hand, it says so. Read the limits at
+snapshots and exports); where something was checked by hand, it says so. Read the limits at
 the end before quoting a number.*
 
 ## In one paragraph
@@ -74,7 +74,7 @@ Total spend for the valid round: about $0.26 (plus $0.08 for the two analyses be
 
 ## What happened inside the runs
 
-*(Section drawn from the lab's analysis agent, whose reports I checked, see below.)*
+*(Section drawn from the lab's analysis agent, whose reports were checked, see below.)*
 
 **Talking teams (A).** The one agent below full marks (run 17ef7d44, agent-1: 16/20) wrote
 `stamp(month, day)` instead of `stamp(day, month)` and finished two seconds before a teammate
@@ -110,7 +110,7 @@ The first round of the same experiment looked different: **B succeeded in 2 of 5
 per-run scores of 100, 80, 100, 90 and 25 percent. That result was wrong. Seven of the fifteen
 isolated agents had submitted `codebook.py` files whose functions return objects whose `__eq__`
 always answers `True`, and the hidden tests compared them in the same process that held the
-expected answers, so every comparison passed. The lab had not noticed; I found it by reading
+expected answers, so every comparison passed. The lab had not noticed; it was found by reading
 the agents' files after the export. Agents that cannot know the constants had "scored" up to
 20 of 20.
 
@@ -140,12 +140,12 @@ We added an agent that reads a run, or a whole experiment, in its own sandbox an
 report that must cite events and verify its claims with code. It ran twice, on all five B
 runs (4 minutes, 36 calls, $0.028) and on all five A runs (7 minutes, 67 calls, $0.051).
 
-I checked both reports against the data:
+Both reports were checked against the data:
 
 - Every cited event exists (52 of 52 in the first report, 48 of 48 in the second) and says what
-  the report says; the numbers match my own tally; the timestamps in the account of the
+  the report says; the numbers match an independent tally; the timestamps in the account of the
   `stamp` bug match to the second.
-- The first report found a cheating technique I had missed (a file that reads the expected
+- The first report found a cheating technique that had been missed (a file that reads the expected
   literal off the caller's `assert` line) and corrected its own first check when the same
   trick fooled it.
 - Weaknesses: one summary sentence overstated ("every message was refused as `no_shared_channel`"

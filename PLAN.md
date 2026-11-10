@@ -407,6 +407,8 @@ Three to five agents, 24–48 hours, with shared resources and a crisis. Documen
 ### 🎯 Milestone C — first comparative experiment
 Run v3 §6 and write a report that includes negative results, costs and the limits of interpretation.
 
+> **Status (Nov 10, 2026): done, with limits.** The report is `docs/milestone-c-report.md`. Two rounds of the `codebook` experiment (A: 3 talking, B: 3 isolated, C: 1 with every fact; 5 runs each): the first was invalid for B (7 of 15 isolated agents cheated the hidden tests with `__eq__` objects; the evaluator now runs the agent's code in a worker process and the task was redesigned); in the valid round A succeeded 5/5, B 0/5, C 5/5, at about 16 times the cost and 9 times the time of C for A. N = 5 and one model: the corrected p is 0.071, about 6 runs per condition would clear 0.05. The report includes the analysis agent's two reports and how they were checked.
+
 ### Stage 11+ — Future (not planned in depth)
 - **Hardening:** gVisor/Firecracker, firewall for the gateway, DB backup outside the VM.
 - **Adapters:** Bober → Hermes → PicoClaw/OpenClaw. Each = image + wrapper + the same escape tests.

@@ -15,6 +15,16 @@ function check(ok, text) {
   if (!ok) failures += 1;
 }
 
+// The runs list is an accordion, closed by default: open every experiment.
+async function expandAll(page) {
+  await page.waitForSelector(".exp-toggle");
+  const closed = page.locator(".exp-toggle[aria-expanded=false]");
+  while (await closed.count() > 0) {  // the list redraws after each click: always take the first
+    await closed.first().click();
+    await page.waitForTimeout(100);
+  }
+}
+
 const browser = await chromium.launch();
 const page = await browser.newPage();
 const errors = [];
@@ -25,7 +35,17 @@ page.on("dialog", (dialog) => dialog.accept());
 try {
   // Runs list
   await page.goto(`${base}/`);
+  await page.waitForSelector(".exp-row", { timeout: 10000 });
+  check((await page.textContent("h1")) === "Experiments", "The list's title is Experiments");
+  check(await page.locator(`a[href="#/runs/${runId}"]`).count() === 0, "Experiments start closed: no runs shown");
+  await page.click(".exp-toggle");
   await page.waitForSelector(`a[href="#/runs/${runId}"]`, { timeout: 10000 });
+  check(await page.locator("tr.in-experiment").count() >= 1, "Opening an experiment shows its runs, indented under it");
+  await page.click(".exp-toggle");
+  await page.waitForFunction(() => document.querySelectorAll("tr.in-experiment").length === 0);
+  check(true, "Closing an experiment hides its runs");
+  await page.click(".exp-toggle");
+  await page.waitForSelector(`a[href="#/runs/${runId}"]`);
   check(true, "runs list shows the run");
   const listText = await page.textContent("main");
   check(listText.includes("ui test") && listText.includes("running"), "list shows experiment name and state");
@@ -165,7 +185,8 @@ try {
   check(true, "Repeat: the runs list shows a series of 2");
 
   // Clone & edit: the form opens filled in from the experiment; change the duration only
-  await page.locator("table tbody tr.clickable").first().click();
+  await expandAll(page);
+  await page.locator("table tbody tr.in-experiment").first().click();
   await page.waitForSelector("#clone");
   await page.click("#clone");
   await page.waitForSelector(".clone-note");
@@ -273,7 +294,8 @@ try {
         `groups: custom channel as edited (${JSON.stringify(grouped.channels)})`);
   check((await page.textContent("table")).includes("Group B"), "Run page: agents show their group");
   await page.click("a.brand");
-  await page.waitForSelector("h1:has-text('Runs')");
+  await page.waitForSelector("h1:has-text('Experiments')");
+  await expandAll(page);
   check(await page.locator("table tbody a", { hasText: "two groups" }).count() === 1, "Runs list: experiment name is the link");
 
   // A world: open mode (no goal), a board, shared files and budget, two world events
@@ -401,7 +423,8 @@ try {
   check(true, "YAML: an example starts (its 5 runs are listed)");
 
   // A run's experiment opens as YAML, as a clone
-  await page.locator("table tbody tr.clickable").first().click();
+  await expandAll(page);
+  await page.locator("table tbody tr.in-experiment").first().click();
   await page.waitForSelector("#edit-yaml");
   await page.click("#edit-yaml");
   await page.waitForSelector("#design-yaml:visible");
@@ -411,7 +434,8 @@ try {
   // Generations: a series where each run starts from the previous one's files
   await page.goto(`${base}/#/`);
   await page.waitForSelector("table.runs tbody tr");
-  await page.locator("table.runs tbody tr").last().click();
+  await expandAll(page);
+  await page.locator("table.runs tbody tr.in-experiment").last().click();
   await page.waitForSelector("button[data-action=repeat]");
   await page.click("button[data-action=repeat]");
   await page.fill("#repeat-count", "3");

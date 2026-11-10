@@ -253,3 +253,8 @@ table.runs tr.exp-row td { background: var(--code); border-top: 2px solid var(--
 table.runs .exp-name { font-weight: 600; }
 table.runs td.nowrap { white-space: nowrap; }
 .icon-button.danger, button.icon-button { padding: 0 8px; line-height: 1.4; }
+
+/* Accordion: runs indented under their experiment */
+table.runs tr.in-experiment td.run-cell { padding-left: 34px; }
+table.runs tr.in-experiment td:first-child { border-left: 3px solid var(--line); }
+button.exp-toggle { border: 0; background: none; padding: 0 6px; font-size: 14px; cursor: pointer; color: var(--text); }

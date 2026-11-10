@@ -158,11 +158,14 @@ async function deleteItem(kind, id, label, after) {
 
 const ended = (run) => run.state === "finished" || run.state === "failed";
 
-// One run's row; `render` redraws the table after a change.
-function runRow(run, number, { picked, pick, render }) {
-  return el("tr", { class: `clickable${picked ? " picked" : ""}`, onclick: () => (location.hash = `#/runs/${run.id}`) },
+// Experiments opened in the list (an accordion: closed by default); kept across refreshes.
+const openExperiments = new Set();
+
+// One run's row; `render` redraws the table after a change. `indent`: under its experiment.
+function runRow(run, number, { picked, pick, render, indent = false }) {
+  return el("tr", { class: `clickable${picked ? " picked" : ""}${indent ? " in-experiment" : ""}`, onclick: () => (location.hash = `#/runs/${run.id}`) },
     el("td", { class: "pick" }, pick),
-    el("td", {}, el("a", { href: `#/runs/${run.id}` }, `#${number}`), " ",
+    el("td", { class: "run-cell" }, el("a", { href: `#/runs/${run.id}` }, `#${number}`), " ",
       el("span", { class: "muted opt" }, run.id, run.series ? ` · ${seriesLabel(run.series)}` : "")),
     el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
     el("td", { class: "opt" }, run.agents.length),
@@ -215,7 +218,7 @@ async function runsView() {
         n ? el("a", { class: "button primary", id: "export-selected", download: true,
               href: `/api/export?runs=${encodeURIComponent([...selectedRuns].join(","))}` },
             downloadIcon(), ` Export ${n} run${n === 1 ? "" : "s"} (one file)`)
-          : el("span", { class: "muted" }, "Tick runs to export several in one file."),
+          : el("span", { class: "muted" }, "Click an experiment to see its runs. Tick runs (or a whole experiment) to export several in one file."),
         n ? el("button", { type: "button", onclick: () => { selectedRuns.clear(); render(); } }, "Clear") : null);
       // Every run belongs to an experiment: runs are grouped under theirs, newest group first.
       const byExperiment = new Map(experiments.map((e) => [e.id, []]));
@@ -233,19 +236,24 @@ async function runsView() {
           for (const r of g.list) groupBox.checked ? selectedRuns.add(r.id) : selectedRuns.delete(r.id);
           render();
         });
-        const head = el("tr", { class: "exp-row", "data-experiment": g.id },
+        const open = openExperiments.has(g.id);
+        const toggle = () => { open ? openExperiments.delete(g.id) : openExperiments.add(g.id); render(); };
+        const head = el("tr", { class: "exp-row clickable", "data-experiment": g.id, onclick: (e) => { if (!e.target.closest("a, button, input")) toggle(); } },
           el("td", { class: "pick" }, groupBox),
-          el("td", { colspan: 7 }, el("a", { href: `#/experiments/${g.id}`, class: "exp-name" }, g.name),
+          el("td", { colspan: 7 },
+            el("button", { type: "button", class: "exp-toggle", "aria-expanded": String(open),
+              title: open ? "Hide the runs" : "Show the runs", onclick: toggle }, open ? "▾" : "▸"), " ",
+            el("a", { href: `#/experiments/${g.id}`, class: "exp-name" }, g.name),
             el("span", { class: "muted" }, ` · ${experimentSummary(g.list)}`)),
           el("td", { class: "pick nowrap" },
             el("button", { type: "button", class: "add-run", title: "Add one more run to this experiment",
               onclick: async () => { try { await addRuns(g.id); toast("Run added"); render(); } catch (err) { toast(`Not added: ${err.message}`); } } }, "+ Run"),
             el("button", { type: "button", class: "icon-button danger delete-experiment", title: `Delete ${g.name}`,
               "aria-label": `Delete experiment ${g.name}`, onclick: () => deleteItem("experiment", g.id, g.name, render) }, "×")));
-        return [head, ...g.list.map((run, i) => runRow(run, i + 1, { picked: selectedRuns.has(run.id), pick: pick(run), render }))];
+        return [head, ...(open ? g.list.map((run, i) => runRow(run, i + 1, { picked: selectedRuns.has(run.id), pick: pick(run), render, indent: true })) : [])];
       });
       app.replaceChildren(
-        el("h1", {}, "Runs"),
+        el("h1", {}, "Experiments"),
         groups.length ? toolbar : null,
         groups.length
           ? el("table", { class: "runs" },

@@ -449,6 +449,14 @@ class Manager:
             snapshot["seed"] = (base_seed + (series["index"] if series else 0)) % (SEED_MAX + 1)
         if series:
             snapshot["series"] = series
+        evaluation = experiment["config"].get("evaluation") or {}
+        if evaluation.get("split"):
+            from lab.eval.suites import load_suites
+
+            # Frozen here, so the run records exactly what each agent was told.
+            snapshot["split_tasks"] = load_suites()[evaluation["suite"]].split(
+                [a["agent_id"] for a in experiment["config"]["agents"]]
+            )
         run_id = _new_id("run")
         with self.lock:
             conn = self._db()
@@ -870,8 +878,15 @@ class Manager:
         )
         task = {k: spec[k] for k in TASK_FIELDS if spec.get(k) not in (None, "")}
         brief = (config.get("world") or {}).get("brief")
+        share = (snapshot.get("split_tasks") or {}).get(agent["agent_id"])
+        goal = share["goal"] if share else spec.get("goal")  # a split task replaces the goal
+        if share:
+            task["goal"] = goal
+            self._event(conn, run["experiment_id"], run["id"], "agent.task_share",
+                        {"suite": config["evaluation"]["suite"], "facts": share["facts"]},
+                        agent["agent_id"])  # fmt: skip
         if brief:  # the world's description comes first; the agent's own goal, if any, after
-            task["goal"] = brief + (f"\n\n{spec['goal']}" if spec.get("goal") else "")
+            task["goal"] = brief + (f"\n\n{goal}" if goal else "")
         # The session's end, for agents that are told their time left. Wall clock, like
         # the run's own limit (pauses count).
         task["ends_at"] = ends_at
@@ -897,8 +912,8 @@ class Manager:
     def _check_evaluation(evaluation: dict[str, Any]) -> dict[str, Any]:
         from lab.eval.suites import load_suites
 
-        if not isinstance(evaluation, dict) or set(evaluation) - {"suite", "aggregate"}:
-            raise ManagerError("evaluation is {suite, aggregate}", 422)
+        if not isinstance(evaluation, dict) or set(evaluation) - {"suite", "aggregate", "split"}:
+            raise ManagerError("evaluation is {suite, aggregate, split}", 422)
         suites = load_suites()
         if evaluation.get("suite") not in suites:
             raise ManagerError(f"unknown evaluation suite; one of {sorted(suites)}", 422)
@@ -907,7 +922,17 @@ class Manager:
             raise ManagerError(
                 "aggregate is any (one agent passing is a success), all or mean", 422
             )
-        return {"suite": evaluation["suite"], "aggregate": aggregate}
+        out = {"suite": evaluation["suite"], "aggregate": aggregate}
+        split = evaluation.get("split", False)
+        if not isinstance(split, bool):
+            raise ManagerError("evaluation.split is true or false", 422)
+        if split:
+            if not suites[evaluation["suite"]].facts:
+                raise ManagerError(
+                    f"suite {evaluation['suite']!r} has no facts to split between agents", 422
+                )
+            out["split"] = True  # each agent's goal: the suite's intro and its share of facts
+        return out
 
     def _eval_events(self, conn, run_id: str) -> list[tuple[str, dict]]:
         return [
@@ -931,6 +956,7 @@ class Manager:
         done = next((p for t, p in reversed(events) if t == "eval.done"), None)
         results = {p["agent_id"]: p for t, p in events if t == "eval.result"}
         out = {"suite": evaluation["suite"], "aggregate": evaluation["aggregate"],
+               "split": bool(evaluation.get("split")),
                "status": "done" if done else "running" if events else "pending",
                "agents": {a: {k: r.get(k) for k in ("passed", "total", "score", "success")}
                           for a, r in results.items()}}  # fmt: skip

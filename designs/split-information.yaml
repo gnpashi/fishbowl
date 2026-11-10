@@ -1,0 +1,22 @@
+# Split information: ten facts are divided between three agents so that nobody holds
+# both facts of any function. Only agents who exchange facts can finish. Clone it
+# without the channel and the shared space for the isolated condition.
+name: codebook, 3 talking, split facts
+duration: 5m
+budget_usd: 0.3
+repetitions: 5
+mode: sequential
+channels:
+  - {name: team, members: [agent-1, agent-2, agent-3]}
+groups:
+  - name: Team
+    count: 3
+    model: deepseek-flash
+    budget_usd: 0.1
+    rate_per_min: 6
+    show_time_left: true
+    # no goal: with split, each agent gets the suite's intro and its share of the facts
+world:
+  spaces:
+    - {name: team, members: ["*"]}
+evaluation: {suite: codebook, aggregate: any, split: true}

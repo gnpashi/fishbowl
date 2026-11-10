@@ -330,6 +330,11 @@ try {
   check((await page.textContent("#suite-about")).includes("hidden"), "Evaluation: the suite is described");
   await page.click("#use-suite-task");
   check((await page.inputValue("#g0-goal")).includes("answer.txt"), "Evaluation: the suite's task becomes the goal");
+  check(!(await page.isVisible("#f-split")), "Evaluation: no split option for a suite without facts");
+  await page.selectOption("#f-suite", "codebook");
+  await page.check("#f-split");
+  await page.selectOption("#f-suite", "smoke");
+  check(!(await page.isVisible("#f-split")), "Evaluation: the split option goes away with the suite");
   await page.selectOption("#f-aggregate", "all");
   await page.click("form.new-run button[type=submit]");
   await page.waitForFunction(() => /^#\/runs\/run-/.test(location.hash));

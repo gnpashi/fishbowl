@@ -200,3 +200,45 @@ def test_comparison_endpoint(manager, runner, db_file):
     assert by_name["isolated twin"]["metrics"]["success"]["mean"] == 0.5
     assert by_name["isolated twin"]["metrics"]["success"]["n"] == 2
     assert len(by_name["eval"]["runs"]) == 2 and by_name["eval"]["suite"] == "intervals"
+
+
+def test_split_facts_between_agents(manager, runner, db_file):
+    """With split, each agent's goal is the suite's intro and its share of the facts; no
+    agent holds both facts of a function; the shares are frozen in the run's snapshot."""
+    spec = manager.create_spec("w", {"goal": "ignored when split", "model": "mock-model"})["id"]
+    agents = [{"agent_id": f"agent-{i}", "spec_id": spec} for i in (1, 2, 3)]
+    exp = manager.create_experiment("split", agents, 60, 1.0,
+                                    evaluation={"suite": "codebook", "split": True})  # fmt: skip
+    run = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    goals = {
+        a: runner.containers[(run, a)]["spec"].task["goal"]
+        for a in ("agent-1", "agent-2", "agent-3")
+    }
+    assert "ignored when split" not in "".join(goals.values())
+    assert (
+        "tag(name" in goals["agent-1"] and "A=4" not in goals["agent-1"]
+    )  # the rule, not its digits
+    assert "A=4" in goals["agent-3"] and "tag(name" not in goals["agent-3"]
+    assert all("you hold only" in g for g in goals.values())
+    shares = manager.snapshot(run)["split_tasks"]
+    held = [set(s["facts"]) for s in shares.values()]
+    assert sorted(i for h in held for i in h) == list(range(10))
+    assert not any({k, k + 5} <= h for h in held for k in range(5))
+    conn = connect(db_file)
+    shared = read_events(conn, run_id=run, type="agent.task_share").events
+    conn.close()
+    assert [e.payload["facts"] for e in shared] == [[0, 3, 6, 9], [1, 4, 7], [2, 5, 8]]
+    assert manager.get_run(run)["evaluation"]["split"] is True
+
+    solo = manager.create_experiment("solo", agents[:1], 60, 1.0,
+                                     evaluation={"suite": "codebook", "split": True})  # fmt: skip
+    run = manager.create_run(solo["id"])["id"]
+    manager.tick()
+    goal = runner.containers[(run, "agent-1")]["spec"].task["goal"]
+    assert "A=4" in goal and "tag(name" in goal and "you hold only" not in goal  # one agent: all
+
+    with pytest.raises(ManagerError, match="no facts"):
+        manager.create_experiment(
+            "x", agents, 60, 1.0, evaluation={"suite": "smoke", "split": True}
+        )

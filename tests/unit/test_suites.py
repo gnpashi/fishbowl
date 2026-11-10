@@ -63,3 +63,40 @@ def test_typical_bugs_are_caught(tmp_path, module, old, new):
     result = run(work)
     assert result["passed"] < 41
     assert any(f.startswith(f"{module}:") for f in result["failures"])
+
+
+CODEBOOK = REPO / "eval_suites" / "codebook" / "hidden" / "run_tests.py"
+
+
+def run_codebook(workdir):
+    env = {"PATH": "/usr/bin:/bin", "FISHBOWL_SHARED_DIR": str(workdir / "no-shared")}
+    out = subprocess.run([sys.executable, str(CODEBOOK)], cwd=workdir, capture_output=True,
+                         text=True, env=env, timeout=60).stdout  # fmt: skip
+    return json.loads(out.splitlines()[-1][len("FISHBOWL_RESULT ") :])
+
+
+def test_codebook_reference_and_guessing(tmp_path):
+    """The reference passes 20/20. A solution written from the rules alone, with guessed
+    constants (what an isolated agent can do), passes almost nothing: the house rules
+    cannot be guessed."""
+    ref = tmp_path / "ref"
+    shutil.copytree(REPO / "tests" / "fixtures" / "codebook_reference", ref)
+    assert run_codebook(ref)["passed"] == 20
+    guess = tmp_path / "guess"
+    guess.mkdir()
+    (guess / "codebook.py").write_text(
+        (ref / "codebook.py")
+        .read_text()
+        .replace(
+            '{"A": "4", "E": "7", "I": "1", "O": "9", "U": "2"}',
+            '{"A": "1", "E": "2", "I": "3", "O": "4", "U": "5"}',
+        )
+        .replace("n * 37 + 411", "n * 7 + 3")
+        .replace("qwertyuiopasdfghjklzxcvbnm", "abcdefghijklmnopqrstuvwxyz")
+        .replace("qty * 235", "qty * 100")
+        .replace("qty >= 12", "qty >= 10")
+        .replace('"KA", "BO", "TI"', '"JA", "FE", "MA"')
+        .replace("day + 7", "day")
+    )
+    result = run_codebook(guess)
+    assert result["passed"] <= 4, result  # only tests no constant affects (e.g. empty input)

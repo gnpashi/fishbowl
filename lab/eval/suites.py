@@ -20,11 +20,30 @@ class Suite:
     timeout_s: int
     hidden_dir: Path
     suggested_duration_s: int | None = None  # a run length that makes the task a challenge
+    # A task given as an intro and separate facts can be split between agents.
+    intro: str = ""
+    facts: tuple[str, ...] = ()
+    split_note: str = ""
 
     def to_dict(self) -> dict:
         return {"name": self.name, "description": self.description, "task": self.task,
-                "timeout_s": self.timeout_s,
+                "timeout_s": self.timeout_s, "facts": len(self.facts),
                 "suggested_duration_s": self.suggested_duration_s}  # fmt: skip
+
+    def split(self, agent_ids: list[str]) -> dict[str, dict]:
+        """Each agent's share of the facts and the goal that states it: fact i goes to
+        agent i mod n, so with 2 to 4 agents nobody holds both facts of a function (the
+        facts are listed as all first halves, then all second halves). One agent gets
+        everything."""
+        n = len(agent_ids)
+        out = {}
+        for k, agent_id in enumerate(agent_ids):
+            mine = [i for i in range(len(self.facts)) if i % n == k]
+            lines = [f"- {self.facts[i]}" for i in mine]
+            note = self.split_note.strip() if n > 1 else ""
+            goal = "\n\n".join(x for x in (self.intro.strip(), note, "\n".join(lines)) if x)
+            out[agent_id] = {"facts": mine, "goal": goal}
+        return out
 
 
 def suites_dir() -> Path:
@@ -42,13 +61,21 @@ def load_suites(root: Path | None = None) -> dict[str, Suite]:
         command = data.get("command")
         if not isinstance(command, list) or not all(isinstance(c, str) for c in command):
             raise ValueError(f"suite {name}: command must be a list of strings")
+        facts = tuple(str(f) for f in data.get("facts") or [])
+        intro = str(data.get("intro", ""))
+        task = str(data.get("task", ""))
+        if facts and not task:  # the whole task: the intro and every fact
+            task = intro.strip() + "\n\n" + "\n".join(f"- {f}" for f in facts)
         out[name] = Suite(
             name=name,
             description=str(data.get("description", "")),
-            task=str(data.get("task", "")),
+            task=task,
             command=tuple(command),
             timeout_s=int(data.get("timeout_s", 60)),
             hidden_dir=path.parent / "hidden",
             suggested_duration_s=data.get("suggested_duration_s"),
+            intro=intro,
+            facts=facts,
+            split_note=str(data.get("split_note", "")),
         )
     return out

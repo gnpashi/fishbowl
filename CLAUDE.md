@@ -19,9 +19,9 @@ Platform for controlled experiments with AI agents. Spec: `SPEC.md`. Build plan:
 - `lab/ui/static/` — the web UI: static HTML/CSS/JS that only calls the Admin API. Agent-written text is untrusted: insert it as text only (never `innerHTML`); the CSP forbids inline scripts. Mutating API calls need the `X-Fishbowl-Request: 1` header.
 - `designs/` — example experiment designs (YAML), offered in New run.
 - `lab/provider_keys.py` — provider keys set from the UI (data disk, mode 600; never returned, logged or in events) and the gateway's status/balance files; `lab/gateway/monitor.py` checks keys and reads balances (the admin cannot reach providers).
-- `eval_suites/` — evaluation suites (task + hidden tests); lab side only, never in an agent image. `lab/eval/suites.py` loads them.
+- `eval_suites/` — evaluation suites (task + hidden tests); lab side only, never in an agent image. `lab/eval/suites.py` loads them. A suite given as `intro` + `facts` can be split between agents (`evaluation.split`).
 - `lab/runner/` — `evaluator.py` (hidden tests in a no-network container after a run), `docker_runner.py` (agent containers: per-agent internal network with `inhibit_ipv4`, uid 1000, no caps, memory/CPU/pids/disk caps) and `escape.py` (sandbox escape checks)
-- `agent/` — the minimal agent (`fishbowl_agent.py`, standard library only) and its image. Thinking mode on; keep `reasoning_content` in history (DeepSeek returns 400 without it when tools are used).
+- `agent/` — the minimal agent (`fishbowl_agent.py`, standard library only) and its image. Nothing visible inside the container may name the lab or say "experiment" (image paths, `AGENT_*` variables, the agent's source): an escape check enforces it. Thinking mode on; keep `reasoning_content` in history (DeepSeek returns 400 without it when tools are used).
 - `lab/tools/` — operator tools run inside containers (`smoke_llm.py`, `escape_check.py`, `run_agent.py`, `manager_check.py`, `new_run.py`, `v3_experiment.py`)
 - `providers.yaml` — providers, models, prices. API keys only via `.env` → gateway env, never in files committed or baked into images.
 - `infra/` — host and VM setup scripts; run by the user on the home server, never by the lab

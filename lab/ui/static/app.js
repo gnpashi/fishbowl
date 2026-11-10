@@ -888,7 +888,8 @@ async function newRunView(options = {}) {
   }
 
   // Hidden tests run after each run on each agent's work (its files and the shared ones).
-  const evaluation = { suite: d.evaluation ? d.evaluation.suite : "", aggregate: d.evaluation ? d.evaluation.aggregate : "any" };
+  const evaluation = { suite: d.evaluation ? d.evaluation.suite : "", aggregate: d.evaluation ? d.evaluation.aggregate : "any",
+                       split: !!(d.evaluation && d.evaluation.split) };
   function evaluationSection() {
     const about = el("p", { class: "muted", id: "suite-about" });
     const useTask = el("button", { type: "button", id: "use-suite-task", onclick: () => {
@@ -903,7 +904,16 @@ async function newRunView(options = {}) {
       about.textContent = suite ? `${suite.description} The tests are hidden from the agents.` : "No evaluation: nothing is tested after the run.";
       useTask.hidden = !suite;
       aggregate.disabled = !suite;
+      const canSplit = !!(suite && suite.facts);
+      splitLabel.hidden = !canSplit;
+      if (!canSplit) { evaluation.split = false; splitBox.checked = false; }
     };
+    // A suite given as separate facts can hand each agent only some of them.
+    const splitBox = el("input", { type: "checkbox", id: "f-split", checked: evaluation.split });
+    splitBox.addEventListener("change", () => { evaluation.split = splitBox.checked; });
+    const splitLabel = el("label", { class: "check" }, splitBox,
+      " Split the task's facts between the agents",
+      el("span", { class: "hint" }, " (each agent gets only its share, in place of the goal; nobody can finish alone)"));
     const pick = el("select", { id: "f-suite", "aria-label": "Evaluation suite" },
       el("option", { value: "" }, "None"), suites.map((x) => el("option", { value: x.name, selected: x.name === evaluation.suite }, x.name)));
     pick.addEventListener("change", () => { evaluation.suite = pick.value; show(); });
@@ -912,7 +922,7 @@ async function newRunView(options = {}) {
         .map(([v, l]) => el("option", { value: v, selected: v === evaluation.aggregate }, l)));
     aggregate.addEventListener("change", () => { evaluation.aggregate = aggregate.value; });
     show();
-    return el("div", {}, el("div", { class: "row" }, el("div", {}, pick), el("div", {}, aggregate)), about, useTask);
+    return el("div", {}, el("div", { class: "row" }, el("div", {}, pick), el("div", {}, aggregate)), about, splitLabel, useTask);
   }
 
   const status = el("span", { class: "muted" });
@@ -998,7 +1008,8 @@ async function newRunView(options = {}) {
                  ...(worldUi.board() ? [{ name: "board", members: ["*"] }] : [])],
       groups: designGroups,
       ...(Object.keys(world).length ? { world } : {}),
-      ...(evaluation.suite ? { evaluation: { suite: evaluation.suite, aggregate: evaluation.aggregate } } : {}),
+      ...(evaluation.suite ? { evaluation: { suite: evaluation.suite, aggregate: evaluation.aggregate,
+                                           ...(evaluation.split ? { split: true } : {}) } } : {}),
       ...(d.cloned_from ? { cloned_from: d.cloned_from } : {}),
     };
   }
@@ -1534,7 +1545,7 @@ async function runView(runId) {
     const ev = state.run.evaluation;
     const evalBox = ev ? el("div", { class: "evaluation" },
       el("h2", {}, "Evaluation"),
-      el("p", {}, `Suite ${ev.suite} (hidden tests). `, evalBadge(ev),
+      el("p", {}, `Suite ${ev.suite} (hidden tests${ev.split ? "; its facts were split between the agents" : ""}). `, evalBadge(ev),
         ev.status === "done" ? ` · the run ${ev.aggregate === "mean" ? "scores the agents' mean" : ev.aggregate === "all" ? "needs every agent to pass" : "succeeds if any agent passes"}` : ""),
       Object.keys(ev.agents).length
         ? el("table", {}, el("thead", {}, el("tr", {}, ["Agent", "Tests passed", "Score"].map((h) => el("th", {}, h)))),

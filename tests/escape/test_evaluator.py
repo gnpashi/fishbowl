@@ -139,3 +139,11 @@ def test_toolkit_suite_in_the_evaluator(client, tmp_path):
     theirs = {f"team/{k}": v.encode() for k, v in files.items() if k not in mine}
     split = run(client, suite, workspace(tmp_path, mine), theirs)
     assert split["passed"] == 41
+
+
+def test_codebook_suite_in_the_evaluator(client, tmp_path):
+    reference = (REPO / "tests" / "fixtures" / "codebook_reference" / "codebook.py").read_text()
+    suite = load_suites()["codebook"]
+    assert run(client, suite, workspace(tmp_path, {"codebook.py": reference}))["passed"] == 20
+    assert run(client, suite, None, {"team/codebook.py": reference.encode()})["passed"] == 20
+    assert run(client, suite, workspace(tmp_path, {"other.py": "x = 1"}))["passed"] == 0

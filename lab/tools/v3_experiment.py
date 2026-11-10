@@ -14,9 +14,12 @@ calls and messages, as mean ± sd and N. A and B differ only in communication (a
 and a shared space); B and C in the number of agents with the budget held constant
 (SPEC v3 §6). Every agent is told how much time is left.
 
-The default suite is `toolkit` (five modules, 41 tests), run for the suite's suggested
-time: the first run, on `intervals` with 10 minutes, was a ceiling (every run of every
-condition succeeded within 90 s), so it could not tell the conditions apart.
+The default suite is `codebook`, with its ten facts split between the agents of each
+run (nobody holds both facts of a function; the one agent of C holds them all). The
+earlier runs, on `intervals` and `toolkit` with the whole task given to everyone, were
+ceilings: every run of every condition scored full marks, so nothing could be told
+apart. With split facts, isolated agents (B) cannot finish by construction, C shows what
+one agent does with everything, and A's score measures what communication carries.
 
 --model mock-model runs the whole pipeline at no cost (the mock writes no solution, so
 every evaluation fails: that is the expected result of a dry run).
@@ -37,7 +40,12 @@ API = "http://127.0.0.1:8000"
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--suite", default="toolkit")
+    parser.add_argument("--suite", default="codebook")
+    parser.add_argument(
+        "--no-split",
+        action="store_true",
+        help="give every agent the whole task even if the suite has facts",
+    )
     parser.add_argument("--repetitions", type=int, default=5)
     parser.add_argument("--model", default="deepseek-flash")
     parser.add_argument("--budget", type=float, default=0.30, help="USD per run (all its agents)")
@@ -67,6 +75,7 @@ def main() -> int:
     if args.suite not in suites:
         raise SystemExit(f"unknown suite {args.suite!r}; available: {sorted(suites)}")
     task = suites[args.suite]["task"]
+    split = bool(suites[args.suite].get("facts")) and not args.no_split
     duration = args.duration or suites[args.suite].get("suggested_duration_s") or 600
     print(f"suite {args.suite}, {duration} s per run, ${args.budget} per run", flush=True)
 
@@ -91,7 +100,8 @@ def main() -> int:
             "name": f"{args.name} {args.suite} {label}",
             "agents": [{"agent_id": a, "spec_id": s} for a, s in agents],
             "duration_s": duration, "budget_usd": args.budget, "channels": channels,
-            "evaluation": {"suite": args.suite, "aggregate": "any"},
+            "evaluation": {"suite": args.suite, "aggregate": "any",
+                           **({"split": True} if split else {})},
             **({"world": world} if world else {}),
         })  # fmt: skip
         experiments.append(exp)

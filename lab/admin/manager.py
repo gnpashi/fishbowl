@@ -227,6 +227,7 @@ class Manager:
         cloned_from: str | None = None,
         world: dict[str, Any] | None = None,
         evaluation: dict[str, Any] | None = None,
+        analysis: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`channels`: [{"name", "members": [agent ids]}]. No channels = isolated agents.
         `dm_policy`: "shared_channel" (direct messages between agents sharing a channel)
@@ -306,6 +307,8 @@ class Manager:
             config["evaluation"] = self._check_evaluation(evaluation)
         if cloned_from:
             config["cloned_from"] = cloned_from
+        if analysis:  # set only by create_analysis
+            config["analysis"] = analysis
         conn = self._db()
         try:
             conn.execute(
@@ -541,6 +544,7 @@ class Manager:
             "experiment_name": snap["experiment"]["name"],
             "seed": snap.get("seed"),
             "series": snap.get("series"),
+            "analysis_of": (snap["experiment"]["config"].get("analysis") or {}).get("of"),
             "state": row["state"],
             "end_reason": row["end_reason"],
             "created_at": row["created_at"],
@@ -1005,6 +1009,8 @@ class Manager:
         if snapshot.get("seed") is not None:
             task["seed"] = snapshot["seed"]  # for any randomness of the agent's own
         inputs: tuple[tuple[str, str], ...] = ()
+        if config.get("analysis"):  # the studied run's export, unpacked at /workspace/run
+            inputs = (("/", config["analysis"]["input"]),)
         inherited = getattr(self, "_inherited", {}).get(run["id"])
         if inherited is not None:  # a later generation: start from what was left
             task["goal"] = f"{task.get('goal', '')}\n\n{INHERIT_NOTE}".strip()
@@ -1025,6 +1031,102 @@ class Manager:
             )
         )
         self._set_agent(conn, run["id"], agent["agent_id"], state="running")
+
+    # --- analysis agents -----------------------------------------------------------------
+
+    def create_analysis(
+        self,
+        run_id: str,
+        question: str | None = None,
+        model: str | None = None,
+        budget_usd: float | None = None,
+        duration_s: int | None = None,
+    ) -> dict[str, Any]:
+        """Queue an analysis agent for an ended run: a run of its own, with one agent
+        that gets a copy of the run's export and writes a report (lab.admin.analysis)."""
+        from lab.admin import analysis
+        from lab.gateway.config import load_providers
+
+        source = self.get_run(run_id)
+        if source["state"] not in ("finished", "failed"):
+            raise ManagerError("a run can be analysed once it has ended", 409)
+        if source.get("analysis_of"):
+            raise ManagerError("this run is itself an analysis", 422)
+        model = model or analysis.DEFAULTS["model"]
+        if model not in load_providers().models:
+            raise ManagerError(f"unknown model {model!r}", 422)
+        budget_usd = analysis.DEFAULTS["budget_usd"] if budget_usd is None else budget_usd
+        duration_s = analysis.DEFAULTS["duration_s"] if duration_s is None else duration_s
+        if not 0 < budget_usd <= 5 or not 60 <= duration_s <= 7200:
+            raise ManagerError("budget_usd must be in (0, 5] and duration_s 60-7200", 422)
+        question = (question or "").strip()[:2000] or None
+        artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
+        path = artifacts_root / "analysis-inputs" / f"{_new_id('input')}.tar"
+        try:
+            size = analysis.build_input(path, source, self.snapshot(run_id), artifacts_root)
+        except ValueError as exc:
+            raise ManagerError(str(exc), 422) from exc
+        spec = self.create_spec(analysis.ANALYST_ID, {
+            "goal": analysis.goal(question), "model": model, "budget_usd": budget_usd,
+            "max_tokens": 8192, "max_steps": 200, "rate_per_min": 10,
+            "show_time_left": True, "allow_finish": True,
+        })  # fmt: skip
+        experiment = self.create_experiment(
+            f"analysis of {source['experiment_name']} ({run_id})",
+            [{"agent_id": analysis.ANALYST_ID, "spec_id": spec["id"]}],
+            duration_s,
+            budget_usd,
+            analysis={
+                "of": run_id,
+                "question": question,
+                "input": str(path),
+                "input_bytes": size,
+            },  # fmt: skip
+        )
+        return self.create_run(experiment["id"])
+
+    def list_analyses(self, run_id: str) -> list[dict[str, Any]]:
+        """The analyses of a run, newest first: state, cost, the report (once the agent's
+        workspace is collected) and the lab's check of its citations."""
+        from lab.admin import analysis
+
+        self.get_run(run_id)  # must exist
+        conn = self._db()
+        try:
+            rows = conn.execute(
+                "SELECT r.id, e.config FROM runs r JOIN experiments e ON e.id = r.experiment_id"
+                " WHERE json_extract(e.config, '$.analysis.of') = ? ORDER BY r.created_at DESC",
+                (run_id,),
+            ).fetchall()
+            out = []
+            for row in rows:
+                config = json.loads(row["config"])
+                run = self.get_run(row["id"])
+                report = analysis.read_report(
+                    self._workspaces(conn, row["id"]).get(analysis.ANALYST_ID)
+                )
+                citations = None
+                if report is not None:
+                    cited = analysis.check_citations(report, set())["cited"]
+                    known = set()
+                    for i in range(0, len(cited), 500):
+                        chunk = cited[i : i + 500]
+                        known |= {r[0] for r in conn.execute(
+                            f"SELECT id FROM events WHERE run_id = ? AND id IN"
+                            f" ({','.join('?' * len(chunk))})", (run_id, *chunk))}  # fmt: skip
+                    citations = analysis.check_citations(report, known)
+                specs = json.loads(self._run_row(row["id"])["snapshot"])["specs"]
+                spec = next(iter(specs.values()))
+                out.append({
+                    "run_id": row["id"], "state": run["state"], "end_reason": run["end_reason"],
+                    "created_at": run["created_at"], "ended_at": run["ended_at"],
+                    "question": config["analysis"].get("question"),
+                    "model": spec["config"]["model"],
+                    "budget": run["budget"], "report": report, "citations": citations,
+                })  # fmt: skip
+        finally:
+            conn.close()
+        return out
 
     # --- evaluation (stage 10) ---------------------------------------------------------
 

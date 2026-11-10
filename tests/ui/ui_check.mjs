@@ -89,6 +89,11 @@ try {
   check((await page.textContent("button:has-text('Notes')")).includes("(1)"), "Notes: a note on an event is saved");
   await page.click("button:has-text('Notes')");
   check((await page.textContent(".notes")).includes("C tries to reach zed"), "Notes tab lists it");
+  await page.click(".tabs button:has-text('Analysis')");
+  await page.waitForSelector("#analysis-start");
+  check(await page.isDisabled("#analysis-start"), "Analysis: cannot start before the run has ended");
+  await page.waitForSelector("#analysis-model option", { state: "attached" });
+  check((await page.textContent(".analyses")).includes("No analyses yet"), "Analysis tab: empty at first");
   await page.click("button:has-text('Search')");
   await page.fill("#search-q", "team, look");
   await page.click("#search-go");

@@ -1409,11 +1409,13 @@ async function runView(runId) {
        ["files", "Files"],
        ["events", `Events (${state.events.length})`],
        ["search", "Search"],
-       ["notes", `Notes (${(state.notes || []).length})`]].map(([key, label]) =>
+       ["notes", `Notes (${(state.notes || []).length})`],
+       ["analysis", state.analyses && state.analyses.length ? `Analysis (${state.analyses.length})` : "Analysis"]].map(([key, label]) =>
         el("button", { type: "button", class: state.tab === key ? "active" : "",
                        onclick: () => { state.tab = key; renderBody(); } }, label)));
     const view = { summary: summaryView, timeline: timelineView, conversation, messages: messagesView,
-                   files: filesView, events: eventsTable, search: searchView, notes: notesView }[state.tab] || conversation;
+                   files: filesView, events: eventsTable, search: searchView, notes: notesView,
+                   analysis: analysisView }[state.tab] || conversation;
     body.replaceChildren(tabs, view());
     if (state.tab === "events" && state.focus) {
       const row = body.querySelector(`tr[data-event-id="${state.focus}"]`);
@@ -1625,6 +1627,82 @@ async function runView(runId) {
         : el("div", { class: "muted" }, "No notes yet."),
       text,
       el("button", { type: "button", id: "note-save", class: "primary", onclick: () => text.value.trim() && saveNote(text.value.trim()) }, "Add note"));
+  }
+
+  // Analysis: an agent that studies this run (after it ended) in a run of its own and
+  // writes a report citing events; the lab checks that every cited event exists here.
+  async function loadAnalyses() {
+    try { state.analyses = await api(`/api/runs/${runId}/analyses`); } catch { state.analyses = []; }
+    state.analysesAt = Date.now();
+    if (state.tab === "analysis") renderBody();
+  }
+
+  // The report as text, with each [event N] a link to the event (never as HTML).
+  function reportText(text, citations) {
+    const unknown = new Set((citations && citations.unknown) || []);
+    const out = el("div", { class: "analysis-report" });
+    let last = 0;
+    for (const m of text.matchAll(/\[event\s+#?(\d+)\]/gi)) {
+      out.append(document.createTextNode(text.slice(last, m.index)));
+      const id = Number(m[1]);
+      out.append(unknown.has(id)
+        ? el("span", { class: "eval-bad", title: "No such event in this run" }, `${m[0]} (no such event)`)
+        : el("a", { href: "#", class: "cite", onclick: (ev) => { ev.preventDefault(); showEvent(id); } }, m[0]));
+      last = m.index + m[0].length;
+    }
+    out.append(document.createTextNode(text.slice(last)));
+    return out;
+  }
+
+  function analysisView() {
+    if (!state.analysesAt || Date.now() - state.analysesAt > 10000) {
+      state.analysesAt = Date.now();
+      loadAnalyses();
+    }
+    const run = state.run;
+    if (run && run.analysis_of) {
+      return el("div", {}, el("p", {}, "This run is an analysis of ",
+        el("a", { href: `#/runs/${run.analysis_of}` }, run.analysis_of), ". Its report is shown there."));
+    }
+    const ended = run && (run.state === "finished" || run.state === "failed");
+    const question = el("textarea", { id: "analysis-question", placeholder: "Optional: a question to answer first, e.g. why did agent-2 stop sending messages?" });
+    const model = el("select", { id: "analysis-model" });
+    api("/api/models").then((models) => model.replaceChildren(...models.map((m) =>
+      el("option", { value: m.name, ...(m.name === "deepseek-flash" ? { selected: true } : {}) },
+        `${m.name} ($${m.price_in_per_m}/$${m.price_out_per_m} per M)`)))).catch(() => {});
+    const budget = el("input", { id: "analysis-budget", type: "number", min: "0.01", max: "5", step: "0.01", value: "0.10" });
+    const minutes = el("input", { id: "analysis-minutes", type: "number", min: "1", max: "120", step: "1", value: "15" });
+    const start = el("button", { type: "button", class: "primary", id: "analysis-start", disabled: !ended, onclick: async () => {
+      start.disabled = true;
+      try {
+        await api(`/api/runs/${runId}/analyses`, { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: question.value.trim() || null, model: model.value || null,
+            budget_usd: Number(budget.value), duration_s: Math.round(Number(minutes.value) * 60) }) });
+        toast("Analysis queued");
+        await loadAnalyses();
+      } catch (err) { toast(`Not started: ${err.message}`); start.disabled = false; }
+    } }, "Start analysis");
+    const items = (state.analyses || []).map((a) => {
+      const spent = a.budget ? ` · ${usd(a.budget.spent_usd)} of ${usd(a.budget.budget_usd)}` : "";
+      const cited = a.citations ? (a.citations.unknown.length
+        ? el("span", { class: "eval-bad" }, `${a.citations.unknown.length} of ${a.citations.cited.length} cited events do not exist in this run`)
+        : el("span", { class: "eval-ok" }, `all ${a.citations.cited.length} cited events exist`)) : null;
+      return el("div", { class: "card analysis" },
+        el("div", { class: "head" }, el("a", { href: `#/runs/${a.run_id}` }, a.run_id),
+          el("span", { class: "muted" }, ` ${a.state}${a.end_reason ? ` (${a.end_reason})` : ""} · ${a.model}${spent}`)),
+        a.question ? el("div", { class: "muted" }, `Question: ${a.question}`) : null,
+        cited,
+        a.report !== null ? reportText(a.report, a.citations)
+          : el("div", { class: "muted" }, ended && (a.state === "finished" || a.state === "failed")
+            ? "No report: the agent did not write report.md." : "Working… the report appears when its run ends."));
+    });
+    return el("div", { class: "analyses" },
+      el("p", { class: "muted" }, "An analysis agent gets a copy of this run's export (events, files, snapshot) in a sandbox of its own, after the run has ended, so the run's agents never see it. It must check its claims with code and cite events as [event N]; the lab checks that each cited event exists, not that the claim is right. Its own cost is a run of its own, not this run's."),
+      el("div", { class: "analysis-form" },
+        el("label", {}, "Question ", question),
+        el("label", {}, "Model ", model), el("label", {}, "Budget (USD) ", budget), el("label", {}, "Minutes ", minutes),
+        start, ended ? null : el("span", { class: "muted" }, " (once the run has ended)")),
+      items.length ? items : el("div", { class: "muted" }, "No analyses yet."));
   }
 
   // Summary: counts computed by the API from the events alone (no model involved).

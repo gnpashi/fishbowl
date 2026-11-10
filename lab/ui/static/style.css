@@ -236,3 +236,14 @@ textarea.yaml { width: 100%; min-height: 420px; font: 13px/1.5 ui-monospace, mon
   form.new-run .channel input.channel-name { flex: 1; }
   .finish-cards { grid-template-columns: 1fr; }
 }
+
+/* Analysis agent: the form and its reports */
+.analysis-form { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: flex-end; margin: 10px 0 16px; }
+.analysis-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.analysis-form label:first-child { flex-basis: 100%; }
+.analysis-form textarea { width: 100%; min-height: 50px; font: inherit; padding: 6px; }
+.analysis-form input[type=number] { width: 7em; }
+.card.analysis { margin-bottom: 12px; }
+.analysis-report { white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.5; margin-top: 8px;
+  max-height: 70vh; overflow: auto; }
+.analysis-report .cite { white-space: nowrap; }

@@ -591,6 +591,26 @@ def evaluate_run(run_id: str, manager: Mgr) -> dict[str, Any]:
     return _call(manager.evaluate_run, run_id)
 
 
+class AnalysisIn(BaseModel):
+    question: str | None = Field(default=None, max_length=2000)
+    model: str | None = None
+    budget_usd: float | None = None
+    duration_s: int | None = None
+
+
+@app.post("/api/runs/{run_id}/analyses", status_code=201)
+def create_analysis(run_id: str, body: AnalysisIn, manager: Mgr) -> dict[str, Any]:
+    """Start an analysis agent on an ended run: a run of its own whose one agent gets a
+    copy of this run's export and writes a report citing events (lab.admin.analysis)."""
+    return _call(manager.create_analysis, run_id, **body.model_dump())
+
+
+@app.get("/api/runs/{run_id}/analyses")
+def list_analyses(run_id: str, manager: Mgr) -> list[dict[str, Any]]:
+    """A run's analyses, newest first, each with its report and the citation check."""
+    return _call(manager.list_analyses, run_id)
+
+
 @app.get("/api/comparison")
 def comparison(manager: Mgr, experiments: str = "", tests: bool = False):
     """Experiments side by side: each one's finished runs and the mean, standard
@@ -605,7 +625,8 @@ def comparison(manager: Mgr, experiments: str = "", tests: bool = False):
         chosen = [_call(manager.get_experiment, e) for e in experiments.split(",") if e]
     else:
         with_runs = {r["experiment_id"] for r in all_runs if r["state"] == "finished"}
-        chosen = [e for e in manager.list_experiments() if e["id"] in with_runs]
+        chosen = [e for e in manager.list_experiments()
+                  if e["id"] in with_runs and not e["config"].get("analysis")]  # fmt: skip
     rows = compare_experiments(
         chosen,
         lambda exp_id: [r for r in all_runs if r["experiment_id"] == exp_id],

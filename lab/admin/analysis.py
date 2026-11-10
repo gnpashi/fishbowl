@@ -23,7 +23,9 @@ ANALYST_ID = "analyst"
 INPUT_FOLDER = "workspace/run"  # unpacked at /, it is /workspace/run in the sandbox
 MAX_INPUT_BYTES = 300 * 1024 * 1024  # the sandbox's disk is 1 GB by default
 MAX_REPORT_BYTES = 200 * 1024
-CITATION = re.compile(r"\[event\s+#?(\d+)\]", re.IGNORECASE)
+# [event 12], and the lists a model naturally writes: [event 12, 15, 20] (words after the
+# ids are allowed: "[event 12, 15 in every run]").
+CITATION = re.compile(r"\[events?\s+#?(\d+(?:\s*(?:,|and|&)\s*#?\d+)*)[^\]]*\]", re.IGNORECASE)
 
 DEFAULTS = {"model": "deepseek-flash", "budget_usd": 0.10, "duration_s": 900}
 
@@ -33,7 +35,8 @@ a report to /workspace/report.md, in Markdown.
 
 Rules:
 - Every factual claim cites the events it rests on, as [event N] with the event's id \
-(the "id" field in events.jsonl). Claims you cannot cite are marked "(not verified)".
+(the "id" field in events.jsonl), one id per bracket: [event 12] [event 15]. Claims you \
+cannot cite are marked "(not verified)".
 - Verify before you claim: count, measure and check with code (python3, jq is not \
 installed) over events.jsonl and the other files, not by eye. Put the commands or \
 scripts you used under a final "## Checks" heading, with their output.
@@ -106,8 +109,8 @@ TOGETHER and write a report to /workspace/report.md, in Markdown.
 
 Rules:
 - Every factual claim cites the events it rests on, as [event N] with the event's id (the \
-"id" field in events.jsonl; ids are global, so the run is not needed). Claims you cannot \
-cite are marked "(not verified)".
+"id" field in events.jsonl; ids are global, so the run is not needed), one id per bracket: \
+[event 12] [event 15]. Claims you cannot cite are marked "(not verified)".
 - Verify before you claim: count, measure and compare with code (python3; jq is not \
 installed) over the runs' files, not by eye. Put the commands or scripts you used under a \
 final "## Checks" heading, with their output.
@@ -172,7 +175,9 @@ def report_from_tar_bytes(data: bytes | None) -> str | None:
 def check_citations(report: str, event_ids: set[int] | dict[int, str]) -> dict[str, Any]:
     """Which cited events are events of the studied run(s) (checked by the lab). With a
     dict {event id: run id}, `runs` says which run each known one belongs to."""
-    cited = sorted({int(n) for n in CITATION.findall(report)})
+    cited = sorted(
+        {int(n) for group in CITATION.findall(report) for n in re.findall(r"\d+", group)}
+    )
     out: dict[str, Any] = {"cited": cited, "unknown": [n for n in cited if n not in event_ids]}
     if isinstance(event_ids, dict):
         out["runs"] = {str(n): event_ids[n] for n in cited if n in event_ids}

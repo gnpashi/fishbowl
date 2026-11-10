@@ -113,6 +113,7 @@ def _seed_analysis(manager, db_file, run):
     report = (
         f"# Report\n\n## Findings\n\n- The agent finished [event {cited}].\n"
         "- A made-up [event 999999].\n"
+        f"- Both in a list: [event {cited}, 999999 in the runs].\n"
         "- It says **bold** and *slanted* and `code`.\n\n```\nraw <b>text</b>\n```\n\n"
         "| agent | calls |\n|---|---|\n| a | 3 |\n\n"
         "<script>window.__owned = true</script> [a link](http://example.com/x)\n"

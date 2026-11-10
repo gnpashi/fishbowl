@@ -26,7 +26,7 @@ try {
   check((await page.textContent(".tabs button.active")).trim() === "Report", "Analysis run: opens on the Report tab");
   check((await page.textContent("#report-tab")).includes("the agent is still working"), "Analysis run: says the report is live");
   check(await page.locator(".analysis-report h3", { hasText: "Findings" }).count() === 1, "Report: headings are rendered");
-  check(await page.locator(".analysis-report li").count() === 3, "Report: list items are rendered");
+  check(await page.locator(".analysis-report li").count() === 4, "Report: list items are rendered");
   check(await page.locator(".analysis-report strong", { hasText: "bold" }).count() === 1
         && await page.locator(".analysis-report em", { hasText: "slanted" }).count() === 1
         && await page.locator(".analysis-report li code", { hasText: "code" }).count() === 1, "Report: bold, italic and code are rendered");
@@ -37,8 +37,12 @@ try {
         && (await page.textContent(".analysis-report")).includes("<script>window.__owned = true</script>"), "Report: a script in it stays text");
   check(await page.locator(".analysis-report a[href^='http']").count() === 0
         && (await page.textContent(".analysis-report")).includes("(http://example.com/x)"), "Report: a link is plain text, never an anchor");
-  check(await page.locator(".analysis-report a.cite").count() === 1
-        && (await page.textContent(".analysis-report .eval-bad")).includes("(no such event)"), "Report: a real citation is a link, an invented one is marked");
+  check(await page.locator(".analysis-report a.cite").count() === 2
+        && await page.locator(".analysis-report .eval-bad").count() === 2
+        && (await page.textContent(".analysis-report .eval-bad")).includes("(no such event)"),
+        "Report: a real citation is a link, an invented one is marked, also inside a list [event 1, 2]");
+  check((await page.textContent(".analysis-report")).includes("in the runs]") === false
+        && (await page.textContent(".analysis-report")).includes(" in the runs"), "Report: words after the ids in a citation list are kept");
   check((await page.textContent("#report-tab")).includes("1 of 2 cited events do not exist"), "Report: the lab's citation check is shown");
   check(await page.getAttribute("#report-tab a[href$='/report.md']", "href") === `/api/runs/${process.env.ANALYSIS_RUN_ID}/report.md`, "Report: a link to the plain Markdown");
   check(await page.locator(".tabs button", { hasText: /^Analysis/ }).count() === 0, "Analysis run: no Analysis tab of its own");

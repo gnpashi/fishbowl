@@ -98,6 +98,34 @@ def test_analysis_limits(lab, db_file):
         manager.create_analysis(run, model="mock-model", budget_usd=50)
 
 
+def test_citations_written_as_lists_are_all_checked():
+    """A model writes [event 1, 2, 3]: the first analysis of a whole experiment cited 52
+    events and only 6 were recognised, because the other 46 were in lists."""
+    report = (
+        "Five runs [event 18718, 19126, 19582]. The split [event 18316, 18319, 18325 in one run, "
+        "and the same triple in every run]. Same list [event 18695, 18711, 18717 and the same "
+        "list in every run]. Both words [events 7 and 8]. One [event 5], again [event 5]. "
+        "Not events: [see section 3, 4] and [run 99]."
+    )
+    found = analysis.check_citations(report, {5, 7, 8, 18316})
+    assert found["cited"] == [
+        5,
+        7,
+        8,
+        18316,
+        18319,
+        18325,
+        18695,
+        18711,
+        18717,
+        18718,
+        19126,
+        19582,
+    ]
+    assert found["unknown"] == [n for n in found["cited"] if n not in {5, 7, 8, 18316}]
+    assert 3 not in found["cited"] and 99 not in found["cited"]  # numbers outside [event ...]
+
+
 def test_report_reading():
     assert analysis.read_report(None) is None
     assert analysis.check_citations("see [Event 12] and [event #3], [event 12]", {12}) == {

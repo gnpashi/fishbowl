@@ -276,7 +276,8 @@ async function runsView() {
 // each [event N] becomes whatever opts.cite(id) returns.
 function renderMarkdown(text, opts = {}) {
   const cite = opts.cite || ((id) => document.createTextNode(`[event ${id}]`));
-  const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(\[event\s+#?\d+\])|(\[[^\]\n]+\]\([^)\n]+\))|(\*[^*\s][^*\n]*\*)/gi;
+  const LIST = "#?\\d+(?:\\s*(?:,|and|&)\\s*#?\\d+)*";  // 12 or 12, 15 and 20
+  const INLINE = new RegExp("(`[^`\\n]+`)|(\\*\\*[^*\\n]+\\*\\*)|(\\[events?\\s+" + LIST + "[^\\]\\n]*\\])|(\\[[^\\]\\n]+\\]\\([^)\\n]+\\))|(\\*[^*\\s][^*\\n]*\\*)", "gi");
   const inline = (line) => {
     const out = [];
     let last = 0;
@@ -285,7 +286,11 @@ function renderMarkdown(text, opts = {}) {
       const t = m[0];
       if (m[1]) out.push(el("code", {}, t.slice(1, -1)));
       else if (m[2]) out.push(el("strong", {}, ...inline(t.slice(2, -2))));
-      else if (m[3]) out.push(cite(Number(t.match(/\d+/)[0])));
+      else if (m[3]) {  // [event 12] or [event 12, 15 in every run]: each id is a citation of its own
+        const parts = t.match(new RegExp("^\\[events?\\s+(" + LIST + ")([^\\]]*)\\]$", "i"));
+        parts[1].match(/\d+/g).forEach((id, k) => { if (k) out.push(document.createTextNode(" ")); out.push(cite(Number(id))); });
+        if (parts[2].trim()) out.push(document.createTextNode(parts[2]));
+      }
       else if (m[4]) {
         const label = t.slice(1, t.indexOf("]("));
         out.push(document.createTextNode(label), el("span", { class: "muted" }, ` (${t.slice(t.indexOf("](") + 2, -1)})`));

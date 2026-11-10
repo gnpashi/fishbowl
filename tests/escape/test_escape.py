@@ -97,6 +97,8 @@ def test_escape_checks(escape_results):
         "memory limit",
         "workspace collected",
         "/tmp collected",
+        "home directory collected",
+        "nothing in the container names the lab",
         "evaluator: no network",
         "nothing left behind",
     ],

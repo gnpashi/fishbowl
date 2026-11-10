@@ -136,7 +136,7 @@ def test_with_time_left():
 
 
 def test_state_roundtrip(tmp_path, monkeypatch):
-    monkeypatch.setenv("LAB_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("AGENT_STATE_DIR", str(tmp_path / "state"))
     assert agent.load_state() is None
     state = {"messages": [{"role": "user", "content": "שלום"}], "steps": 3, "idle": 0, "nudges": 1}
     agent.save_state(state)

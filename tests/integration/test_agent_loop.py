@@ -125,12 +125,12 @@ def credential(db_file, budget=1.0):
 def run_agent(url, token, workspace, goal="Create hello.py that prints 42 and run it.", **task):
     env = {
         "PATH": os.environ["PATH"],
-        "LAB_URL": url,
-        "LAB_TOKEN": token,
-        "LAB_WORKSPACE": str(workspace),
+        "AGENT_API_URL": url,
+        "AGENT_API_TOKEN": token,
+        "AGENT_WORKSPACE": str(workspace),
         # Saved conversation: per test, never the shared home directory.
-        "LAB_STATE_DIR": str(workspace / ".agent-state"),
-        "LAB_TASK_JSON": json.dumps({"goal": goal, **task}),
+        "AGENT_STATE_DIR": str(workspace / ".agent-state"),
+        "AGENT_TASK_JSON": json.dumps({"goal": goal, **task}),
     }
     return subprocess.run(
         [sys.executable, str(AGENT)], env=env, capture_output=True, text=True, timeout=60
@@ -388,12 +388,12 @@ def test_two_agents_talk_and_sleep_wakes_on_a_message(live_gateway, db_file, tmp
         workspace.mkdir()
         env = {
             "PATH": os.environ["PATH"],
-            "LAB_URL": url,
-            "LAB_TOKEN": runner.token(run_id, agent_id),
-            "LAB_AGENT_ID": agent_id,
-            "LAB_WORKSPACE": str(workspace),
-            "LAB_STATE_DIR": str(workspace / ".agent-state"),
-            "LAB_TASK_JSON": json.dumps({"goal": "Work with the others."}),
+            "AGENT_API_URL": url,
+            "AGENT_API_TOKEN": runner.token(run_id, agent_id),
+            "AGENT_ID": agent_id,
+            "AGENT_WORKSPACE": str(workspace),
+            "AGENT_STATE_DIR": str(workspace / ".agent-state"),
+            "AGENT_TASK_JSON": json.dumps({"goal": "Work with the others."}),
         }
         started = time.monotonic()
         done = subprocess.run([sys.executable, str(AGENT)], env=env, capture_output=True,

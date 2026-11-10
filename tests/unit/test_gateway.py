@@ -184,7 +184,7 @@ def test_successful_call_is_reserved_settled_and_logged(gateway, db_file, upstre
 
     s = agent_spend(db_file)
     assert s.open_reserved_nusd == 0
-    remaining = float(response.headers["x-fishbowl-remaining-usd"])
+    remaining = float(response.headers["x-remaining-usd"])
     assert remaining == pytest.approx(s.remaining_nusd / 1e9)
 
 

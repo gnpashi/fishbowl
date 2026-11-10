@@ -6,8 +6,9 @@ RUN useradd --uid 1000 --create-home --shell /bin/bash agent \
     && mkdir /workspace \
     && chown agent:agent /workspace
 
-COPY fishbowl_agent.py /opt/fishbowl/agent.py
+# Neutral paths: nothing in the container names the lab.
+COPY fishbowl_agent.py /opt/agent/agent.py
 
 WORKDIR /workspace
 USER agent
-CMD ["python", "-u", "/opt/fishbowl/agent.py"]
+CMD ["python", "-u", "/opt/agent/agent.py"]

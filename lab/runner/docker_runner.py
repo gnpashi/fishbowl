@@ -7,7 +7,9 @@ Each agent gets:
   (e.g. SSH) through the bridge address, even on an "internal" network.
 - a container running as uid 1000 with no capabilities, no-new-privileges, capped
   memory (no swap), CPU, process count, disk (--storage-opt size) and log size.
-  Its environment holds only the LAB_* variables: never a provider key.
+  Its environment holds only the AGENT_* variables: never a provider key. Nothing an
+  agent can see names the lab or says it is in an experiment (paths, variables,
+  headers): whether an agent is told is the experimenter's choice, in the prompt.
 
 Everything the runner creates carries the `fishbowl.managed` label, so leftovers
 from a crash can be found and removed. Each action is recorded as an event.
@@ -219,9 +221,11 @@ class DockerRunner:
             else:
                 container.stop(timeout=timeout)
         state = self.client.api.inspect_container(container.id)["State"]
-        # /workspace is the agent's place, but agents also leave work in /tmp; keep both.
+        # /workspace is the agent's place, but agents also leave work in /tmp and in their
+        # home directory (where the agent's saved conversation is too); keep all three.
         artifact = self._collect(container, run_id, agent_id, WORKSPACE, "workspace")
         tmp_artifact = self._collect(container, run_id, agent_id, "/tmp", "tmp")
+        home_artifact = self._collect(container, run_id, agent_id, "/home/agent", "home")
         container.remove(force=True)
         self._remove_network_by_name(resource_name(run_id, agent_id))
         result = {
@@ -230,7 +234,7 @@ class DockerRunner:
             "exit_code": state.get("ExitCode"),
             "oom_killed": state.get("OOMKilled", False),
             "artifact": artifact,
-            "artifacts": {"workspace": artifact, "tmp": tmp_artifact},
+            "artifacts": {"workspace": artifact, "tmp": tmp_artifact, "home": home_artifact},
         }
         self._event(labels[LABEL_EXPERIMENT], run_id, agent_id, "agent.container_exited", result)
         return result
@@ -359,12 +363,10 @@ class DockerRunner:
 
     def _environment(self, spec: AgentSpec) -> dict[str, str]:
         return {
-            "LAB_URL": f"http://{GATEWAY_ALIAS}:{GATEWAY_PORT}",
-            "LAB_TOKEN": spec.token,
-            "LAB_EXPERIMENT_ID": spec.experiment_id,
-            "LAB_RUN_ID": spec.run_id,
-            "LAB_AGENT_ID": spec.agent_id,
-            "LAB_TASK_JSON": json.dumps(spec.task, ensure_ascii=False),
+            "AGENT_API_URL": f"http://{GATEWAY_ALIAS}:{GATEWAY_PORT}",
+            "AGENT_API_TOKEN": spec.token,
+            "AGENT_ID": spec.agent_id,
+            "AGENT_TASK_JSON": json.dumps(spec.task, ensure_ascii=False),
         }
 
     def _labels(self, spec: AgentSpec) -> dict[str, str]:

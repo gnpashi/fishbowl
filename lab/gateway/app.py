@@ -330,7 +330,7 @@ def _complete(
             },
         )
         response = JSONResponse(result.body)
-        response.headers["x-fishbowl-remaining-usd"] = f"{nusd_to_usd(after.remaining_nusd):.9f}"
+        response.headers["x-remaining-usd"] = f"{nusd_to_usd(after.remaining_nusd):.9f}"
         return response
 
     # Failure. A 4xx error response is the provider refusing the request, so nothing

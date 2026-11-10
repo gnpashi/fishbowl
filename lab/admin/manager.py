@@ -93,7 +93,7 @@ SPEC_DEFAULTS: dict[str, Any] = {
 SEED_MAX = 2**31 - 1
 SERIES_MODES = ("parallel", "sequential")
 MAX_REPETITIONS = 100
-# Spec fields handed to the agent in its task (LAB_TASK_JSON).
+# Spec fields handed to the agent in its task (AGENT_TASK_JSON).
 TASK_FIELDS = ("goal", "system_prompt", "model", "max_tokens", "max_steps", "max_history_chars",
                "max_idle_turns", "max_sleep_s", "command_timeout_s", "show_time_left",
                "allow_finish")  # fmt: skip

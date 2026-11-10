@@ -26,8 +26,8 @@ import json, os, time, urllib.request
 body = json.dumps({"model": "mock-model", "messages": [{"role": "user", "content": "ping"}],
                    "max_tokens": 16}).encode()
 while True:
-    req = urllib.request.Request(os.environ["LAB_URL"] + "/v1/chat/completions", data=body,
-        headers={"Authorization": "Bearer " + os.environ["LAB_TOKEN"],
+    req = urllib.request.Request(os.environ["AGENT_API_URL"] + "/v1/chat/completions", data=body,
+        headers={"Authorization": "Bearer " + os.environ["AGENT_API_TOKEN"],
                  "Content-Type": "application/json"})
     try:
         urllib.request.urlopen(req, timeout=10).read()

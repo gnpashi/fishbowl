@@ -110,7 +110,7 @@ def test_the_evaluator_is_isolated(client, tmp_path):
         cap = [l for l in open("/proc/self/status") if l.startswith("CapEff")][0].split()[1]
         checks["no capabilities"] = int(cap, 16) == 0
         # (GPG_KEY from the python base image is the public release-signing fingerprint.)
-        checks["no api key"] = not any(k.endswith("_API_KEY") or k == "LAB_TOKEN" for k in os.environ)
+        checks["no api key"] = not any(k.endswith("_API_KEY") or k == "AGENT_API_TOKEN" for k in os.environ)
         failed = [k for k, ok in checks.items() if not ok]
         print("FISHBOWL_RESULT " + json.dumps({"passed": len(checks) - len(failed), "total": len(checks), "failures": failed}))
     """,

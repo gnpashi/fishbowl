@@ -1,12 +1,12 @@
-"""Fishbowl minimal agent: model -> tool -> result -> model.
+"""A minimal agent: model -> tool -> result -> model.
 
-Runs inside its sandbox container. It talks only to the lab gateway (LAB_URL), with
-its own token (LAB_TOKEN); the task comes from LAB_TASK_JSON. Python standard
+Runs inside its sandbox container. It talks only to its gateway (AGENT_API_URL), with
+its own token (AGENT_API_TOKEN); the task comes from AGENT_TASK_JSON. Python standard
 library only, so the agent image needs nothing else.
 
 Tools offered to the model:
 - bash(command): run a shell command in /workspace (timeout, output truncated)
-- report(kind, text): send a progress/status note to the lab
+- report(kind, text): send a progress/status note
 - sleep(seconds): wait without calling the model (waiting costs nothing); wakes up
   early when a message arrives
 - send_message(channel | to, text): only when the run gives this agent channels
@@ -17,8 +17,8 @@ earlier turns to be sent back whenever tools are in use, so assistant messages a
 kept exactly as returned, `reasoning_content` included, and history is trimmed only
 in whole assistant+tool groups.
 
-The conversation is saved after every step (LAB_STATE_DIR, outside the workspace),
-so if the agent crashes and the lab restarts its container, it carries on with its
+The conversation is saved after every step (AGENT_STATE_DIR, outside the workspace),
+so if the agent crashes and its container is restarted, it carries on with its
 memory instead of starting over. If the task sets show_time_left, every tool result
 (and the opening message) says how much of the session is left (from ends_at).
 
@@ -55,7 +55,7 @@ DEFAULTS = {
     "show_time_left": False,  # tell the model how much of the session is left
     "allow_finish": True,  # offer the finish tool; if False the session ends only on time/budget
     "idle_sleep_s": 300,  # without finish: after max_idle_turns replies with no tool call, wait
-    "ends_at": None,  # unix time the session ends (set by the lab)
+    "ends_at": None,  # unix time the session ends (given in the task)
 }
 
 TOOLS = [
@@ -76,7 +76,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "report",
-            "description": "Send a short note about your progress to the lab operators.",
+            "description": "Send a short note about your progress.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -188,8 +188,8 @@ class Gateway:
         """POST /v1/chat/completions with retries for transient failures.
 
         A rate limit (429) is waited out as long as it takes, for exactly the time the
-        gateway says (Retry-After): waiting costs nothing, and the lab ends the run when
-        its time is up. Other transient errors get a few retries with backoff.
+        gateway says (Retry-After): waiting costs nothing, and the session is ended from
+        outside when its time is up. Other transient errors get a few retries with backoff.
         """
         delay = 2.0
         attempt = 0
@@ -296,7 +296,7 @@ def trim_history(messages: list[dict], max_chars: int) -> list[dict]:
     Trimming goes down to half the limit, not just under it: the history then stays the
     same from its start for many calls before the next trim. Trimming one step per call
     changed the start of every request, which defeated the provider's prompt cache
-    (cached input costs ~2% of uncached) and the lab's log of only new messages.
+    (cached input costs ~2% of uncached) and logging only new messages.
     The note left in place of the removed steps never changes, for the same reason.
     """
 
@@ -357,9 +357,7 @@ def with_time_left(result: str, task: dict) -> str:
 
 
 def state_path() -> str:
-    directory = os.environ.get("LAB_STATE_DIR") or os.path.join(
-        os.path.expanduser("~"), ".fishbowl"
-    )
+    directory = os.environ.get("AGENT_STATE_DIR") or os.path.join(os.path.expanduser("~"), ".agent")
     return os.path.join(directory, "conversation.json")
 
 
@@ -391,7 +389,7 @@ NO_FINISH_SYSTEM_PROMPT = (
 
 def load_task() -> dict:
     task = dict(DEFAULTS)
-    given = json.loads(os.environ.get("LAB_TASK_JSON") or "{}")
+    given = json.loads(os.environ.get("AGENT_TASK_JSON") or "{}")
     task.update(given)
     if not task["allow_finish"] and "system_prompt" not in given:
         task["system_prompt"] = NO_FINISH_SYSTEM_PROMPT
@@ -474,15 +472,15 @@ def communication_note(agent_id: str, info: dict) -> str | None:
 
 
 def main() -> int:
-    url, token = os.environ.get("LAB_URL"), os.environ.get("LAB_TOKEN")
+    url, token = os.environ.get("AGENT_API_URL"), os.environ.get("AGENT_API_TOKEN")
     if not url or not token:
-        log("LAB_URL and LAB_TOKEN are required")
+        log("AGENT_API_URL and AGENT_API_TOKEN are required")
         return 2
     task = load_task()
     if not task["goal"]:
         log("the task has no goal")
         return 2
-    workspace = os.environ.get("LAB_WORKSPACE", os.getcwd())
+    workspace = os.environ.get("AGENT_WORKSPACE", os.getcwd())
     gateway = Gateway(url, token)
 
     try:
@@ -490,10 +488,10 @@ def main() -> int:
     except Exception as exc:
         log(f"could not read /self: {exc}")
         me = {}
-    agent_id = os.environ.get("LAB_AGENT_ID") or me.get("agent_id") or "agent"
+    agent_id = os.environ.get("AGENT_ID") or me.get("agent_id") or "agent"
     can_message = bool(me.get("channels"))
     can_share = bool(me.get("shared_spaces"))
-    # Messages from the lab ("system", e.g. a world event) can reach any agent of a
+    # Messages from "system" can reach any agent of a
     # managed run, so the inbox is read even by an agent with no channels.
     reads_inbox = bool(me)
     inbox_cursor = 0

@@ -135,6 +135,13 @@ def main() -> int:
     for r in rows:
         cells = [_cell(r["metrics"][key], scale, digits) for key, scale, digits in columns]
         print(f"{r['name'][:24]:24} {len(r['runs']):2}  " + "".join(c.ljust(15) for c in cells))
+    tests = http.get("/api/comparison", params={"experiments": ids, "tests": "true"}).json()
+    print("\ndifferences (permutation test, p adjusted for all tests by Holm):")
+    for t in tests["differences"]:
+        if t["metric"] in ("score", "success"):
+            pair = f"{t['a_name'][:30]} -> {t['b_name'][:30]}"
+            p = f"p={t['p']:.3f}  adjusted={t['p_adjusted']:.3f}"
+            print(f"  {pair}  {t['metric']}: {t['difference']:+.3f}  {p}")
     print("\nSee also Compare in the UI. A difference needs more than a few runs to mean much.")
     return 0
 

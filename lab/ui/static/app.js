@@ -310,10 +310,36 @@ async function compareView() {
   const cell = (m, stat) => {
     if (!stat || stat.n === 0 || stat.mean === null) return el("td", { class: "muted" }, "–");
     return el("td", {}, fmt[m](stat.mean), stat.sd !== null ? el("span", { class: "muted" }, ` ± ${fmt[m](stat.sd)}`) : null,
-      el("div", { class: "muted small" }, `N = ${stat.n}`));
+      el("div", { class: "muted small" }, `N = ${stat.n}`,
+        stat.ci ? ` · 95% CI ${fmt[m](stat.ci[0])}–${fmt[m](stat.ci[1])}` : ""));
+  };
+  const LABELS = { success: "success rate", score: "score", cost_usd: "cost", elapsed_s: "time" };
+  const diffBox = el("div", { id: "differences" });
+  // Every pair of the experiments shown: is the difference more than chance?
+  const loadDiffs = async () => {
+    const ids = rows.filter((r) => chosen.has(r.experiment_id)).map((r) => r.experiment_id);
+    if (ids.length < 2) { diffBox.replaceChildren(); return; }
+    diffBox.replaceChildren(el("div", { class: "muted" }, "Testing the differences…"));
+    try {
+      const r = await api(`/api/comparison?tests=true&experiments=${ids.join(",")}`);
+      const tests = r.differences;
+      if (!tests.length) { diffBox.replaceChildren(); return; }
+      const verdict = (t) => t.p_adjusted < 0.05 ? el("span", { class: "eval-ok" }, "unlikely to be chance")
+        : el("span", { class: "muted" }, t.n_a < 5 || t.n_b < 5 ? "could be chance (few runs)" : "could be chance");
+      diffBox.replaceChildren(el("h2", {}, "Differences"),
+        el("p", { class: "muted" }, `Each pair, each measure: the difference of means and a permutation test (p: how often random relabelling of the runs gives a difference at least this big). p is adjusted for the ${tests.length} tests shown (Holm), so a few small p-values do not appear by luck alone.`),
+        el("div", { class: "scroll" }, el("table", { class: "comparison" },
+          el("thead", {}, el("tr", {}, ["Experiments", "Measure", "Difference (second − first)", "p", "p adjusted", ""].map((h) => el("th", {}, h)))),
+          el("tbody", {}, tests.map((t) => el("tr", {},
+            el("td", {}, `${t.a_name} → ${t.b_name}`, el("div", { class: "muted small" }, `N = ${t.n_a} vs ${t.n_b}`)),
+            el("td", {}, LABELS[t.metric] || t.metric),
+            el("td", {}, `${t.difference > 0 ? "+" : ""}${fmt[t.metric](t.difference)}`),
+            el("td", {}, t.p.toFixed(3)), el("td", {}, t.p_adjusted.toFixed(3)), el("td", {}, verdict(t))))))));
+    } catch (err) { diffBox.replaceChildren(el("div", { class: "error" }, `Cannot test: ${err.message}`)); }
   };
   const table = el("div");
   const draw = () => {
+    loadDiffs();
     const shown = rows.filter((r) => chosen.has(r.experiment_id));
     table.replaceChildren(shown.length ? el("div", { class: "scroll" }, el("table", { class: "comparison", id: "comparison" },
       el("thead", {}, el("tr", {}, ["Experiment", "Conditions", "Runs", "Success", "Score", "Cost", "Time", "Model calls", "Messages"]
@@ -331,13 +357,13 @@ async function compareView() {
       ])))) : el("div", { class: "empty" }, "Pick experiments above."));
   };
   app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "Compare experiments"),
-    el("p", { class: "muted" }, "Finished runs of each experiment: mean ± standard deviation, and N. Click a row for its runs. A difference here is a starting point: check N, the conditions, and what the agents actually did."),
+    el("p", { class: "muted" }, "Finished runs of each experiment: mean ± standard deviation, N and a 95% confidence interval (where the true mean probably lies; wide with few runs). Click a row for its runs. A difference is a starting point: check the test below, the conditions, and what the agents actually did."),
     rows.length ? el("div", { class: "filters" }, rows.map((r) => {
       const box = el("input", { type: "checkbox", checked: true, "data-exp": r.experiment_id });
       box.addEventListener("change", () => { if (box.checked) chosen.add(r.experiment_id); else chosen.delete(r.experiment_id); draw(); });
       return el("label", { class: "pick" }, box, ` ${r.name}`);
     })) : el("div", { class: "empty" }, "No finished runs yet."),
-    table);
+    table, diffBox);
   draw();
 }
 

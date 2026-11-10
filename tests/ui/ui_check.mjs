@@ -354,6 +354,9 @@ try {
   check(comparison.includes("ui test") && comparison.includes("N = "), "Compare: experiments with their finished runs");
   await page.locator("#comparison tbody tr.clickable").first().click();
   check((await page.locator("#comparison tr.sub").count()) >= 1, "Compare: a row opens its runs");
+  const tested = await page.evaluate(async () => (await (await fetch("/api/comparison?tests=true")).json()));
+  check(Array.isArray(tested.differences) && Array.isArray(tested.experiments) &&
+        tested.experiments.every((e) => "ci" in e.metrics.cost_usd), "Compare: intervals and tests from the API");
 
   // YAML: the form as YAML and back, errors listed, an example started
   await page.goto(`${base}/#/new`);

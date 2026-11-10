@@ -590,10 +590,12 @@ def evaluate_run(run_id: str, manager: Mgr) -> dict[str, Any]:
 
 
 @app.get("/api/comparison")
-def comparison(manager: Mgr, experiments: str = "") -> list[dict[str, Any]]:
+def comparison(manager: Mgr, experiments: str = "", tests: bool = False):
     """Experiments side by side: each one's finished runs and the mean, standard
     deviation and N of success, score, cost, time, model calls and messages.
-    `experiments`: comma-separated ids (default: every experiment with a finished run)."""
+    `experiments`: comma-separated ids (default: every experiment with a finished run).
+    `tests`: also every pair's difference with a permutation test (Holm-adjusted); the
+    answer is then {"experiments": [...], "differences": [...]}."""
     from lab.admin.metrics import compare_experiments
 
     all_runs = manager.list_runs()
@@ -602,11 +604,16 @@ def comparison(manager: Mgr, experiments: str = "") -> list[dict[str, Any]]:
     else:
         with_runs = {r["experiment_id"] for r in all_runs if r["state"] == "finished"}
         chosen = [e for e in manager.list_experiments() if e["id"] in with_runs]
-    return compare_experiments(
+    rows = compare_experiments(
         chosen,
         lambda exp_id: [r for r in all_runs if r["experiment_id"] == exp_id],
         _run_events,
     )
+    if tests:
+        from lab.admin.metrics import differences
+
+        return {"experiments": rows, "differences": differences(rows)}
+    return rows
 
 
 @app.get("/api/runs/{run_id}/files")

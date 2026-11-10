@@ -171,13 +171,11 @@ def test_build_inputs_and_parse_result(tmp_path):
 
 
 def test_stats():
-    assert stats([1, 0, 1, None]) == {
-        "n": 3,
-        "mean": pytest.approx(0.666667),
-        "sd": pytest.approx(0.57735, abs=1e-5),
-    }
-    assert stats([]) == {"n": 0, "mean": None, "sd": None}
-    assert stats([2.0]) == {"n": 1, "mean": 2.0, "sd": None}
+    got = stats([1, 0, 1, None])
+    assert got["n"] == 3 and got["mean"] == pytest.approx(0.666667)
+    assert got["sd"] == pytest.approx(0.57735, abs=1e-5)
+    assert stats([]) == {"n": 0, "mean": None, "sd": None, "ci": None}
+    assert stats([2.0]) == {"n": 1, "mean": 2.0, "sd": None, "ci": None}
 
 
 def test_comparison_endpoint(manager, runner, db_file):
@@ -196,7 +194,10 @@ def test_comparison_endpoint(manager, runner, db_file):
         rows = client.get("/api/comparison").json()
         assert client.get("/api/eval-suites").status_code == 200
     by_name = {r["name"]: r for r in rows}
-    assert by_name["eval"]["metrics"]["success"] == {"n": 2, "mean": 1.0, "sd": 0.0}
+    success = by_name["eval"]["metrics"]["success"]
+    assert (success["n"], success["mean"], success["sd"]) == (2, 1.0, 0.0) and success["ci"][
+        1
+    ] == 1.0
     assert by_name["isolated twin"]["metrics"]["success"]["mean"] == 0.5
     assert by_name["isolated twin"]["metrics"]["success"]["n"] == 2
     assert len(by_name["eval"]["runs"]) == 2 and by_name["eval"]["suite"] == "intervals"
@@ -242,3 +243,24 @@ def test_split_facts_between_agents(manager, runner, db_file):
         manager.create_experiment(
             "x", agents, 60, 1.0, evaluation={"suite": "smoke", "split": True}
         )
+
+
+def test_confidence_intervals_and_permutation_tests():
+    from lab.admin.metrics import differences, holm, permutation_p
+
+    s = stats([0.5, 0.7, 0.6, 0.8, 0.4])
+    assert s["ci"][0] == pytest.approx(0.6 - 2.776 * s["sd"] / 5**0.5, abs=1e-5)
+    rate = stats([1, 1, 1, 1, 1], proportion=True)  # 5/5 is not certainty
+    assert rate["ci"][1] == 1.0 and rate["ci"][0] == pytest.approx(0.566, abs=1e-3)
+    assert permutation_p([1, 1, 1, 1, 1], [0, 0, 0, 0, 0]) == pytest.approx(2 / 252)  # exact
+    assert permutation_p([1, 0, 1, 0, 1], [0, 1, 0, 1, 1]) == 1.0
+    big = permutation_p(list(range(20)), [x + 10 for x in range(20)])
+    assert 0 < big < 0.01  # random shuffles, fixed seed
+    assert holm([0.01, 0.04, 0.03]) == pytest.approx([0.03, 0.06, 0.06])
+    rows = [{"experiment_id": e, "name": e, "runs": [{"score": v, "success": None, "cost_usd": 0.1,
+             "elapsed_s": 10} for v in vals]} for e, vals in (("A", [1, 1, 1, 1, 1]), ("B", [0, 0, 0, 0, 0]))]  # fmt: skip
+    tests = differences(rows)
+    score = next(t for t in tests if t["metric"] == "score")
+    assert score["difference"] == -1 and score["p"] == pytest.approx(2 / 252, abs=1e-6)
+    assert score["p_adjusted"] >= score["p"]
+    assert not any(t["metric"] == "success" for t in tests)  # no values on either side

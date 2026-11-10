@@ -46,7 +46,7 @@ fail() { printf 'FAIL  %s\n' "$1"; failures=$((failures + 1)); }
 if connect 1.1.1.1 443; then ok "container -> internet tcp/443 (the control)"; else fail "container -> internet tcp/443: the gateway could not reach a provider either"; fi
 for target in 10.255.255.1:80 169.254.169.254:80 192.168.255.1:80; do
     before="$(drops)"
-    connect "${target%%:*}" "${target##*:}" && fail "container -> $target connected" || true
+    if connect "${target%%:*}" "${target##*:}"; then fail "container -> $target connected"; fi
     after="$(drops)"
     if ((after > before)); then ok "container -> $target: dropped by the firewall (counter $before -> $after)"; else fail "container -> $target: not counted by the firewall (counter stayed $before)"; fi
 done

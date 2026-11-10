@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from lab import provider_keys
 from lab.gateway.config import Model, extra_models, extra_models_path, load_providers
 from lab.store import connect
+from lab.store.budget import nusd_to_usd
 
 logger = logging.getLogger("fishbowl.admin.providers")
 router = APIRouter()
@@ -41,19 +42,23 @@ def _provider(name: str):
 
 def lab_recorded_usd(conn: sqlite3.Connection, provider: str, since: float, until: float) -> float:
     """What the lab recorded as spent on one provider's calls between two times: the
-    settled cost of each call (llm.response / llm.error) whose request went to it."""
-    since_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(since))
-    until_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(until + 1))
-    row = conn.execute(
-        "SELECT COALESCE(SUM(COALESCE(json_extract(r.payload, '$.actual_usd'),"
-        " json_extract(r.payload, '$.charged_usd'), 0)), 0)"
-        " FROM events r JOIN events q ON q.run_id = r.run_id AND q.type = 'llm.request'"
-        " AND json_extract(q.payload, '$.request_id') = json_extract(r.payload, '$.request_id')"
-        " WHERE r.type IN ('llm.response', 'llm.error') AND r.ts >= ? AND r.ts < ?"
-        " AND json_extract(q.payload, '$.provider') = ?",
-        (since_iso, until_iso, provider),
-    ).fetchone()
-    return round(row[0] or 0.0, 6)
+    settled amounts in the budget ledger, by the model each agent's credential allows
+    (one model per agent, so one provider). The ledger holds only small numbers, so this
+    stays fast however long the conversations in the events are."""
+    models = load_providers().models
+    rows = conn.execute(
+        "SELECT c.allowed_models, SUM(l.amount_nusd) FROM budget_ledger l"
+        " JOIN agent_credentials c ON c.run_id = l.run_id AND c.agent_id = l.agent_id"
+        " WHERE l.kind = 'settle' AND l.created_ms >= ? AND l.created_ms <= ?"
+        " GROUP BY c.allowed_models",
+        (int(since * 1000), int(until * 1000) + 1000),
+    ).fetchall()
+    total = 0
+    for allowed, nusd in rows:
+        names = json.loads(allowed)
+        if names and names[0] in models and models[names[0]].provider == provider:
+            total += nusd or 0
+    return round(nusd_to_usd(total), 6)
 
 
 def spending(conn: sqlite3.Connection, provider: str, hours: float | None = 24) -> dict | None:

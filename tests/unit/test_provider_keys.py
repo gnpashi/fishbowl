@@ -115,16 +115,28 @@ def test_spending_reconciliation(admin, db_file):
     """Provider balance change vs. the lab's recorded cost of that provider's calls."""
     import time
 
-    from lab.store import append_event, connect
+    from lab.store import connect
+    from lab.store.budget import (
+        allocate_run_budget,
+        issue_credential,
+        lookup_credential,
+        reserve,  # fmt: skip
+        settle,
+        usd_to_nusd,
+    )
 
     now = time.time()
     provider_keys.append_balance("deepseek", {"at": now - 3600, "currency": "USD", "total": 10.0})
     conn = connect(db_file)
-    for provider, cost in (("deepseek", 0.25), ("mock", 5.0)):
-        append_event(conn, experiment_id="e", run_id="r", agent_id="a", source="gateway",
-                     type="llm.request", payload={"request_id": provider, "provider": provider})  # fmt: skip
-        append_event(conn, experiment_id="e", run_id="r", agent_id="a", source="gateway",
-                     type="llm.response", payload={"request_id": provider, "actual_usd": cost})  # fmt: skip
+    allocate_run_budget(conn, experiment_id="e", run_id="r", budget_usd=10.0)
+    for agent, model, cost in (("a", "deepseek-flash", 0.25), ("b", "mock-model", 5.0)):
+        token = issue_credential(conn, run_id="r", agent_id=agent, budget_usd=6.0,
+                                 allowed_models=[model])  # fmt: skip
+        cred = lookup_credential(conn, token)
+        rid = reserve(conn, cred, request_id=agent, amount_nusd=usd_to_nusd(cost),
+                      event_payload={})  # fmt: skip
+        settle(conn, cred, reservation_id=rid, request_id=agent, amount_nusd=usd_to_nusd(cost),
+               event_type="llm.response", event_payload={})  # fmt: skip
     conn.close()
     provider_keys.append_balance(
         "deepseek", {"at": time.time() + 1, "currency": "USD", "total": 9.8}

@@ -49,6 +49,9 @@ try {
   await page.click(`a[href="#/runs/${runId}"]`);
   // Summary tab (the default): counts from the events; agent text shown literally
   await page.waitForSelector("table.agents-summary", { timeout: 10000 });
+  check(!(await page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/api/events?")))),
+        "Run page: the Summary opens without downloading the events");
+  check(await page.getAttribute("#settings-link", "href") === "#/settings", "Header: a Settings button");
   const summaryText = await page.textContent(".summary");
   check(summaryText.includes(injections.summary), "Summary: finish summary shown literally");
   check(summaryText.includes("#team") && summaryText.includes("no_shared_channel"),

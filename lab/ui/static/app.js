@@ -283,11 +283,14 @@ async function settingsView() {
         busy,
       ] : el("div", { class: "muted" }, "Runs in the gateway itself; no key, no cost."));
   };
+  const models = el("div", { id: "models-section" }, el("p", { class: "muted" }, "Loading models…"));
   app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "Settings"),
     el("h2", {}, "Model providers"),
     el("p", { class: "muted" }, "A key saved here is stored on the lab's data disk for the gateway only. It is never shown again, sent to agents, logged or exported. The gateway checks keys and reads the balance every 10 minutes, or when you press Test."),
     el("div", { class: "providers" }, providers.map(card)),
-    await modelsSection(providers));
+    models);
+  modelsSection(providers).then((section) => models.replaceChildren(section))
+    .catch((err) => models.replaceChildren(el("div", { class: "error" }, `Cannot load models: ${err.message}`)));
 }
 
 // Models: the ones agents can be given, and a provider's catalog to add more from.
@@ -1234,11 +1237,14 @@ function groupName(run, agent) {
 
 // --- one run --------------------------------------------------------------------------
 
+// Run page tabs that need the run's events (loaded on first use).
+const EVENT_TABS = new Set(["timeline", "conversation", "messages", "events"]);
+
 async function runView(runId) {
   const state = { run: null, experiment: null, events: [], tab: "summary", agent: null,
                   summary: null, summaryAt: 0, panel: null, compare: null, runs: [],
                   focus: null, files: null, search: { q: "", result: null }, notes: [],
-                  filters: { agent: "", source: "", type: "" }, open: new Set() };
+                  filters: { agent: "", source: "", type: "" }, open: new Set(), eventsStatus: "idle" };
   const header = el("div");
   const body = el("div");
   app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), header, body);
@@ -1282,7 +1288,8 @@ async function runView(runId) {
   function renderHeader() {
     const run = state.run;
     const duration_s = state.experiment ? state.experiment.config.duration_s : null;
-    const calls = state.events.filter((e) => e.type === "llm.response").length;
+    const calls = state.eventsStatus === "ready" ? state.events.filter((e) => e.type === "llm.response").length
+      : state.summary ? state.summary.totals.calls : "…";
     const buttons = {
       queued: ["stop"], starting: ["stop", "kill"], running: ["pause", "stop", "kill"],
       paused: ["resume", "stop", "kill"],
@@ -1405,9 +1412,9 @@ async function runView(runId) {
       [["summary", "Summary"],
        ["timeline", "Timeline"],
        ["conversation", "Conversation"],
-       ["messages", `Messages (${state.events.filter((e) => e.type.startsWith("message.") && e.type !== "message.read").length})`],
+       ["messages", state.eventsStatus === "ready" ? `Messages (${state.events.filter((e) => e.type.startsWith("message.") && e.type !== "message.read").length})` : "Messages"],
        ["files", "Files"],
-       ["events", `Events (${state.events.length})`],
+       ["events", state.eventsStatus === "ready" ? `Events (${state.events.length})` : "Events"],
        ["search", "Search"],
        ["notes", `Notes (${(state.notes || []).length})`],
        ["analysis", state.analyses && state.analyses.length ? `Analysis (${state.analyses.length})` : "Analysis"]].map(([key, label]) =>
@@ -1416,6 +1423,12 @@ async function runView(runId) {
     const view = { summary: summaryView, timeline: timelineView, conversation, messages: messagesView,
                    files: filesView, events: eventsTable, search: searchView, notes: notesView,
                    analysis: analysisView }[state.tab] || conversation;
+    if (EVENT_TABS.has(state.tab) && state.eventsStatus !== "ready") {
+      ensureEvents();
+      body.replaceChildren(tabs, el("div", { class: "empty", id: "events-loading" },
+        state.eventsStatus === "error" ? "Cannot load the events." : `Loading events… ${state.events.length ? `(${state.events.length} so far)` : ""}`));
+      return;
+    }
     body.replaceChildren(tabs, view());
     if (state.tab === "events" && state.focus) {
       const row = body.querySelector(`tr[data-event-id="${state.focus}"]`);
@@ -1615,7 +1628,9 @@ async function runView(runId) {
           const e = byId.get(n.from_event_id);
           return el("div", { class: "note" },
             el("span", { class: "meta" }, e ? el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); showEvent(e.id); } },
-              `${clock(e.ts)} ${e.agent_id || "lab"} ${e.type}`) : "the run"),
+              `${clock(e.ts)} ${e.agent_id || "lab"} ${e.type}`)
+              : n.from_event_id ? el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); showEvent(n.from_event_id); } }, `event ${n.from_event_id}`)
+              : "the run"),
             el("span", { class: "text" }, n.text),
             el("button", { type: "button", class: "danger", "aria-label": "Delete note", onclick: async () => {
               if (!confirm("Delete this note?")) return;
@@ -1707,10 +1722,12 @@ async function runView(runId) {
 
   // Summary: counts computed by the API from the events alone (no model involved).
   function summaryView() {
-    if (Date.now() - state.summaryAt > 10000 || (!state.summary && !state.summaryAt)) {
+    const over = state.run && (state.run.state === "finished" || state.run.state === "failed");
+    if ((!over && Date.now() - state.summaryAt > 10000) || (!state.summary && !state.summaryAt)) {
       state.summaryAt = Date.now();
       api(`/api/runs/${runId}/summary`).then((s) => {
         state.summary = s;
+        if (state.run && state.eventsStatus !== "ready") renderHeader();
         if (state.tab === "summary") renderBody();
       }).catch((err) => toast(`Summary failed: ${err.message}`));
     }
@@ -1947,40 +1964,60 @@ async function runView(runId) {
         el("tbody", {}, rows)));
   }
 
-  // History first, in pages of 1000 (one render), then the live stream from where it ends.
-  // Streaming the whole history refetched the run for every budget event and made the
-  // numbers climb slowly.
-  await loadRun();
-  body.replaceChildren(el("div", { class: "empty" }, "Loading events…"));
-  let cursor = 0;
-  try {
-    for (;;) {
-      const page = await api(`/api/events?run_id=${encodeURIComponent(runId)}&since=${cursor}&limit=1000`);
-      state.events.push(...page.events);
-      cursor = page.next_cursor;
-      if (page.events.length < 1000) break;
-    }
-  } catch (err) {
-    toast(`Cannot load events: ${err.message}`);
-  }
-  await loadNotes();
-  if (state.run) renderHeader();
-  renderBody();
+  // The events (with every model call's messages: many MB for a long run) are loaded only
+  // when a tab that shows them is opened; Summary, Files, Search, Notes and Analysis come
+  // from the API. History first, in pages of 1000, then the live stream from where it ends.
+  let stream = null;
   let runTimer = null;
   const scheduleRun = () => {  // at most one run refresh per second
     if (runTimer) return;
     runTimer = setTimeout(() => { runTimer = null; loadRun(); }, 1000);
   };
-  const stream = new EventSource(`/api/events/stream?run_id=${encodeURIComponent(runId)}&since=${cursor}`);
-  stream.onmessage = (message) => {
-    const event = JSON.parse(message.data);
-    state.events.push(event);
-    if (event.type.startsWith("file.")) state.files = null;  // reloaded when shown
-    if (/^(run|agent|budget)\./.test(event.type)) scheduleRun();
-    scheduleRender();
-  };
-  const timer = setInterval(loadRun, 5000);
-  cleanup = () => { stream.close(); clearInterval(timer); clearTimeout(runTimer); };
+  async function ensureEvents() {
+    if (state.eventsStatus === "loading" || state.eventsStatus === "ready") return;
+    state.eventsStatus = "loading";
+    state.events = [];
+    let cursor = 0;
+    try {
+      for (;;) {
+        const page = await api(`/api/events?run_id=${encodeURIComponent(runId)}&since=${cursor}&limit=1000`);
+        if (closed) return;
+        state.events.push(...page.events);
+        cursor = page.next_cursor;
+        if (page.events.length < 1000) break;
+        const note = document.getElementById("events-loading");
+        if (note) note.textContent = `Loading events… (${state.events.length} so far)`;
+      }
+    } catch (err) {
+      state.eventsStatus = "error";
+      toast(`Cannot load events: ${err.message}`);
+      renderBody();
+      return;
+    }
+    state.eventsStatus = "ready";
+    if (state.run) renderHeader();
+    renderBody();
+    stream = new EventSource(`/api/events/stream?run_id=${encodeURIComponent(runId)}&since=${cursor}`);
+    stream.onmessage = (message) => {
+      const event = JSON.parse(message.data);
+      state.events.push(event);
+      if (event.type.startsWith("file.")) state.files = null;  // reloaded when shown
+      if (/^(run|agent|budget)\./.test(event.type)) scheduleRun();
+      scheduleRender();
+    };
+  }
+
+  let closed = false;
+  await loadRun();
+  await loadNotes();
+  renderBody();
+  const timer = setInterval(() => {
+    loadRun();
+    // Without the event stream, the open tab is refreshed with the run.
+    const live = state.run && !["finished", "failed"].includes(state.run.state);
+    if (live && state.eventsStatus !== "ready" && state.tab === "summary") scheduleRender();
+  }, 5000);
+  cleanup = () => { closed = true; if (stream) stream.close(); clearInterval(timer); clearTimeout(runTimer); };
 }
 
 route();

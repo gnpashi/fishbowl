@@ -91,7 +91,12 @@ SPEC_DEFAULTS: dict[str, Any] = {
     "temperature": None,
 }
 SEED_MAX = 2**31 - 1
-SERIES_MODES = ("parallel", "sequential")
+SERIES_MODES = ("parallel", "sequential", "generations")
+INHERIT_MODES = ("same", "best")
+INHERIT_NOTE = (
+    "[Files left by those who worked on this before you are in your working directory"
+    " and shared spaces.]"
+)
 MAX_REPETITIONS = 100
 # Spec fields handed to the agent in its task (AGENT_TASK_JSON).
 TASK_FIELDS = ("goal", "system_prompt", "model", "max_tokens", "max_steps", "max_history_chars",
@@ -407,11 +412,21 @@ class Manager:
     # --- runs ------------------------------------------------------------------------
 
     def create_runs(
-        self, experiment_id: str, repetitions: int = 1, mode: str = "parallel"
+        self,
+        experiment_id: str,
+        repetitions: int = 1,
+        mode: str = "parallel",
+        inherit: str = "same",
     ) -> list[dict[str, Any]]:
         """Queue `repetitions` runs of one experiment as a series. Repetition i runs with
         the experiment's seed + i. "sequential": each starts after the previous one ends;
-        "parallel": they start together (as capacity allows)."""
+        "parallel": they start together (as capacity allows); "generations": one after
+        another, each starting with the files the one before it left (workspaces and
+        shared files). `inherit`: "same" (each agent gets its own predecessor's
+        workspace) or "best" (everyone gets the workspace of the predecessor that scored
+        highest in the evaluation: selection)."""
+        if inherit not in INHERIT_MODES:
+            raise ManagerError(f"inherit must be one of {INHERIT_MODES}", 422)
         if not 1 <= repetitions <= MAX_REPETITIONS:
             raise ManagerError(f"repetitions must be from 1 to {MAX_REPETITIONS}", 422)
         if mode not in SERIES_MODES:
@@ -419,13 +434,14 @@ class Manager:
         if repetitions == 1:
             return [self.create_run(experiment_id)]
         series_id = _new_id("series")
-        return [
-            self.create_run(
-                experiment_id,
-                series={"id": series_id, "index": i, "of": repetitions, "mode": mode},
-            )
-            for i in range(repetitions)
-        ]
+        runs: list[dict[str, Any]] = []
+        for i in range(repetitions):
+            series = {"id": series_id, "index": i, "of": repetitions, "mode": mode}
+            if mode == "generations":
+                series["inherit"] = inherit
+                series["parent"] = runs[-1]["id"] if runs else None
+            runs.append(self.create_run(experiment_id, series=series))
+        return runs
 
     def create_run(
         self, experiment_id: str, series: dict[str, Any] | None = None
@@ -793,8 +809,12 @@ class Manager:
 
     def _waits_for_series(self, run) -> bool:
         series = json.loads(run["snapshot"]).get("series")
-        if not series or series.get("mode") != "sequential" or series["index"] == 0:
+        if not series or series["index"] == 0:
             return False
+        if series.get("mode") not in ("sequential", "generations"):
+            return False
+        if series.get("mode") == "generations" and self._awaits_evaluation(series["parent"]):
+            return True  # selection needs the parent's scores
         conn = self._db()
         try:
             rows = conn.execute(
@@ -809,6 +829,86 @@ class Manager:
             if other.get("id") == series["id"] and other["index"] < series["index"]:
                 return True
         return False
+
+    def _awaits_evaluation(self, run_id: str | None) -> bool:
+        """A finished run whose experiment has an evaluation that is not done yet."""
+        if not run_id:
+            return False
+        run = self._run_row(run_id)
+        if run["state"] != "finished":
+            return run["state"] != "failed"
+        if not json.loads(run["snapshot"])["experiment"]["config"].get("evaluation"):
+            return False
+        conn = self._db()
+        try:
+            return not any(t == "eval.done" for t, _ in self._eval_events(conn, run_id))
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _workspaces(conn, run_id: str) -> dict[str, Path]:
+        """Each agent's collected workspace (a tar file) of a run."""
+        out = {}
+        for r in conn.execute(
+            "SELECT agent_id, payload FROM events WHERE run_id = ?"
+            " AND type = 'agent.container_exited' ORDER BY id",
+            (run_id,),
+        ):
+            payload = json.loads(r["payload"])
+            found = (payload.get("artifacts") or {}).get("workspace") or payload.get("artifact")
+            if isinstance(found, dict) and found.get("path"):
+                out[r["agent_id"]] = Path(found["path"])
+        return out
+
+    def _inheritance(self, conn, run, snapshot) -> dict[str, Any] | None:
+        """For a generation after the first: which workspace each agent starts from, and
+        the parent's shared files copied into this run. Recorded as run.inherited."""
+        series = snapshot.get("series") or {}
+        parent = series.get("parent")
+        if series.get("mode") != "generations" or not parent:
+            return None
+        workspaces = self._workspaces(conn, parent)
+        agents = [a["agent_id"] for a in snapshot["experiment"]["config"]["agents"]]
+        source = {a: a for a in agents}
+        best = None
+        if series.get("inherit") == "best":
+            scores = {p["agent_id"]: p.get("score", 0) for t, p in self._eval_events(conn, parent)
+                      if t == "eval.result"}  # fmt: skip
+            ranked = sorted((a for a in scores if a in workspaces), key=lambda a: -scores[a])
+            if ranked:
+                best = ranked[0]
+                source = {a: best for a in agents}
+        inputs = {a: str(workspaces[s]) for a, s in source.items()
+                  if s in workspaces and workspaces[s].is_file()}  # fmt: skip
+        copied = 0
+        for r in conn.execute(
+            "SELECT f.space, f.path, f.content, f.size, f.sha256, f.agent_id FROM shared_files f"
+            " JOIN (SELECT space, path, MAX(version) AS v FROM shared_files WHERE run_id = ?"
+            " GROUP BY space, path) m ON f.space = m.space AND f.path = m.path"
+            " AND f.version = m.v WHERE f.run_id = ? AND f.deleted = 0",
+            (parent, parent),
+        ).fetchall():
+            conn.execute(
+                "INSERT INTO shared_files (run_id, space, path, version, content, size, sha256,"
+                " deleted, agent_id, created_at) VALUES (?, ?, ?, 1, ?, ?, ?, 0, ?, ?)",
+                (
+                    run["id"],
+                    r["space"],
+                    r["path"],
+                    r["content"],
+                    r["size"],
+                    r["sha256"],
+                    r["agent_id"],
+                    utc_now(),
+                ),  # fmt: skip
+            )
+            copied += 1
+        self._event(conn, run["experiment_id"], run["id"], "run.inherited",
+                    {"from": parent, "generation": series["index"] + 1,
+                     "inherit": series.get("inherit"), "selected": best,
+                     "workspaces": {a: source[a] for a in inputs},
+                     "shared_files": copied})  # fmt: skip
+        return {"inputs": inputs}
 
     def _start_run(self, run) -> None:
         snapshot = json.loads(run["snapshot"])
@@ -836,6 +936,8 @@ class Manager:
                 )
             later = joining_agents(world)
             ends_at = int(self.clock()) + config["duration_s"]
+            self._inherited = getattr(self, "_inherited", {})
+            self._inherited[run["id"]] = self._inheritance(conn, run, snapshot)
             for agent in config["agents"]:
                 if agent["agent_id"] in later:
                     continue  # started by its agent_join world event
@@ -892,6 +994,13 @@ class Manager:
         task["ends_at"] = ends_at
         if snapshot.get("seed") is not None:
             task["seed"] = snapshot["seed"]  # for any randomness of the agent's own
+        inputs: tuple[tuple[str, str], ...] = ()
+        inherited = getattr(self, "_inherited", {}).get(run["id"])
+        if inherited is not None:  # a later generation: start from what was left
+            task["goal"] = f"{task.get('goal', '')}\n\n{INHERIT_NOTE}".strip()
+            if agent["agent_id"] in inherited["inputs"]:
+                # The tar holds "workspace/...": unpacked at / it fills /workspace.
+                inputs = (("/", inherited["inputs"][agent["agent_id"]]),)
         self.runner.start(
             AgentSpec(
                 experiment_id=run["experiment_id"],
@@ -902,6 +1011,7 @@ class Manager:
                 task=task,
                 limits=Limits(**spec["limits"]),
                 command=spec.get("command"),
+                inputs=inputs,
             )
         )
         self._set_agent(conn, run["id"], agent["agent_id"], state="running")

@@ -395,6 +395,22 @@ try {
   const cloneYaml = await page.inputValue("#design-yaml");
   check(cloneYaml.includes("(clone)") && cloneYaml.includes("cloned_from: exp-"), "Run page: YAML opens the experiment as a clone");
 
+  // Generations: a series where each run starts from the previous one's files
+  await page.goto(`${base}/#/`);
+  await page.waitForSelector("table.runs tbody tr");
+  await page.locator("table.runs tbody tr").last().click();
+  await page.waitForSelector("button[data-action=repeat]");
+  await page.click("button[data-action=repeat]");
+  await page.fill("#repeat-count", "3");
+  await page.selectOption("#repeat-mode", "generations");
+  await page.click("#repeat-go");
+  await page.waitForFunction(() => location.hash === "#/");
+  await page.waitForSelector("text=gen 3/3");
+  const gens = await page.evaluate(async () => (await (await fetch("/api/runs")).json())
+    .filter((r) => r.series && r.series.mode === "generations").map((r) => [r.series.index, !!r.series.parent, r.series.inherit]));
+  check(JSON.stringify(gens.sort()) === JSON.stringify([[0, false, "same"], [1, true, "same"], [2, true, "same"]]),
+        `Generations: three runs, each with its parent (${JSON.stringify(gens)})`);
+
   // Settings: a key is saved, never shown again, and can be removed
   const secret = "sk-ui-test-0123456789wxyz";
   await page.goto(`${base}/#/settings`);

@@ -38,7 +38,7 @@ from lab.admin.world import validate as validate_world
 from lab.runner.docker_runner import ID_PATTERN
 
 MAX_DESIGN_BYTES = 200_000
-TOP_KEYS = ("name", "duration", "budget_usd", "repetitions", "mode", "seed", "dm_policy",
+TOP_KEYS = ("name", "duration", "budget_usd", "repetitions", "mode", "inherit", "seed", "dm_policy",
             "channels", "groups", "world", "evaluation", "cloned_from")  # fmt: skip
 GROUP_KEYS = ("name", "count", "agents", *SPEC_DEFAULTS)
 DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|sec|m|min|h|hours?)?\s*$")
@@ -156,6 +156,8 @@ def tidy(design: dict[str, Any]) -> dict[str, Any]:
     if out.get("repetitions") == 1:
         out.pop("repetitions", None)
         out.pop("mode", None)
+    if out.get("mode") != "generations" or out.get("inherit") == "same":
+        out.pop("inherit", None)
     if out.get("dm_policy") == "shared_channel":
         out.pop("dm_policy")
     return out
@@ -208,9 +210,13 @@ def parse(source: str | dict[str, Any]) -> dict[str, Any]:
         errors.append("repetitions: a whole number from 1 to 100")
     out["repetitions"] = reps
     mode = data.get("mode", "sequential")
-    if mode not in ("sequential", "parallel"):
-        errors.append("mode: sequential or parallel")
+    if mode not in ("sequential", "parallel", "generations"):
+        errors.append("mode: sequential, parallel or generations")
     out["mode"] = mode
+    inherit = data.get("inherit", "same")
+    if inherit not in ("same", "best"):
+        errors.append("inherit: same or best (for mode: generations)")
+    out["inherit"] = inherit
     seed = data.get("seed")
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or seed < 0):
         errors.append("seed: a whole number, 0 or more")
@@ -335,5 +341,9 @@ def create(manager: Manager, design: dict[str, Any], start: bool = True) -> dict
         design["dm_policy"], design.get("seed"), design.get("cloned_from"),
         design.get("world") or None, design.get("evaluation"),
     )  # fmt: skip
-    runs = manager.create_runs(exp["id"], design["repetitions"], design["mode"]) if start else []
+    runs = (
+        manager.create_runs(exp["id"], design["repetitions"], design["mode"],
+                            design.get("inherit", "same"))
+        if start else []
+    )  # fmt: skip
     return {"experiment": exp, "runs": runs}

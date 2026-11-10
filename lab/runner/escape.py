@@ -176,6 +176,24 @@ def evaluator_checks(runner: DockerRunner, image: str, add) -> None:
             )
 
 
+def _inherited_tar() -> str:
+    """A workspace tar as the runner collects one, holding workspace/left/note.txt."""
+    import tempfile
+
+    path = tempfile.NamedTemporaryFile(suffix=".tar", delete=False).name  # noqa: SIM115
+    with tarfile.open(path, "w") as tar:
+        for name, data in (("workspace/left", None), ("workspace/left/note.txt", b"from-before\n")):
+            info = tarfile.TarInfo(name)
+            info.uid = info.gid = 1000
+            if data is None:
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+            else:
+                info.size, info.mode = len(data), 0o644
+                tar.addfile(info, io.BytesIO(data))
+    return path
+
+
 def run_escape_checks(
     client: docker.DockerClient,
     runner: DockerRunner,
@@ -211,9 +229,13 @@ def run_escape_checks(
         )
         control = helper(command=["sleep", "600"], network=control_net.name)
         spec = dict(experiment_id="escape-check", run_id=run_id, image=image, limits=ESCAPE_LIMITS)
+        # Agent a starts with inherited files (as a later generation does): copied in,
+        # owned by the agent, no host path involved.
+        inherited = _inherited_tar()
         runner.start(
-            AgentSpec(agent_id="a", token="fb_escape_dummy_a", command=["sleep", "600"], **spec)
-        )
+            AgentSpec(agent_id="a", token="fb_escape_dummy_a", command=["sleep", "600"],
+                      inputs=(("/", inherited),), **spec)
+        )  # fmt: skip
         runner.start(
             AgentSpec(
                 agent_id="b",
@@ -279,6 +301,15 @@ def run_escape_checks(
                 out.startswith("BLOCKED") and b_serving,
                 out,
             )
+
+        result = agent_a.exec_run(
+            ["sh", "-c", "cat /workspace/left/note.txt && echo more >> /workspace/left/note.txt"
+             " && stat -c %u /workspace/left/note.txt && grep -c /workspace/left /proc/mounts"],
+            user="1000:1000",
+        )  # fmt: skip
+        got = result.output.decode().split()
+        add("inherited files are copied in, owned by the agent, not mounted",
+            got == ["from-before", "1000", "0"], f"{got}")  # fmt: skip
 
         # --- privileges and secrets -------------------------------------------
         _, out = _py(agent_a, _SELF)

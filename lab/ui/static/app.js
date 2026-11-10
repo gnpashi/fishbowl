@@ -114,6 +114,15 @@ document.getElementById("kill-all").addEventListener("click", async () => {
   }
 });
 
+const SERIES_MODES = [["parallel", "all at once"], ["sequential", "one after another"],
+  ["generations", "as generations: each starts from the previous one's files"],
+  ["generations:best", "as generations: everyone starts from the best scorer's files"]];
+const seriesLabel = (series) => (series ? `${series.mode === "generations" ? "gen " : ""}${series.index + 1}/${series.of}` : "");
+const seriesBody = (repetitions, modeValue) => {
+  const [mode, inherit] = modeValue.split(":");
+  return { repetitions, mode, ...(inherit ? { inherit } : {}) };
+};
+
 // An evaluation's outcome in a few characters: ✓ / ✗ with the score, or its status.
 function evalBadge(evaluation) {
   if (!evaluation) return el("span", { class: "muted" }, "–");
@@ -165,7 +174,7 @@ async function runsView() {
         el("tr", { class: `clickable${selectedRuns.has(run.id) ? " picked" : ""}`, onclick: () => (location.hash = `#/runs/${run.id}`) },
           el("td", { class: "pick" }, pick(run)),
           el("td", {}, el("a", { href: `#/runs/${run.id}` }, run.experiment_name || names[run.experiment_id] || run.id)),
-          el("td", { class: "muted opt" }, run.id, run.series ? ` · ${run.series.index + 1}/${run.series.of}` : ""),
+          el("td", { class: "muted opt" }, run.id, run.series ? ` · ${seriesLabel(run.series)}` : ""),
           el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
           el("td", { class: "opt" }, run.agents.length),
           el("td", {}, evalBadge(run.evaluation)),
@@ -315,7 +324,8 @@ async function compareView() {
           el("td", {}, r.runs.length),
           ...["success", "score", "cost_usd", "elapsed_s", "llm_calls", "messages_sent"].map((m) => cell(m, r.metrics[m]))),
         ...(r.open ? r.runs.map((run) => el("tr", { class: "sub" },
-          el("td", {}, el("a", { href: `#/runs/${run.run_id}` }, run.run_id)), el("td", { class: "muted" }, run.end_reason || ""), el("td", {}, ""),
+          el("td", {}, el("a", { href: `#/runs/${run.run_id}` }, run.run_id)),
+          el("td", { class: "muted" }, [seriesLabel(run.series), run.end_reason].filter(Boolean).join(" · ")), el("td", {}, ""),
           el("td", {}, run.success === null ? "–" : run.success ? "✓" : "✗"), el("td", {}, run.score === null ? "–" : `${Math.round(run.score * 100)}%`),
           el("td", {}, `$${run.cost_usd.toFixed(4)}`), el("td", {}, duration(run.elapsed_s)), el("td", {}, run.llm_calls), el("td", {}, run.messages_sent))) : []),
       ])))) : el("div", { class: "empty" }, "Pick experiments above."));
@@ -476,7 +486,7 @@ function formFromDesign(design) {
   const [duration, unit] = durationParts(design.duration_s);
   return {
     name: design.name, budget: design.budget_usd, duration, duration_unit: unit, seed: design.seed ?? "",
-    repetitions: design.repetitions, mode: design.mode, groups,
+    repetitions: design.repetitions, mode: design.mode, inherit: design.inherit, groups,
     channels: (design.channels || []).filter((c) => !isBoard(c)).map((c) => ({ name: c.name, members: [...c.members] })),
     board: (design.channels || []).some(isBoard), world: design.world || {}, evaluation: design.evaluation || null,
     dm: design.dm_policy !== "none", cloned_from: design.cloned_from || null,
@@ -940,8 +950,8 @@ async function newRunView(options = {}) {
     el("div", { class: "row" },
       field("Repetitions", "(runs of the same experiment)", input("repetitions", { type: "number", min: 1, max: 100, value: d.repetitions || 1 })),
       field("Repeat", null, el("select", { name: "mode", id: "f-mode" },
-        el("option", { value: "parallel", selected: d.mode === "parallel" }, "all at once"),
-        el("option", { value: "sequential", selected: d.mode === "sequential" }, "one after another"))),
+        SERIES_MODES.map(([value, label]) => el("option", { value,
+          selected: value === (d.mode === "generations" && d.inherit === "best" ? "generations:best" : d.mode) }, label)))),
       field("Seed", "(empty: random; repetition i uses seed + i)",
         input("seed", { type: "number", min: 0, step: 1, value: d.seed, placeholder: "random" }))),
     el("h2", {}, "Agents"),
@@ -1001,7 +1011,7 @@ async function newRunView(options = {}) {
     const world = worldUi.collect();
     return {
       name: v.name, duration: Math.max(1, Math.round(num("duration") * num("duration_unit"))), budget_usd: runBudget,
-      repetitions: num("repetitions"), mode: v.mode,
+      ...seriesBody(num("repetitions"), v.mode),
       ...(v.seed !== "" ? { seed: num("seed") } : {}),
       dm_policy: v.dm === "on" ? "shared_channel" : "none",
       channels: [...currentChannels().map((c) => ({ name: c.name, members: c.members })),
@@ -1195,7 +1205,10 @@ async function runView(runId) {
       el("div", { class: "muted" },
         run.id,
         run.end_reason ? ` · ended: ${run.end_reason}` : "",
-        run.series ? ` · repetition ${run.series.index + 1} of ${run.series.of}` : "",
+        run.series ? (run.series.mode === "generations"
+          ? [` · generation ${run.series.index + 1} of ${run.series.of}`,
+             run.series.parent ? [" (from ", el("a", { href: `#/runs/${run.series.parent}` }, run.series.parent), ")"] : ""]
+          : ` · repetition ${run.series.index + 1} of ${run.series.of}`) : "",
         run.seed !== null && run.seed !== undefined ? ` · seed ${run.seed}` : "",
         state.experiment && state.experiment.config.cloned_from
           ? [" · cloned from ", el("a", { href: "#/", title: state.experiment.config.cloned_from }, state.experiment.config.cloned_from)] : ""),
@@ -1246,17 +1259,17 @@ async function runView(runId) {
     if (state.panel === "repeat") {
       const count = el("input", { type: "number", id: "repeat-count", min: 1, max: 100, value: 3, "aria-label": "Repetitions" });
       const mode = el("select", { id: "repeat-mode", "aria-label": "How to run them" },
-        el("option", { value: "parallel" }, "all at once"), el("option", { value: "sequential" }, "one after another"));
+        SERIES_MODES.map(([value, label]) => el("option", { value }, label)));
       return el("div", { class: "panel" }, "Run this experiment ", count, " more times, ", mode, " ",
         el("button", { type: "button", class: "primary", id: "repeat-go", onclick: async () => {
           try {
             await api(`/api/experiments/${state.run.experiment_id}/series`, { method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ repetitions: Number(count.value), mode: mode.value }) });
+              body: JSON.stringify(seriesBody(Number(count.value), mode.value)) });
             location.hash = "#/";
           } catch (err) { toast(`Repeat failed: ${err.message}`); }
         } }, "Start"),
-        el("div", { class: "muted" }, "Repetition i runs with the experiment's seed + i."));
+        el("div", { class: "muted" }, "Repetition i runs with the experiment's seed + i. Generations run one after another; each agent starts with the files left by the generation before (its own predecessor's, or the best scorer's when the experiment has an evaluation), plus the shared files."));
     }
     if (state.panel === "compare") {
       const pick = el("select", { id: "compare-with", "aria-label": "Run to compare with" },

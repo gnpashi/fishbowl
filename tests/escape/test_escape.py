@@ -98,6 +98,7 @@ def test_escape_checks(escape_results):
         "workspace collected",
         "/tmp collected",
         "home directory collected",
+        "inherited files are copied in",
         "nothing in the container names the lab",
         "evaluator: no network",
         "nothing left behind",

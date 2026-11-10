@@ -68,6 +68,9 @@ class AgentSpec:
     task: dict[str, Any] = field(default_factory=dict)
     limits: Limits = field(default_factory=Limits)
     command: list[str] | None = None
+    # Files copied into the container before it starts: (directory in the container, tar
+    # file on the lab side). Copied, never mounted: no host path enters the container.
+    inputs: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("experiment_id", "run_id", "agent_id"):
@@ -145,12 +148,11 @@ class DockerRunner:
         )
         try:
             network.connect(gateway, aliases=[GATEWAY_ALIAS])
-            container = self.client.containers.run(
+            container = self.client.containers.create(
                 spec.image,
                 spec.command,
                 name=name,
                 hostname=spec.agent_id,
-                detach=True,
                 user=AGENT_UID,
                 working_dir=WORKSPACE,
                 network=name,
@@ -172,6 +174,15 @@ class DockerRunner:
                 init=True,
                 ipc_mode="private",
             )
+            try:
+                for dest, tar_path in spec.inputs:
+                    with open(tar_path, "rb") as fh:
+                        if not container.put_archive(dest, fh):
+                            raise RunnerError(f"could not copy inputs into {dest}")
+                container.start()
+            except Exception:
+                container.remove(force=True)
+                raise
         except Exception as exc:
             self._remove_network(network)
             message = str(exc)
@@ -197,6 +208,7 @@ class DockerRunner:
                 "disk_quota": self.require_disk_quota,
                 "network": name,
                 "command": spec.command,
+                "inputs": [dest for dest, _ in spec.inputs],
             },
         )
         return container.id

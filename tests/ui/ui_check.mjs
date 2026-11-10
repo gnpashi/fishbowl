@@ -432,6 +432,17 @@ try {
   await page.waitForSelector("text=Key removed");
   check(true, "Settings: the key can be removed");
 
+  // Settings: a model is added from the OpenRouter catalog, then removed
+  await page.goto(`${base}/#/settings`);
+  await page.waitForSelector("#catalog-openrouter .add-model");
+  await page.fill("#catalog-q-openrouter", "qwen coder");
+  await page.click("#catalog-openrouter .add-model");
+  await page.waitForSelector("text=added as openrouter/qwen/qwen3-coder");
+  check((await page.textContent("#models")).includes("openrouter/qwen/qwen3-coder"), "Settings: a catalog model is added to the models");
+  await page.click("#models button.danger");
+  await page.waitForSelector("#catalog-openrouter .add-model");
+  check(!(await page.textContent("#models")).includes("qwen3-coder"), "Settings: an added model can be removed");
+
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
 } catch (err) {
   check(false, `unexpected: ${err.message}`);

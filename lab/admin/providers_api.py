@@ -3,7 +3,9 @@ compared with what the lab recorded (see lab.provider_keys for how keys are kept
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import sqlite3
 import time
 from typing import Annotated, Any
@@ -12,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from lab import provider_keys
-from lab.gateway.config import load_providers
+from lab.gateway.config import Model, extra_models, extra_models_path, load_providers
 from lab.store import connect
 
 logger = logging.getLogger("fishbowl.admin.providers")
@@ -88,6 +90,7 @@ def list_providers(conn: Db) -> list[dict[str, Any]]:
             "ui_key": provider_keys.key_info(name),
             "status": status,
             "has_balance": bool(p.balance_url),
+            "has_catalog": bool(p.catalog_url),
             "spending_24h": spending(conn, name, 24) if p.kind == "openai" else None,
             "spending_all": spending(conn, name, None) if p.kind == "openai" else None,
         })  # fmt: skip
@@ -132,3 +135,91 @@ def check(name: str) -> dict[str, Any]:
     if _provider(name).kind != "openai":
         raise HTTPException(422, f"provider {name!r} has nothing to check")
     return {"provider": name, "check_requested_at": provider_keys.request_check(name)}
+
+
+# --- models added from a provider's catalog (stored on the data disk) -------------------
+
+MODEL_NAME = re.compile(r"^[a-z0-9][a-z0-9._:/-]{0,99}$")
+MAX_OUTPUT_CAP = 8192
+
+
+@router.get("/api/providers/{name}/catalog")
+def catalog(name: str, q: str = "", limit: int = 50) -> dict[str, Any]:
+    """The provider's models that can call tools, as the gateway last fetched them."""
+    if not _provider(name).catalog_url:
+        raise HTTPException(422, f"provider {name!r} has no catalog")
+    data = provider_keys.read_catalog(name) or {"fetched_at": None, "models": []}
+    words = q.lower().split()
+    models = [m for m in data["models"]
+              if all(w in (m["id"] + " " + m["name"]).lower() for w in words)]  # fmt: skip
+    models.sort(key=lambda m: (m["price_in_per_m"] + m["price_out_per_m"], m["id"]))
+    added = {m["upstream"]: n for n, m in extra_models().items() if m.get("provider") == name}
+    shown = models[: max(1, min(limit, 200))]
+    return {"fetched_at": data["fetched_at"], "total": len(data["models"]), "matches": len(models),
+            "models": [{**m, "added_as": added.get(m["id"])} for m in shown]}  # fmt: skip
+
+
+@router.post("/api/providers/{name}/catalog/refresh")
+def refresh_catalog(name: str) -> dict[str, Any]:
+    if not _provider(name).catalog_url:
+        raise HTTPException(422, f"provider {name!r} has no catalog")
+    return {"provider": name, "requested_at": provider_keys.request_catalog(name)}
+
+
+class ModelIn(BaseModel):
+    provider: str
+    upstream: str = Field(min_length=1, max_length=200)
+    name: str | None = Field(default=None, max_length=100)
+
+
+def _save_models(models: dict[str, Any]) -> None:
+    path = extra_models_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(models, indent=2, sort_keys=True))
+    tmp.replace(path)
+
+
+@router.post("/api/models", status_code=201)
+def add_model(body: ModelIn) -> dict[str, Any]:
+    """Add one of a provider's catalog models, with the catalog's prices (the lab prices
+    every call with them). Agents can be given it from the next run on."""
+    provider = _provider(body.provider)
+    entry = next((m for m in (provider_keys.read_catalog(body.provider) or {}).get("models", [])
+                  if m["id"] == body.upstream), None)  # fmt: skip
+    if not provider.catalog_url or entry is None:
+        raise HTTPException(422, "not in the provider's catalog (refresh it, or check the id)")
+    name = (body.name or f"{body.provider}/{body.upstream}").lower()
+    if not MODEL_NAME.match(name):
+        raise HTTPException(422, "a model name is lowercase letters, digits and . _ : / -")
+    config = load_providers()
+    if name in config.models:
+        raise HTTPException(409, f"there is already a model {name!r}")
+    model = {
+        "provider": body.provider, "upstream": body.upstream,
+        "price_in_per_m": entry["price_in_per_m"], "price_out_per_m": entry["price_out_per_m"],
+        "price_in_cached_per_m": min(entry["price_in_cached_per_m"], entry["price_in_per_m"]),
+        "max_output": min(entry.get("max_output") or MAX_OUTPUT_CAP, MAX_OUTPUT_CAP),
+        "prices_checked": time.strftime("%Y-%m-%d", time.gmtime()) + f", {body.provider} catalog",
+    }  # fmt: skip
+    try:
+        Model.model_validate(model)
+    except ValueError as exc:
+        raise HTTPException(422, f"the catalog entry is not usable: {exc}") from exc
+    models = extra_models()
+    models[name] = model
+    _save_models(models)
+    logger.info("model %s added from the %s catalog", name, body.provider)
+    return {"name": name, **model}
+
+
+@router.delete("/api/models/{name:path}")
+def remove_model(name: str) -> dict[str, Any]:
+    """Remove a model added here (models in providers.yaml cannot be removed here). Runs
+    that used it keep its prices in their snapshot."""
+    models = extra_models()
+    if name not in models:
+        raise HTTPException(404, f"{name!r} was not added here")
+    del models[name]
+    _save_models(models)
+    return {"removed": name}

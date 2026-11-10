@@ -100,6 +100,12 @@ def _seed_conversation(db_file, run):
 def ui_server(db_file, tmp_path, monkeypatch):
     monkeypatch.setenv("FISHBOWL_SECRETS_DIR", str(tmp_path / "secrets"))
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    from lab import provider_keys
+
+    provider_keys.write_catalog("openrouter", {"fetched_at": 1.0, "models": [
+        {"id": "qwen/qwen3-coder", "name": "Qwen3 Coder", "price_in_per_m": 0.2,
+         "price_out_per_m": 0.8, "price_in_cached_per_m": 0.05, "context_length": 262144,
+         "max_output": 65536, "reasoning": True}]})  # fmt: skip
     manager = Manager(FakeRunner(), db_path=db_file)
     spec = manager.create_spec("worker", {"goal": "x"})
     exp = manager.create_experiment(

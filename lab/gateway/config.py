@@ -1,5 +1,6 @@
 """Provider and model configuration (providers.yaml)."""
 
+import json
 import os
 import re
 from pathlib import Path
@@ -22,8 +23,12 @@ class Provider(BaseModel):
     # Daily windows (UTC, "HH:MM-HH:MM") when the provider charges its peak prices.
     # Outside them a model's `off_peak` prices apply. Empty: always peak prices.
     peak_hours_utc: list[str] = Field(default_factory=list)
-    # Where the gateway reads the account balance (DeepSeek's /user/balance format).
+    # Where the gateway reads the account balance, and in which provider's format.
     balance_url: str = ""
+    balance_format: Literal["deepseek", "openrouter"] = "deepseek"
+    # A public list of the provider's models and prices (OpenRouter's format), from which
+    # models can be added in the UI.
+    catalog_url: str = ""
 
     @model_validator(mode="after")
     def _check_windows(self) -> "Provider":
@@ -81,7 +86,32 @@ class ProvidersConfig(BaseModel):
         return self
 
 
+def extra_models_path() -> Path:
+    """Models added from the UI: on the lab's data disk, merged into providers.yaml."""
+    return Path(os.environ.get("FISHBOWL_EXTRA_MODELS", "/data/models.json"))
+
+
+def extra_models() -> dict:
+    try:
+        data = json.loads(extra_models_path().read_text())
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def load_providers(path: str | os.PathLike[str] | None = None) -> ProvidersConfig:
     target = path or os.environ.get("FISHBOWL_PROVIDERS") or DEFAULT_PROVIDERS_PATH
     with open(target, encoding="utf-8") as fh:
-        return ProvidersConfig.model_validate(yaml.safe_load(fh))
+        data = yaml.safe_load(fh)
+    extras = extra_models() if path is None else {}
+    for name, model in extras.items():
+        data["models"].setdefault(name, model)  # providers.yaml wins on a clash
+    try:
+        return ProvidersConfig.model_validate(data)
+    except ValueError:
+        if not extras:
+            raise
+        for name in extras:  # a bad added model must not take the lab down
+            if data["models"].get(name) is extras[name]:
+                del data["models"][name]
+        return ProvidersConfig.model_validate(data)

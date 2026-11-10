@@ -24,6 +24,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from lab import __version__
 from lab.admin.world import WorldError, joining_agents, postmortem_text
 from lab.admin.world import validate as validate_world
@@ -728,9 +730,17 @@ class Manager:
 
         path = self.providers_path or os.environ.get("FISHBOWL_PROVIDERS") or DEFAULT_PROVIDERS_PATH
         try:
-            return Path(path).read_text(encoding="utf-8")
+            text = Path(path).read_text(encoding="utf-8")
         except OSError:
             return ""
+        from lab.gateway.config import extra_models
+
+        extras = extra_models()
+        if extras:  # models added in the UI: their prices are conditions of the run too
+            text += "\n# Models added in the UI (/data/models.json):\n" + yaml.safe_dump(
+                {"added_models": extras}, sort_keys=True
+            )
+        return text
 
     def _run_row(self, run_id: str):
         conn = self._db()

@@ -473,9 +473,10 @@ def limits(manager: Mgr) -> dict[str, Any]:
 @app.get("/api/models")
 def list_models() -> list[dict[str, Any]]:
     """Models agents can be given, with their prices (USD per million tokens)."""
-    from lab.gateway.config import load_providers
+    from lab.gateway.config import extra_models, load_providers
 
     config = load_providers()
+    added = extra_models()
     return [
         {
             "name": name,
@@ -485,6 +486,7 @@ def list_models() -> list[dict[str, Any]]:
             "price_out_per_m": model.price_out_per_m,
             "max_output": model.max_output,
             "mock": config.providers[model.provider].kind == "mock",
+            "added": name in added,
         }
         for name, model in config.models.items()
     ]

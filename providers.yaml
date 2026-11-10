@@ -20,6 +20,13 @@ providers:
     # safe direction. A call is priced off-peak only if it starts and ends outside these.
     peak_hours_utc: ["01:00-04:00", "06:00-10:00"]
     balance_url: https://api.deepseek.com/user/balance   # read by the gateway's monitor
+  openrouter:
+    kind: openai            # OpenAI-compatible; one key, many models (added in Settings)
+    base_url: https://openrouter.ai/api/v1
+    key_env: OPENROUTER_API_KEY
+    balance_url: https://openrouter.ai/api/v1/credits
+    balance_format: openrouter
+    catalog_url: https://openrouter.ai/api/v1/models   # public; prices per token
   mock:
     kind: mock              # in-process fake provider: no network, no cost to anyone
     base_url: ""

@@ -139,3 +139,37 @@ def balance_history(provider: str) -> list[dict[str, Any]]:
         with contextlib.suppress(ValueError):
             out.append(json.loads(line))
     return out
+
+
+# --- model catalogs (fetched by the gateway, read by the admin service) ---------------
+
+
+def request_catalog(provider: str) -> float:
+    at = time.time()
+    _write_private(secrets_dir() / f"catalog-request-{provider}", str(at).encode())
+    return at
+
+
+def pending_catalogs() -> list[str]:
+    try:
+        return sorted(
+            p.name[len("catalog-request-") :] for p in secrets_dir().glob("catalog-request-*")
+        )
+    except OSError:
+        return []
+
+
+def clear_catalog_request(provider: str) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        (secrets_dir() / f"catalog-request-{provider}").unlink()
+
+
+def write_catalog(provider: str, catalog: dict[str, Any]) -> None:
+    _write_private(secrets_dir() / f"catalog-{provider}.json", json.dumps(catalog).encode())
+
+
+def read_catalog(provider: str) -> dict[str, Any] | None:
+    try:
+        return json.loads((secrets_dir() / f"catalog-{provider}.json").read_text())
+    except (OSError, ValueError):
+        return None

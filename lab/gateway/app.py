@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 
 from lab import __version__, provider_keys
 from lab.gateway import files, messages, monitor, sampling
-from lab.gateway.config import ProvidersConfig, load_providers
+from lab.gateway.config import ProvidersConfig, extra_models_path, load_providers
 from lab.gateway.pricing import (
     actual_nusd,
     input_tokens_upper_bound,
@@ -70,6 +70,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.providers = providers or load_providers()
+        app.state.fixed_providers = providers is not None
+        app.state.extra_mtime = _extra_mtime()
         app.state.http = httpx.Client(transport=transport)
         conn = connect()
         try:
@@ -210,7 +212,7 @@ def create_app(
         # The DB and the provider call block; run them off the event loop so one slow
         # model call does not stall every other agent.
         return await run_in_threadpool(
-            _complete, request.app.state.providers, request.app.state.http, db, cred, raw
+            _complete, _providers(request.app), request.app.state.http, db, cred, raw
         )
 
     return app
@@ -436,6 +438,23 @@ def _record_report(db: sqlite3.Connection, cred: Credential, raw: bytes) -> JSON
         payload={"kind": body["kind"], "data": data},
     )
     return JSONResponse({"ok": True})
+
+
+def _extra_mtime() -> float | None:
+    try:
+        return extra_models_path().stat().st_mtime
+    except OSError:
+        return None
+
+
+def _providers(app) -> ProvidersConfig:
+    """The provider config, reloaded when a model was added or removed in the UI."""
+    if not app.state.fixed_providers:
+        mtime = _extra_mtime()
+        if mtime != app.state.extra_mtime:
+            app.state.providers = load_providers()
+            app.state.extra_mtime = mtime
+    return app.state.providers
 
 
 def wall_clock() -> float:

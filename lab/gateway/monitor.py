@@ -44,16 +44,53 @@ def check(http: httpx.Client, name: str, provider, key: str | None = None) -> di
     status["ok"] = True
     if provider.balance_url:
         try:
-            infos = r.json().get("balance_infos") or []
-            usd = next(
-                (b for b in infos if b.get("currency") == "USD"), infos[0] if infos else None
-            )
-            if usd:
-                status["balance"] = {"currency": usd.get("currency"),
-                                     "total": float(usd.get("total_balance"))}  # fmt: skip
-        except (ValueError, TypeError, AttributeError):
+            body = r.json()
+            if provider.balance_format == "openrouter":  # {"data": {total_credits, total_usage}}
+                d = body["data"]
+                total = float(d["total_credits"]) - float(d["total_usage"])
+                status["balance"] = {"currency": "USD", "total": round(total, 6)}
+            else:  # DeepSeek: {"balance_infos": [{currency, total_balance}]}
+                infos = body.get("balance_infos") or []
+                usd = next(
+                    (b for b in infos if b.get("currency") == "USD"), infos[0] if infos else None
+                )
+                if usd:
+                    status["balance"] = {"currency": usd.get("currency"),
+                                         "total": float(usd.get("total_balance"))}  # fmt: skip
+        except (ValueError, TypeError, AttributeError, KeyError):
             status["balance_error"] = "unexpected balance format"
     return status
+
+
+def fetch_catalog(http: httpx.Client, name: str, provider) -> dict[str, Any]:
+    """The provider's public model list (OpenRouter format), only models that can call
+    tools (the agent needs them), with prices per million tokens."""
+    r = http.get(provider.catalog_url, timeout=30)
+    r.raise_for_status()
+    models = []
+    for m in r.json().get("data") or []:
+        try:
+            params = m.get("supported_parameters") or []
+            if "tools" not in params:
+                continue
+            pricing = m.get("pricing") or {}
+            prompt = float(pricing.get("prompt") or 0) * 1e6
+            completion = float(pricing.get("completion") or 0) * 1e6
+            cached = pricing.get("input_cache_read")
+            top = m.get("top_provider") or {}
+            models.append({
+                "id": m["id"], "name": m.get("name") or m["id"],
+                "price_in_per_m": round(prompt, 6), "price_out_per_m": round(completion, 6),
+                "price_in_cached_per_m": round(float(cached) * 1e6 if cached else prompt, 6),
+                "context_length": m.get("context_length"),
+                "max_output": top.get("max_completion_tokens"),
+                "reasoning": "reasoning" in params,
+            })  # fmt: skip
+        except (KeyError, TypeError, ValueError):
+            continue
+    catalog = {"fetched_at": time.time(), "models": models}
+    provider_keys.write_catalog(name, catalog)
+    return catalog
 
 
 def _source(name: str, provider) -> str:
@@ -79,6 +116,14 @@ def start(http: httpx.Client, config: ProvidersConfig, stop: threading.Event) ->
         last: dict[str, float] = {}
         while not stop.is_set():
             try:
+                for name in provider_keys.pending_catalogs():
+                    provider_keys.clear_catalog_request(name)
+                    provider = config.providers.get(name)
+                    if provider is not None and provider.catalog_url:
+                        try:
+                            fetch_catalog(http, name, provider)
+                        except (httpx.HTTPError, ValueError):
+                            logger.exception("fetching the %s catalog failed", name)
                 wanted = set(provider_keys.pending_checks()) & set(real)
                 for name in real:
                     if time.time() - last.get(

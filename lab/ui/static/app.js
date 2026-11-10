@@ -286,7 +286,68 @@ async function settingsView() {
   app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("h1", {}, "Settings"),
     el("h2", {}, "Model providers"),
     el("p", { class: "muted" }, "A key saved here is stored on the lab's data disk for the gateway only. It is never shown again, sent to agents, logged or exported. The gateway checks keys and reads the balance every 10 minutes, or when you press Test."),
-    el("div", { class: "providers" }, providers.map(card)));
+    el("div", { class: "providers" }, providers.map(card)),
+    await modelsSection(providers));
+}
+
+// Models: the ones agents can be given, and a provider's catalog to add more from.
+async function modelsSection(providers) {
+  let models = [];
+  try { models = await api("/api/models"); } catch { /* shown empty */ }
+  const perM = (v) => `$${Number(v).toFixed(v < 1 ? 3 : 2)}`;
+  const list = el("div", { class: "scroll" }, el("table", { class: "comparison", id: "models" },
+    el("thead", {}, el("tr", {}, ["Model", "Provider", "In / M", "Cached / M", "Out / M", ""].map((h) => el("th", {}, h)))),
+    el("tbody", {}, models.map((m) => el("tr", {},
+      el("td", {}, m.name), el("td", {}, m.provider),
+      el("td", {}, perM(m.price_in_per_m)), el("td", {}, perM(m.price_in_cached_per_m)), el("td", {}, perM(m.price_out_per_m)),
+      el("td", {}, m.added ? el("button", { type: "button", class: "danger", onclick: async () => {
+        if (!confirm(`Remove ${m.name}? Runs that used it keep its prices.`)) return;
+        try { await api(`/api/models/${m.name}`, { method: "DELETE" }); toast("Model removed"); settingsView(); }
+        catch (err) { toast(`Not removed: ${err.message}`); }
+      } }, "Remove") : el("span", { class: "muted small" }, m.mock ? "test" : "providers.yaml")))))));
+  const catalogs = providers.filter((p) => p.has_catalog).map((p) => {
+    const q = el("input", { type: "search", id: `catalog-q-${p.name}`, placeholder: "search, e.g. qwen, llama, gemini", spellcheck: "false" });
+    const out = el("div", { class: "catalog", id: `catalog-${p.name}` });
+    const load = async () => {
+      let r;
+      try { r = await api(`/api/providers/${p.name}/catalog?limit=40&q=${encodeURIComponent(q.value)}`); }
+      catch (err) { out.replaceChildren(el("div", { class: "error" }, err.message)); return; }
+      if (!r.fetched_at) { out.replaceChildren(el("div", { class: "muted" }, "Not fetched yet: press Refresh catalog.")); return; }
+      out.replaceChildren(
+        el("div", { class: "muted small" }, `${r.matches} of ${r.total} models that can call tools, cheapest first (fetched ${ago(r.fetched_at)}). Prices are the catalog's, per million tokens.`),
+        el("div", { class: "scroll" }, el("table", { class: "comparison" },
+          el("thead", {}, el("tr", {}, ["Model", "In / M", "Out / M", "Context", ""].map((h) => el("th", {}, h)))),
+          el("tbody", {}, r.models.map((m) => el("tr", {},
+            el("td", {}, m.name, el("div", { class: "muted small" }, m.id, m.reasoning ? " · reasoning" : "")),
+            el("td", {}, perM(m.price_in_per_m)), el("td", {}, perM(m.price_out_per_m)),
+            el("td", {}, m.context_length ? `${Math.round(m.context_length / 1000)}k` : "–"),
+            el("td", {}, m.added_as ? el("span", { class: "muted small" }, `added as ${m.added_as}`)
+              : el("button", { type: "button", class: "add-model", onclick: async () => {
+                try {
+                  const added = await api("/api/models", { method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ provider: p.name, upstream: m.id }) });
+                  toast(`Added ${added.name}`); settingsView();
+                } catch (err) { toast(`Not added: ${err.message}`); }
+              } }, "Add"))))))));
+    };
+    let timer;
+    q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 300); });
+    load();
+    return el("div", { class: "card" }, el("h3", {}, `${p.name} catalog`),
+      el("div", { class: "key-row" }, q, el("button", { type: "button", onclick: async () => {
+        const r = await api(`/api/providers/${p.name}/catalog/refresh`, { method: "POST" });
+        out.replaceChildren(el("div", { class: "muted" }, "Fetching…"));
+        for (let i = 0; i < 20; i++) {
+          await new Promise((res) => setTimeout(res, 1500));
+          const c = await api(`/api/providers/${p.name}/catalog?limit=1`);
+          if (c.fetched_at && c.fetched_at >= r.requested_at - 1) { load(); return; }
+        }
+        out.replaceChildren(el("div", { class: "muted" }, "No answer from the gateway yet (is it running?)."));
+      } }, "Refresh catalog")), out);
+  });
+  return el("div", {}, el("h2", {}, "Models"),
+    el("p", { class: "muted" }, "What agents can be given. Models added from a catalog are kept on the lab's data disk with the catalog's prices; the lab prices every call with them, and each run records them in its snapshot. Check a model's prices on the provider's site before a long experiment."),
+    list, catalogs);
 }
 
 // --- compare experiments (stage 10) -------------------------------------------------

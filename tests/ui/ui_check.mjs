@@ -29,6 +29,8 @@ try {
   check(true, "runs list shows the run");
   const listText = await page.textContent("main");
   check(listText.includes("ui test") && listText.includes("running"), "list shows experiment name and state");
+  check(await page.locator("tr.exp-row").count() >= 1 && (await page.textContent("tr.exp-row")).includes("1 run"),
+        "Runs list: runs are grouped under their experiment");
 
   // Runs list: an export icon per run, and several runs in one file
   check(await page.locator(`a.icon-button[href="/api/runs/${runId}/export"]`).count() === 1, "Runs list: an export icon per run");
@@ -163,7 +165,7 @@ try {
   check(true, "Repeat: the runs list shows a series of 2");
 
   // Clone & edit: the form opens filled in from the experiment; change the duration only
-  await page.locator("table tbody tr").first().click();
+  await page.locator("table tbody tr.clickable").first().click();
   await page.waitForSelector("#clone");
   await page.click("#clone");
   await page.waitForSelector(".clone-note");
@@ -399,7 +401,7 @@ try {
   check(true, "YAML: an example starts (its 5 runs are listed)");
 
   // A run's experiment opens as YAML, as a clone
-  await page.locator("table tbody tr").first().click();
+  await page.locator("table tbody tr.clickable").first().click();
   await page.waitForSelector("#edit-yaml");
   await page.click("#edit-yaml");
   await page.waitForSelector("#design-yaml:visible");
@@ -421,6 +423,35 @@ try {
     .filter((r) => r.series && r.series.mode === "generations").map((r) => [r.series.index, !!r.series.parent, r.series.inherit]));
   check(JSON.stringify(gens.sort()) === JSON.stringify([[0, false, "same"], [1, true, "same"], [2, true, "same"]]),
         `Generations: three runs, each with its parent (${JSON.stringify(gens)})`);
+
+  // Experiment page: its runs, and runs added to it; a run and an experiment can be deleted
+  const expId = await page.evaluate(async (rid) => (await (await fetch(`/api/runs/${rid}`)).json()).experiment_id, runId);
+  const countRuns = () => page.evaluate(async (id) => (await (await fetch("/api/runs")).json()).filter((r) => r.experiment_id === id).length, expId);
+  const before = await countRuns();
+  await page.goto(`${base}/#/runs/${runId}`);
+  await page.waitForSelector("#experiment-link");
+  await page.click("#experiment-link");
+  await page.waitForSelector("#add-go");
+  check((await page.textContent("#experiment-summary")).includes(`${before} runs`), `Experiment page: shows its ${before} runs`);
+  await page.fill("#add-count", "2");
+  await page.selectOption("#add-mode", "sequential");
+  await page.click("#add-go");
+  await page.waitForSelector(`text=${before + 2} runs`);
+  check(await countRuns() === before + 2, "Experiment page: two runs added to the same experiment");
+  await page.goto(`${base}/#/`);
+  await page.waitForSelector(`tr.exp-row[data-experiment="${expId}"] .add-run`);
+  await page.click(`tr.exp-row[data-experiment="${expId}"] .add-run`);
+  await page.waitForSelector(`tr.exp-row[data-experiment="${expId}"] >> text=${before + 3} runs`);
+  check(await countRuns() === before + 3, "Runs list: + Run adds a run to the experiment");
+  await page.click(`tr.exp-row[data-experiment="${expId}"] .delete-experiment`);  // some runs are active: refused
+  await page.waitForSelector("text=stop it first");
+  check(await countRuns() === before + 3, "Delete experiment: refused while its runs are active");
+  await page.goto(`${base}/#/runs/${runId}`);  // this one was stopped earlier: it has ended
+  await page.waitForSelector("#delete-run");
+  await page.click("#delete-run");
+  await page.waitForFunction(() => location.hash.startsWith("#/experiments/"));
+  check(await countRuns() === before + 2, "Delete run: an ended run is gone from its experiment");
+  check(await page.evaluate(async (rid) => (await fetch(`/api/runs/${rid}`)).status, runId) === 404, "Delete run: its page is gone");
 
   // Settings: a key is saved, never shown again, and can be removed
   const secret = "sk-ui-test-0123456789wxyz";
@@ -451,7 +482,9 @@ try {
   await page.waitForSelector("#catalog-openrouter .add-model");
   check(!(await page.textContent("#models")).includes("qwen3-coder"), "Settings: an added model can be removed");
 
-  check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
+  // the refused delete (409) and the deleted run's page (404) are expected, and logged by the browser
+  const unexpected = errors.filter((e) => !/status of (404|409)/.test(e));
+  check(unexpected.length === 0, `no browser errors ${unexpected.length ? JSON.stringify(unexpected) : ""}`);
 } catch (err) {
   check(false, `unexpected: ${err.message}`);
 } finally {

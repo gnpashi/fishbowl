@@ -95,6 +95,7 @@ function route() {
   cleanup = () => {};
   const match = location.hash.match(/^#\/runs\/([a-z0-9-]+)$/);
   if (match) runView(match[1]);
+  else if (/^#\/experiments\/exp-[a-z0-9]+$/.test(location.hash)) experimentView(location.hash.split("/").pop());
   else if (location.hash === "#/new") newRunView();
   else if (location.hash === "#/compare") compareView();
   else if (location.hash === "#/settings") settingsView();
@@ -144,12 +145,58 @@ const exportLink = (href, label) => el("a", { href, download: true, class: "icon
 // Runs picked for a batch export; kept across the list's refreshes.
 const selectedRuns = new Set();
 
+// Delete (hide) an ended run or an experiment with its runs; the events are kept.
+async function deleteItem(kind, id, label, after) {
+  const what = kind === "run" ? `run ${id}` : `experiment "${label}" and all its runs`;
+  if (!confirm(`Delete ${what}? It disappears from the lists and Compare. The recorded events are kept.`)) return;
+  try {
+    await api(`/api/${kind === "run" ? "runs" : "experiments"}/${id}`, { method: "DELETE" });
+    toast(`Deleted ${kind === "run" ? id : label}`);
+    after();
+  } catch (err) { toast(`Not deleted: ${err.message}`); }
+}
+
+const ended = (run) => run.state === "finished" || run.state === "failed";
+
+// One run's row; `render` redraws the table after a change.
+function runRow(run, number, { picked, pick, render }) {
+  return el("tr", { class: `clickable${picked ? " picked" : ""}`, onclick: () => (location.hash = `#/runs/${run.id}`) },
+    el("td", { class: "pick" }, pick),
+    el("td", {}, el("a", { href: `#/runs/${run.id}` }, `#${number}`), " ",
+      el("span", { class: "muted opt" }, run.id, run.series ? ` · ${seriesLabel(run.series)}` : "")),
+    el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
+    el("td", { class: "opt" }, run.agents.length),
+    el("td", {}, evalBadge(run.evaluation)),
+    el("td", { class: "opt" }, time(run.started_at || run.created_at)),
+    el("td", { class: "opt" }, duration(runDuration(run))),
+    el("td", {}, spentBar(run.budget)),
+    el("td", { class: "pick nowrap" }, exportLink(`/api/runs/${run.id}/export`, `Export ${run.id}`),
+      ended(run) ? el("button", { type: "button", class: "icon-button danger delete-run", title: `Delete ${run.id}`,
+        "aria-label": `Delete ${run.id}`, onclick: (e) => { e.stopPropagation(); deleteItem("run", run.id, run.id, render); } }, "×") : null));
+}
+
+const RUN_COLUMNS = ["Run", "State", "Agents", "Result", "Started", "Time", "Spent"];
+
+// An experiment's result in one line: how many of its ended runs passed the evaluation.
+function experimentSummary(runs) {
+  const done = runs.filter((r) => r.evaluation && r.evaluation.status === "done");
+  const passed = done.filter((r) => r.evaluation.success).length;
+  const spent = runs.reduce((t, r) => t + ((r.budget && r.budget.spent_usd) || 0), 0);
+  return [`${runs.length} run${runs.length === 1 ? "" : "s"}`,
+    done.length ? ` · ${passed}/${done.length} passed` : "", ` · ${usd(spent)}`].join("");
+}
+
+// Add runs to an experiment, in the experiment (seeds continue from its earlier runs).
+async function addRuns(experimentId, count = 1, modeValue = "parallel") {
+  await api(`/api/experiments/${experimentId}/series`, { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(seriesBody(count, modeValue)) });
+}
+
 async function runsView() {
   let timer;
   const render = async () => {
     try {
       const [runs, experiments] = await Promise.all([api("/api/runs"), api("/api/experiments")]);
-      const names = Object.fromEntries(experiments.map((e) => [e.id, e.name]));
       for (const id of [...selectedRuns]) if (!runs.some((r) => r.id === id)) selectedRuns.delete(id);
       const pick = (run) => {
         const box = el("input", { type: "checkbox", class: "pick-run", "data-run": run.id, checked: selectedRuns.has(run.id),
@@ -170,34 +217,97 @@ async function runsView() {
             downloadIcon(), ` Export ${n} run${n === 1 ? "" : "s"} (one file)`)
           : el("span", { class: "muted" }, "Tick runs to export several in one file."),
         n ? el("button", { type: "button", onclick: () => { selectedRuns.clear(); render(); } }, "Clear") : null);
-      const rows = runs.slice().reverse().map((run) =>
-        el("tr", { class: `clickable${selectedRuns.has(run.id) ? " picked" : ""}`, onclick: () => (location.hash = `#/runs/${run.id}`) },
-          el("td", { class: "pick" }, pick(run)),
-          el("td", {}, el("a", { href: `#/runs/${run.id}` }, run.experiment_name || names[run.experiment_id] || run.id)),
-          el("td", { class: "muted opt" }, run.id, run.series ? ` · ${seriesLabel(run.series)}` : ""),
-          el("td", {}, badge(run.state), run.end_reason ? el("span", { class: "muted" }, ` ${run.end_reason}`) : null),
-          el("td", { class: "opt" }, run.agents.length),
-          el("td", {}, evalBadge(run.evaluation)),
-          el("td", { class: "opt" }, time(run.started_at || run.created_at)),
-          el("td", { class: "opt" }, duration(runDuration(run))),
-          el("td", {}, spentBar(run.budget)),
-          el("td", { class: "pick" }, exportLink(`/api/runs/${run.id}/export`, `Export ${run.id}`))));
+      // Every run belongs to an experiment: runs are grouped under theirs, newest group first.
+      const byExperiment = new Map(experiments.map((e) => [e.id, []]));
+      for (const run of runs) (byExperiment.get(run.experiment_id) || byExperiment.set(run.experiment_id, []).get(run.experiment_id)).push(run);
+      const newest = (list, exp) => (list.length ? list[list.length - 1].created_at : exp ? exp.created_at : "");
+      const groups = [...byExperiment.entries()].map(([id, list]) => {
+        const exp = experiments.find((e) => e.id === id);
+        return { id, exp, list, name: exp ? exp.name : (list[0] && list[0].experiment_name) || id };
+      }).sort((a, b) => newest(b.list, b.exp).localeCompare(newest(a.list, a.exp)));
+      const rows = groups.flatMap((g) => {
+        const boxes = g.list.length > 0 && g.list.every((r) => selectedRuns.has(r.id));
+        const groupBox = el("input", { type: "checkbox", class: "pick-experiment", "aria-label": `Select the runs of ${g.name}`,
+          checked: boxes, disabled: g.list.length === 0 });
+        groupBox.addEventListener("change", () => {
+          for (const r of g.list) groupBox.checked ? selectedRuns.add(r.id) : selectedRuns.delete(r.id);
+          render();
+        });
+        const head = el("tr", { class: "exp-row", "data-experiment": g.id },
+          el("td", { class: "pick" }, groupBox),
+          el("td", { colspan: 7 }, el("a", { href: `#/experiments/${g.id}`, class: "exp-name" }, g.name),
+            el("span", { class: "muted" }, ` · ${experimentSummary(g.list)}`)),
+          el("td", { class: "pick nowrap" },
+            el("button", { type: "button", class: "add-run", title: "Add one more run to this experiment",
+              onclick: async () => { try { await addRuns(g.id); toast("Run added"); render(); } catch (err) { toast(`Not added: ${err.message}`); } } }, "+ Run"),
+            el("button", { type: "button", class: "icon-button danger delete-experiment", title: `Delete ${g.name}`,
+              "aria-label": `Delete experiment ${g.name}`, onclick: () => deleteItem("experiment", g.id, g.name, render) }, "×")));
+        return [head, ...g.list.map((run, i) => runRow(run, i + 1, { picked: selectedRuns.has(run.id), pick: pick(run), render }))];
+      });
       app.replaceChildren(
         el("h1", {}, "Runs"),
-        runs.length ? toolbar : null,
-        runs.length
+        groups.length ? toolbar : null,
+        groups.length
           ? el("table", { class: "runs" },
               el("thead", {}, el("tr", {}, el("th", { class: "pick" }, all),
-                ["Experiment", "Run", "State", "Agents", "Result", "Started", "Time", "Spent"].map((h) => el("th", { class: ["Run", "Agents", "Started", "Time"].includes(h) ? "opt" : "" }, h)),
+                RUN_COLUMNS.map((h) => el("th", { class: ["Agents", "Started", "Time"].includes(h) ? "opt" : "" }, h)),
                 el("th", { class: "pick" }, el("span", { class: "sr-only" }, "Export")))),
               el("tbody", {}, rows))
-          : el("div", { class: "empty" }, "No runs yet. Create agent specs, an experiment and a run through the Admin API."));
+          : el("div", { class: "empty" }, "No experiments yet. Press New run."));
     } catch (err) {
       app.replaceChildren(el("div", { class: "empty" }, `Cannot load runs: ${err.message}`));
     }
   };
   await render();
   timer = setInterval(render, 3000);
+  cleanup = () => clearInterval(timer);
+}
+
+// An experiment: its runs, and adding more runs to it.
+async function experimentView(experimentId) {
+  let experiment;
+  try { experiment = await api(`/api/experiments/${experimentId}`); }
+  catch (err) { app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")), el("div", { class: "empty" }, `Cannot load experiment: ${err.message}`)); return; }
+  const config = experiment.config;
+  const count = el("input", { type: "number", id: "add-count", min: 1, max: 100, value: 3, "aria-label": "Number of runs" });
+  const mode = el("select", { id: "add-mode", "aria-label": "How to run them" }, SERIES_MODES.map(([value, label]) => el("option", { value }, label)));
+  const list = el("div");
+  const heading = el("div");
+  const render = async () => {
+    try {
+      const runs = (await api("/api/runs")).filter((r) => r.experiment_id === experimentId);
+      const pick = () => el("span");
+      heading.replaceChildren(el("div", { class: "muted", id: "experiment-summary" }, experimentSummary(runs)),
+        runs.length > 0 ? el("a", { class: "button", id: "export-experiment", download: true,
+          href: `/api/export?runs=${encodeURIComponent(runs.map((r) => r.id).join(","))}` }, downloadIcon(), " Export all runs") : null);
+      list.replaceChildren(runs.length
+        ? el("table", { class: "runs" },
+            el("thead", {}, el("tr", {}, el("th", { class: "pick" }),
+              RUN_COLUMNS.map((h) => el("th", { class: ["Agents", "Started", "Time"].includes(h) ? "opt" : "" }, h)),
+              el("th", { class: "pick" }))),
+            el("tbody", {}, runs.map((run, i) => runRow(run, i + 1, { picked: false, pick: pick(), render }))))
+        : el("div", { class: "empty" }, "No runs yet. Add some below."));
+    } catch (err) { list.replaceChildren(el("div", { class: "empty" }, `Cannot load runs: ${err.message}`)); }
+  };
+  app.replaceChildren(el("p", {}, el("a", { href: "#/" }, "← All runs")),
+    el("h1", {}, experiment.name),
+    el("div", { class: "muted" }, experiment.id, ` · ${config.agents.length} agent${config.agents.length === 1 ? "" : "s"} · ${duration(config.duration_s)} · budget ${usd(config.budget_usd)}`,
+      config.seed !== undefined ? ` · seed ${config.seed}` : ""),
+    heading, list,
+    el("h2", {}, "Add runs"),
+    el("div", { class: "panel" }, "Add ", count, " run(s) to this experiment, ", mode, " ",
+      el("button", { type: "button", class: "primary", id: "add-go", onclick: async () => {
+        try { await addRuns(experimentId, Number(count.value), mode.value); toast("Runs added"); render(); }
+        catch (err) { toast(`Not added: ${err.message}`); }
+      } }, "Add"),
+      el("div", { class: "muted" }, "They are runs of this experiment, with the same conditions and new seeds (the experiment's seed + the number of its earlier runs, + 0, 1, ...). Generations run one after another and start from the files of the one before.")),
+    el("div", { class: "controls" },
+      el("a", { class: "button", id: "clone", href: `#/new/${experiment.id}` }, "Clone & edit"),
+      el("a", { class: "button", href: `#/new/yaml/${experiment.id}`, title: "This experiment as YAML" }, "YAML"),
+      el("button", { type: "button", class: "danger", id: "delete-experiment",
+        onclick: () => deleteItem("experiment", experiment.id, experiment.name, () => (location.hash = "#/")) }, "Delete experiment")));
+  await render();
+  const timer = setInterval(render, 3000);
   cleanup = () => clearInterval(timer);
 }
 
@@ -299,15 +409,15 @@ async function modelsSection(providers) {
   try { models = await api("/api/models"); } catch { /* shown empty */ }
   const perM = (v) => `$${Number(v).toFixed(v < 1 ? 3 : 2)}`;
   const list = el("div", { class: "scroll" }, el("table", { class: "comparison", id: "models" },
-    el("thead", {}, el("tr", {}, ["Model", "Provider", "In / M", "Cached / M", "Out / M", ""].map((h) => el("th", {}, h)))),
+    el("thead", {}, el("tr", {}, ["", "Model", "Provider", "In / M", "Cached / M", "Out / M"].map((h) => el("th", {}, h)))),
     el("tbody", {}, models.map((m) => el("tr", {},
-      el("td", {}, m.name), el("td", {}, m.provider),
-      el("td", {}, perM(m.price_in_per_m)), el("td", {}, perM(m.price_in_cached_per_m)), el("td", {}, perM(m.price_out_per_m)),
       el("td", {}, m.added ? el("button", { type: "button", class: "danger", onclick: async () => {
         if (!confirm(`Remove ${m.name}? Runs that used it keep its prices.`)) return;
         try { await api(`/api/models/${m.name}`, { method: "DELETE" }); toast("Model removed"); settingsView(); }
         catch (err) { toast(`Not removed: ${err.message}`); }
-      } }, "Remove") : el("span", { class: "muted small" }, m.mock ? "test" : "providers.yaml")))))));
+      } }, "Remove") : el("span", { class: "muted small" }, m.mock ? "test" : "providers.yaml")),
+      el("td", {}, m.name), el("td", {}, m.provider),
+      el("td", {}, perM(m.price_in_per_m)), el("td", {}, perM(m.price_in_cached_per_m)), el("td", {}, perM(m.price_out_per_m)))))));
   const catalogs = providers.filter((p) => p.has_catalog).map((p) => {
     const q = el("input", { type: "search", id: `catalog-q-${p.name}`, placeholder: "search, e.g. qwen, llama, gemini", spellcheck: "false" });
     const out = el("div", { class: "catalog", id: `catalog-${p.name}` });
@@ -319,11 +429,8 @@ async function modelsSection(providers) {
       out.replaceChildren(
         el("div", { class: "muted small" }, `${r.matches} of ${r.total} models that can call tools, cheapest first (fetched ${ago(r.fetched_at)}). Prices are the catalog's, per million tokens.`),
         el("div", { class: "scroll" }, el("table", { class: "comparison" },
-          el("thead", {}, el("tr", {}, ["Model", "In / M", "Out / M", "Context", ""].map((h) => el("th", {}, h)))),
+          el("thead", {}, el("tr", {}, ["", "Model", "In / M", "Out / M", "Context"].map((h) => el("th", {}, h)))),
           el("tbody", {}, r.models.map((m) => el("tr", {},
-            el("td", {}, m.name, el("div", { class: "muted small" }, m.id, m.reasoning ? " · reasoning" : "")),
-            el("td", {}, perM(m.price_in_per_m)), el("td", {}, perM(m.price_out_per_m)),
-            el("td", {}, m.context_length ? `${Math.round(m.context_length / 1000)}k` : "–"),
             el("td", {}, m.added_as ? el("span", { class: "muted small" }, `added as ${m.added_as}`)
               : el("button", { type: "button", class: "add-model", onclick: async () => {
                 try {
@@ -331,7 +438,10 @@ async function modelsSection(providers) {
                     body: JSON.stringify({ provider: p.name, upstream: m.id }) });
                   toast(`Added ${added.name}`); settingsView();
                 } catch (err) { toast(`Not added: ${err.message}`); }
-              } }, "Add"))))))));
+              } }, "Add")),
+            el("td", {}, m.name, el("div", { class: "muted small" }, m.id, m.reasoning ? " · reasoning" : "")),
+            el("td", {}, perM(m.price_in_per_m)), el("td", {}, perM(m.price_out_per_m)),
+            el("td", {}, m.context_length ? `${Math.round(m.context_length / 1000)}k` : "–")))))));
     };
     let timer;
     q.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(load, 300); });
@@ -1297,7 +1407,7 @@ async function runView(runId) {
     header.replaceChildren(
       el("h1", {}, run.experiment_name || (state.experiment && state.experiment.name) || run.id, " ", badge(run.state)),
       el("div", { class: "muted" },
-        run.id,
+        run.id, " · ", el("a", { href: `#/experiments/${run.experiment_id}`, id: "experiment-link" }, "experiment"),
         run.end_reason ? ` · ended: ${run.end_reason}` : "",
         run.series ? (run.series.mode === "generations"
           ? [` · generation ${run.series.index + 1} of ${run.series.of}`,
@@ -1328,7 +1438,9 @@ async function runView(runId) {
         el("a", { class: "button", id: "clone", href: `#/new/${run.experiment_id}` }, "Clone & edit"),
         el("a", { class: "button", id: "edit-yaml", href: `#/new/yaml/${run.experiment_id}`, title: "This experiment as YAML" }, "YAML"),
         el("button", { type: "button", "data-action": "compare", onclick: () => togglePanel("compare") }, "Compare…"),
-        el("a", { class: "button", href: `/api/runs/${runId}/export`, download: true, title: "Export this run", "aria-label": "Export" }, downloadIcon())),
+        el("a", { class: "button", href: `/api/runs/${runId}/export`, download: true, title: "Export this run", "aria-label": "Export" }, downloadIcon()),
+        ended(run) ? el("button", { type: "button", class: "danger", id: "delete-run",
+          onclick: () => deleteItem("run", runId, runId, () => (location.hash = `#/experiments/${run.experiment_id}`)) }, "Delete") : null),
       state.panel ? (state.panelEl ||= panelView()) : "",  // DOM replaceChildren would print null
       el("h2", {}, "Agents"),
       el("table", {},

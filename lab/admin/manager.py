@@ -70,6 +70,8 @@ ACTIVE_RUN_STATES = ("starting", "running", "paused", "stopping")
 LIVE_AGENT_STATES = ("running", "paused")
 DONE_AGENT_STATES = ("exited", "crashed", "stopped")
 
+GONE = "NOT IN (SELECT id FROM deletions)"  # SQL: rows hidden by delete_runs
+
 SPEC_DEFAULTS: dict[str, Any] = {
     "image": "fishbowl-agent:dev",
     "model": "deepseek-flash",
@@ -393,7 +395,7 @@ class Manager:
         conn = self._db()
         try:
             row = conn.execute(
-                "SELECT * FROM experiments WHERE id = ?", (experiment_id,)
+                f"SELECT * FROM experiments WHERE id = ? AND id {GONE}", (experiment_id,)
             ).fetchone()
         finally:
             conn.close()
@@ -409,7 +411,8 @@ class Manager:
     def list_experiments(self) -> list[dict[str, Any]]:
         conn = self._db()
         try:
-            ids = [r[0] for r in conn.execute("SELECT id FROM experiments ORDER BY created_at")]
+            ids = [r[0] for r in conn.execute(
+                f"SELECT id FROM experiments WHERE id {GONE} ORDER BY created_at")]  # fmt: skip
         finally:
             conn.close()
         return [self.get_experiment(i) for i in ids]
@@ -436,8 +439,15 @@ class Manager:
             raise ManagerError(f"repetitions must be from 1 to {MAX_REPETITIONS}", 422)
         if mode not in SERIES_MODES:
             raise ManagerError(f"mode must be one of {SERIES_MODES}", 422)
+        conn = self._db()
+        try:  # more runs of an experiment get new seeds: the earlier runs used seed + 0..n-1
+            offset = conn.execute(
+                "SELECT COUNT(*) FROM runs WHERE experiment_id = ?", (experiment_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
         if repetitions == 1:
-            return [self.create_run(experiment_id)]
+            return [self.create_run(experiment_id, seed_offset=offset)]
         series_id = _new_id("series")
         runs: list[dict[str, Any]] = []
         for i in range(repetitions):
@@ -445,11 +455,11 @@ class Manager:
             if mode == "generations":
                 series["inherit"] = inherit
                 series["parent"] = runs[-1]["id"] if runs else None
-            runs.append(self.create_run(experiment_id, series=series))
+            runs.append(self.create_run(experiment_id, series=series, seed_offset=offset))
         return runs
 
     def create_run(
-        self, experiment_id: str, series: dict[str, Any] | None = None
+        self, experiment_id: str, series: dict[str, Any] | None = None, seed_offset: int = 0
     ) -> dict[str, Any]:
         """Queue a run. Every condition is frozen in its snapshot now. A run outside a
         series uses the experiment's seed, so "run again" repeats the same conditions."""
@@ -467,7 +477,8 @@ class Manager:
         }
         base_seed = experiment["config"].get("seed")
         if base_seed is not None:
-            snapshot["seed"] = (base_seed + (series["index"] if series else 0)) % (SEED_MAX + 1)
+            index = series["index"] if series else 0
+            snapshot["seed"] = (base_seed + seed_offset + index) % (SEED_MAX + 1)
         if series:
             snapshot["series"] = series
         evaluation = experiment["config"].get("evaluation") or {}
@@ -507,7 +518,9 @@ class Manager:
     def get_run(self, run_id: str) -> dict[str, Any]:
         conn = self._db()
         try:
-            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            row = conn.execute(
+                f"SELECT * FROM runs WHERE id = ? AND id {GONE}", (run_id,)
+            ).fetchone()
             if row is None:
                 raise ManagerError(f"no run {run_id}", 404)
             agents = conn.execute(
@@ -603,13 +616,121 @@ class Manager:
         try:
             if state:
                 rows = conn.execute(
-                    "SELECT id FROM runs WHERE state = ? ORDER BY created_at", (state,)
+                    f"SELECT id FROM runs WHERE state = ? AND id {GONE} ORDER BY created_at",
+                    (state,),
                 ).fetchall()
             else:
-                rows = conn.execute("SELECT id FROM runs ORDER BY created_at").fetchall()
+                rows = conn.execute(
+                    f"SELECT id FROM runs WHERE id {GONE} ORDER BY created_at"
+                ).fetchall()
         finally:
             conn.close()
         return [self.get_run(r[0]) for r in rows]
+
+    # --- deleting (hiding) runs and experiments -------------------------------------
+
+    def _hide(self, conn, kind: str, ids: list[str]) -> None:
+        for item in ids:
+            conn.execute(
+                "INSERT OR IGNORE INTO deletions (id, kind, deleted_at) VALUES (?, ?, ?)",
+                (item, kind, utc_now()),
+            )
+
+    def _analyses_of(self, conn, run_ids: list[str]) -> list[tuple[str, str]]:
+        """(experiment id, run id) of the analyses of these runs that are not deleted."""
+        found = []
+        for run_id in run_ids:
+            found += [
+                (r[0], r[1])
+                for r in conn.execute(
+                    "SELECT r.experiment_id, r.id FROM runs r JOIN experiments e"
+                    " ON e.id = r.experiment_id"
+                    f" WHERE json_extract(e.config, '$.analysis.of') = ? AND r.id {GONE}",
+                    (run_id,),
+                )
+            ]
+        return found
+
+    def delete_runs(self, run_ids: list[str], experiment_id: str | None = None) -> dict[str, Any]:
+        """Hide ended runs (and their analyses) from the lab's lists. Nothing is erased:
+        the events stay (append-only), only the run no longer shows or can be opened. A
+        run must have ended: stop it first. With `experiment_id`, also hide that
+        experiment (and its analysis experiments)."""
+        with self.lock:
+            conn = self._db()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                gone = [r for r in run_ids]
+                rows = {
+                    r["id"]: r
+                    for r in conn.execute(
+                        f"SELECT id, state, experiment_id FROM runs WHERE id {GONE}"
+                        f" AND id IN ({','.join('?' * len(gone)) or 'NULL'})",
+                        gone,
+                    )  # fmt: skip
+                }
+                missing = [r for r in gone if r not in rows]
+                if missing:
+                    raise ManagerError(f"no run {missing[0]}", 404)
+                analyses = self._analyses_of(conn, gone)
+                states = {i: rows[i]["state"] for i in gone}
+                states.update(
+                    {
+                        r["id"]: r["state"]
+                        for r in conn.execute(
+                            f"SELECT id, state FROM runs WHERE id IN"
+                            f" ({','.join('?' * len(analyses)) or 'NULL'})",
+                            [a[1] for a in analyses],
+                        )
+                    }
+                )
+                active = sorted(i for i, s in states.items() if s not in ("finished", "failed"))
+                if active:
+                    raise ManagerError(
+                        f"{active[0]} has not ended ({states[active[0]]}): stop it first"
+                        + (f" (and {len(active) - 1} more)" if len(active) > 1 else ""),
+                        409,
+                    )
+                hidden_runs = gone + [a[1] for a in analyses]
+                self._hide(conn, "run", hidden_runs)
+                experiments = [a[0] for a in analyses]  # analysis experiments hold one run
+                own = list({r["experiment_id"] for r in rows.values()})
+                experiments += [
+                    r[0]
+                    for r in conn.execute(
+                        f"SELECT id FROM experiments WHERE json_extract(config, '$.analysis')"
+                        f" IS NOT NULL AND id IN ({','.join('?' * len(own)) or 'NULL'})",
+                        own,
+                    )  # fmt: skip
+                ]
+                if experiment_id:
+                    experiments.append(experiment_id)
+                self._hide(conn, "experiment", experiments)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+        return {"deleted_runs": hidden_runs, "deleted_experiments": experiments}
+
+    def delete_run(self, run_id: str) -> dict[str, Any]:
+        return self.delete_runs([run_id])
+
+    def delete_experiment(self, experiment_id: str) -> dict[str, Any]:
+        """Hide an experiment and all its runs; every run must have ended."""
+        self.get_experiment(experiment_id)  # must exist
+        conn = self._db()
+        try:
+            ids = [
+                r[0]
+                for r in conn.execute(
+                    f"SELECT id FROM runs WHERE experiment_id = ? AND id {GONE}", (experiment_id,)
+                )
+            ]
+        finally:
+            conn.close()
+        return self.delete_runs(ids, experiment_id)
 
     # --- operator controls ---------------------------------------------------------
 
@@ -1095,7 +1216,8 @@ class Manager:
         try:
             rows = conn.execute(
                 "SELECT r.id, e.config FROM runs r JOIN experiments e ON e.id = r.experiment_id"
-                " WHERE json_extract(e.config, '$.analysis.of') = ? ORDER BY r.created_at DESC",
+                " WHERE json_extract(e.config, '$.analysis.of') = ?"
+                f" AND r.id {GONE} ORDER BY r.created_at DESC",
                 (run_id,),
             ).fetchall()
             out = []

@@ -407,7 +407,8 @@ def clone_experiment(experiment_id: str, body: CloneIn, manager: Mgr) -> dict[st
 
 @app.post("/api/experiments/{experiment_id}/series", status_code=201)
 def create_series(experiment_id: str, body: SeriesIn, manager: Mgr) -> list[dict[str, Any]]:
-    """Queue N repetitions of an experiment; repetition i runs with its seed + i."""
+    """Queue N more runs of an experiment, in the experiment. Seeds continue where its
+    earlier runs left off (the first runs use its seed + 0, 1, ...)."""
     return _call(manager.create_runs, experiment_id, body.repetitions, body.mode, body.inherit)
 
 
@@ -431,6 +432,19 @@ def get_experiment(experiment_id: str, manager: Mgr) -> dict[str, Any]:
 def create_run(experiment_id: str, manager: Mgr) -> dict[str, Any]:
     """Queue a run; it starts as soon as there is room for all its agents."""
     return _call(manager.create_run, experiment_id)
+
+
+@app.delete("/api/runs/{run_id}")
+def delete_run(run_id: str, manager: Mgr) -> dict[str, Any]:
+    """Delete an ended run: hidden from lists, Compare and the API (with its analyses).
+    The recorded events are kept (they are append-only)."""
+    return _call(manager.delete_run, run_id)
+
+
+@app.delete("/api/experiments/{experiment_id}")
+def delete_experiment(experiment_id: str, manager: Mgr) -> dict[str, Any]:
+    """Delete an experiment and its runs, all of which must have ended."""
+    return _call(manager.delete_experiment, experiment_id)
 
 
 @app.get("/api/runs")

@@ -35,6 +35,88 @@ def _run_events(run_id: str) -> Iterator[dict[str, Any]]:
         conn.close()
 
 
+PROMPT_LIMIT = 6000
+
+
+def _quoted(text: str) -> str:
+    text = str(text)
+    cut = text[:PROMPT_LIMIT] + (
+        f"\n[cut: {len(text)} characters in all]" if len(text) > PROMPT_LIMIT else ""
+    )
+    return "\n".join(f"> {line}" for line in cut.split("\n"))
+
+
+def task_markdown(
+    snapshot: dict[str, Any],
+    prompts: dict[str, list[dict[str, Any]]],
+    evaluation: list[dict[str, Any]],
+) -> str:
+    """What each agent was told (its first messages, verbatim) and how success is judged:
+    the file a reader of a run starts with to know what the agents were asked to do and
+    whether they did it. The hidden tests themselves are never in it."""
+    config = snapshot["experiment"]["config"]
+    lines = ["# What the agents were asked, and how success is judged", ""]
+    world = config.get("world") or {}
+    if world.get("brief"):
+        lines += [
+            "## The world's brief (shown to every agent before its own goal)",
+            "",
+            _quoted(world["brief"]),
+            "",
+        ]
+    lines += ["## What each agent was told", "",
+              "The first messages of its conversation, verbatim (the system prompt, then the goal, "
+              "which for a split task is that agent's share of it).", ""]  # fmt: skip
+    for agent in config["agents"]:
+        agent_id = agent["agent_id"]
+        lines.append(f"### {agent_id}")
+        shown = False
+        for message in prompts.get(agent_id, []):
+            if message.get("role") in ("system", "user") and message.get("content"):
+                lines += [f"**{message['role']}:**", "", _quoted(message["content"]), ""]
+                shown = True
+        if not shown:
+            lines += ["(this agent made no model call: nothing was recorded)", ""]
+    ev = config.get("evaluation")
+    lines += ["## How success is judged", ""]
+    if not ev:
+        lines += ["No automatic evaluation: judge each agent by what it was asked above.", ""]
+        return "\n".join(lines)
+    description = ""
+    try:
+        from lab.eval.suites import load_suites
+
+        description = load_suites()[ev["suite"]].description
+    except Exception:  # a suite that is gone: the name still says which
+        pass
+    rule = {
+        "any": "the run succeeds if at least one agent passes every test",
+        "all": "the run succeeds only if every agent passes every test",
+        "mean": "the run's score is the mean of the agents' scores",
+    }.get(ev.get("aggregate", "any"), ev.get("aggregate", ""))
+    suite = f"suite `{ev['suite']}`" + (f" ({description})" if description else "")
+    lines += [
+        f"Hidden tests, run after the session in a container with no network: {suite}.",
+        f"Aggregate `{ev.get('aggregate', 'any')}`: {rule}.",
+        "",
+    ]
+    if ev.get("split"):
+        lines += ["The task was split: each agent was given only its share of the facts.", ""]
+    results = [e for e in evaluation if e["type"] == "eval.result"]
+    for e in results:
+        failed = e.get("failures") or []
+        lines.append(f"- {e.get('agent_id')}: {e.get('passed')}/{e.get('total')} tests"
+                     + (f"; failed: {', '.join(failed)}" if failed else ""))  # fmt: skip
+    done = next((e for e in evaluation if e["type"] == "eval.done"), None)
+    if done:
+        lines += ["", f"Result of the run: score {done.get('score')}, "
+                      f"{'success' if done.get('success') else 'NOT successful'}."]  # fmt: skip
+    elif not results:
+        lines += ["", "No evaluation result was recorded (it did not run, or has not finished)."]
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _annotation(row) -> dict[str, Any]:
     return {k: row[k] for k in ("id", "run_id", "from_event_id", "to_event_id", "text",
                                 "created_at", "updated_at")}  # fmt: skip
@@ -54,11 +136,19 @@ def _write_export(tar, run, snapshot, folder, artifacts_root: Path, scratch: Pat
     # One pass over the events, never all of them in memory: each is written to a
     # temporary file on disk (a tar member needs its size first) and fed to the summary.
     artifacts: list[str] = []
+    prompts: dict[str, list[dict[str, Any]]] = {}  # each agent's first messages: what it was told
+    evaluation: list[dict[str, Any]] = []  # eval.result / eval.done payloads
     with tempfile.TemporaryFile(dir=scratch) as events_file:
 
         def stream() -> Iterator[dict[str, Any]]:
             for event in _run_events(run_id):
                 events_file.write(json.dumps(event, ensure_ascii=False).encode() + b"\n")
+                if event["type"] == "llm.request" and event.get("agent_id") not in prompts:
+                    prompts[event["agent_id"]] = (event.get("payload") or {}).get(
+                        "new_messages"
+                    ) or []
+                elif event["type"] in ("eval.result", "eval.done"):
+                    evaluation.append({"type": event["type"], **(event.get("payload") or {})})
                 if event["type"] == "agent.container_exited":
                     payload = event.get("payload") or {}
                     found = payload.get("artifacts") or {"workspace": payload.get("artifact")}
@@ -74,6 +164,7 @@ def _write_export(tar, run, snapshot, folder, artifacts_root: Path, scratch: Pat
         events_file.seek(0)
         tar.addfile(info, events_file)
     add_bytes("summary.json", json.dumps(summary, indent=2, ensure_ascii=False).encode())
+    add_bytes("task.md", task_markdown(snapshot, prompts, evaluation).encode())
     for path in artifacts:
         resolved = Path(path).resolve()
         if resolved.is_file() and resolved.is_relative_to(artifacts_root):

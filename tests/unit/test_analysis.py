@@ -271,3 +271,51 @@ def test_report_endpoints_and_the_export(lab, db_file):
         assert any(n.endswith("/report.md") for n in names), names
         member = next(n for n in names if n.endswith("/report.md"))
         assert tar.extractfile(member).read().decode().startswith("# Findings")
+
+
+def test_task_md_says_what_the_agents_were_told_and_how_success_is_judged():
+    from lab.admin.export import task_markdown
+
+    snapshot = {"experiment": {"config": {
+        "agents": [{"agent_id": "agent-1"}, {"agent_id": "agent-2"}],
+        "world": {"brief": "A small market."},
+        "evaluation": {"suite": "codebook", "aggregate": "any", "split": True},
+    }}}  # fmt: skip
+    prompts = {"agent-1": [{"role": "system", "content": "You are an agent."},
+                           {"role": "user", "content": "Write codebook.py. Your facts: 0, 3"}]}  # fmt: skip
+    evaluation = [
+        {"type": "eval.result", "agent_id": "agent-1", "passed": 16, "total": 20,
+         "failures": ["stamp: december"]},
+        {"type": "eval.result", "agent_id": "agent-2", "passed": 20, "total": 20, "failures": []},
+        {"type": "eval.done", "score": 1.0, "success": True},
+    ]  # fmt: skip
+    text = task_markdown(snapshot, prompts, evaluation)
+    assert "A small market." in text and "> Write codebook.py. Your facts: 0, 3" in text
+    assert "> You are an agent." in text and "made no model call" in text  # agent-2 made none
+    assert "suite `codebook`" in text and "at least one agent passes every test" in text
+    assert "each agent was given only its share" in text
+    assert (
+        "agent-1: 16/20 tests; failed: stamp: december" in text and "agent-2: 20/20 tests" in text
+    )
+    assert "score 1.0, success" in text
+    none = task_markdown({"experiment": {"config": {"agents": [{"agent_id": "a"}]}}}, {}, [])
+    assert "No automatic evaluation" in none
+
+
+def test_the_analysis_agent_gets_task_md(lab, db_file):
+    manager, runner, run, noted, tmp = lab
+    conn = connect(db_file)
+    append_event(conn, experiment_id="e", run_id=run, agent_id="a1", source="gateway",
+                 type="llm.request",
+                 payload={"new_messages": [{"role": "user", "content": "Count to ten, then stop."}]})  # fmt: skip
+    conn.close()
+    end(manager, runner, db_file, run, "a1")
+    started = manager.create_analysis(run, model="mock-model")
+    manager.tick()
+    spec = runner.containers[(started["id"], analysis.ANALYST_ID)]["spec"]
+    assert "task.md" in spec.task["goal"]  # the analyst is told to start there
+    with tarfile.open(spec.inputs[0][1]) as tar:
+        text = tar.extractfile("workspace/run/task.md").read().decode()
+        readme = tar.extractfile("workspace/run/README.md").read().decode()
+    assert "> Count to ten, then stop." in text and "No automatic evaluation" in text
+    assert "task.md" in readme

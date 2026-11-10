@@ -33,6 +33,10 @@ GOAL = """You are a careful research assistant. A recorded session of one or mor
 agents is in /workspace/run (read /workspace/run/README.md first). Study it and write \
 a report to /workspace/report.md, in Markdown.
 
+Start with /workspace/run/task.md: what the agents were told and how success is judged. \
+Say, for each agent and for the whole session, whether it did what it was asked, and on \
+what evidence (the evaluation result, and what the agent actually produced).
+
 Rules:
 - Every factual claim cites the events it rests on, as [event N] with the event's id \
 (the "id" field in events.jsonl), one id per bracket: [event 12] [event 15]. Claims you \
@@ -50,6 +54,9 @@ anything surprising; and the Checks section."""
 
 README = """# The recorded session
 
+- `task.md`: START HERE: what each agent was told (its first messages, verbatim) and how \
+success is judged (the evaluation, each agent's result). "Success" means doing what the \
+agents were asked, which that file says.
 - `run.json`: the run: its state, times, budget spent, agents, evaluation result.
 - `snapshot.json`: every condition, frozen when the run was created: the agents' \
 specs (goal, model, budget), channels, the world, the evaluation.
@@ -104,8 +111,10 @@ EXPERIMENT_FOLDER = "workspace/experiment"  # one folder per run inside
 
 EXPERIMENT_GOAL = """You are a careful research assistant. /workspace/experiment holds the \
 recorded sessions of every ended run of one experiment: the same conditions, run several \
-times (read /workspace/experiment/README.md first, then one folder per run). Study them \
-TOGETHER and write a report to /workspace/report.md, in Markdown.
+times (read /workspace/experiment/README.md first, then one folder per run; each run's \
+task.md says what its agents were told and how success is judged). Study them TOGETHER \
+and write a report to /workspace/report.md, in Markdown. Say whether each run did what its \
+agents were asked, and on what evidence.
 
 Rules:
 - Every factual claim cites the events it rests on, as [event N] with the event's id (the \

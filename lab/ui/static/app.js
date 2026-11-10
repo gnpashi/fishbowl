@@ -55,6 +55,21 @@ async function api(path, options = {}) {
   return body;
 }
 
+// Redrawing replaces elements, and a new element starts scrolled to its start: a table or a
+// code block the reader had scrolled sideways, or a long report, would jump back every few
+// seconds. swap(root, ...children) = root.replaceChildren(...children), then every scroller
+// inside (tables, code blocks) and the window go back where they were. (When the number of
+// scrollers changed, the page's structure did: only the window is put back.)
+function swap(root, ...children) {
+  const scrollers = () => [...root.querySelectorAll(".scroll, pre, [data-keep-scroll]")];
+  const before = scrollers().map((n) => [n.scrollLeft, n.scrollTop]);
+  const x = window.scrollX, y = window.scrollY;
+  root.replaceChildren(...children);
+  const after = scrollers();
+  if (after.length === before.length) after.forEach((n, i) => { n.scrollLeft = before[i][0]; n.scrollTop = before[i][1]; });
+  window.scrollTo(x, y);
+}
+
 function toast(message) {
   toastBox.textContent = message;
   toastBox.classList.add("show");
@@ -197,10 +212,14 @@ async function addRuns(experimentId, count = 1, modeValue = "parallel") {
 
 async function runsView() {
   let timer;
+  let lastSignature = "";
   const render = async () => {
     try {
       const [runs, experiments] = await Promise.all([api("/api/runs"), api("/api/experiments")]);
       for (const id of [...selectedRuns]) if (!runs.some((r) => r.id === id)) selectedRuns.delete(id);
+      const signature = JSON.stringify([runs, experiments, [...selectedRuns].sort(), [...openExperiments].sort()]);
+      if (signature === lastSignature) return;  // nothing changed: leave the page (and its scroll) alone
+      lastSignature = signature;
       const pick = (run) => {
         const box = el("input", { type: "checkbox", class: "pick-run", "data-run": run.id, checked: selectedRuns.has(run.id),
           "aria-label": `Select ${run.id} for export`, onclick: (e) => e.stopPropagation() });
@@ -252,7 +271,7 @@ async function runsView() {
               "aria-label": `Delete experiment ${g.name}`, onclick: () => deleteItem("experiment", g.id, g.name, render) }, "×")));
         return [head, ...(open ? g.list.map((run, i) => runRow(run, i + 1, { picked: selectedRuns.has(run.id), pick: pick(run), render, indent: true })) : [])];
       });
-      app.replaceChildren(
+      swap(app,
         el("h1", {}, "Experiments"),
         groups.length ? toolbar : null,
         groups.length
@@ -406,10 +425,14 @@ function experimentAnalysis(experimentId) {
     } catch (err) { toast(`Not started: ${err.message}`); }
     start.disabled = false;
   } }, "Analyse all runs");
+  let lastSignature = "";
   const load = async () => {
     let analyses;
     try { analyses = await api(`/api/experiments/${experimentId}/analyses`); } catch { return; }
-    list.replaceChildren(...(analyses.length ? analyses.map((a) => {
+    const signature = JSON.stringify(analyses);
+    if (signature === lastSignature) return;
+    lastSignature = signature;
+    swap(list, ...(analyses.length ? analyses.map((a) => {
       const spent = a.budget ? ` · ${usd(a.budget.spent_usd)} of ${usd(a.budget.budget_usd)}` : "";
       const cited = a.citations ? (a.citations.unknown.length
         ? el("span", { class: "eval-bad" }, `${a.citations.unknown.length} of ${a.citations.cited.length} cited events do not exist in these runs`)
@@ -451,14 +474,18 @@ async function experimentView(experimentId) {
   const list = el("div");
   const heading = el("div");
   const analysis = experimentAnalysis(experimentId);
+  let lastSignature = "";
   const render = async () => {
     try {
       const runs = (await api("/api/runs")).filter((r) => r.experiment_id === experimentId);
+      const signature = JSON.stringify(runs);
+      if (signature === lastSignature) return;
+      lastSignature = signature;
       const pick = () => el("span");
-      heading.replaceChildren(el("div", { class: "muted", id: "experiment-summary" }, experimentSummary(runs)),
+      swap(heading, el("div", { class: "muted", id: "experiment-summary" }, experimentSummary(runs)),
         runs.length > 0 ? el("a", { class: "button", id: "export-experiment", download: true,
           href: `/api/export?runs=${encodeURIComponent(runs.map((r) => r.id).join(","))}` }, downloadIcon(), " Export all runs") : null);
-      list.replaceChildren(runs.length
+      swap(list, runs.length
         ? el("table", { class: "runs" },
             el("thead", {}, el("tr", {}, el("th", { class: "pick" }),
               RUN_COLUMNS.map((h) => el("th", { class: ["Agents", "Started", "Time"].includes(h) ? "opt" : "" }, h)),
@@ -1587,7 +1614,7 @@ async function runView(runId) {
       queued: ["stop"], starting: ["stop", "kill"], running: ["pause", "stop", "kill"],
       paused: ["resume", "stop", "kill"],
     }[run.state] || [];
-    header.replaceChildren(
+    swap(header,
       el("h1", {}, run.experiment_name || (state.experiment && state.experiment.name) || run.id, " ", badge(run.state)),
       el("div", { class: "muted" },
         run.id, " · ", el("a", { href: `#/experiments/${run.experiment_id}`, id: "experiment-link" }, "experiment"),
@@ -1726,7 +1753,9 @@ async function runView(runId) {
         state.eventsStatus === "error" ? "Cannot load the events." : `Loading events… ${state.events.length ? `(${state.events.length} so far)` : ""}`));
       return;
     }
-    body.replaceChildren(tabs, view());
+    if (state.shownTab === state.tab) swap(body, tabs, view());  // a refresh: keep the place
+    else body.replaceChildren(tabs, view());  // another tab: from its top
+    state.shownTab = state.tab;
     if (state.tab === "events" && state.focus) {
       const row = body.querySelector(`tr[data-event-id="${state.focus}"]`);
       if (row) row.scrollIntoView({ block: "center" });

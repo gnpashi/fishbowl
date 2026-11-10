@@ -48,6 +48,34 @@ try {
   check(await page.locator(".tabs button", { hasText: /^Analysis/ }).count() === 0, "Analysis run: no Analysis tab of its own");
 
 
+  // Redrawing must not throw the reader back to the start
+  const kept = await page.evaluate(() => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const make = () => {
+      const box = document.createElement("div");
+      box.className = "scroll";
+      box.style.cssText = "width:100px;overflow:auto";
+      const inner = document.createElement("div");
+      inner.style.width = "1000px";
+      inner.textContent = "wide";
+      box.append(inner);
+      return box;
+    };
+    root.append(make());
+    root.firstChild.scrollLeft = 300;
+    swap(root, make());  // redrawn, same structure: the place is kept
+    const same = root.firstChild.scrollLeft;
+    swap(root, make(), make());  // the structure changed: nothing is guessed
+    return { same, changed: root.children[0].scrollLeft };
+  });
+  check(kept.same === 300, `A redraw keeps a scrolled table where it was (${kept.same})`);
+  check(kept.changed === 0, "A redraw that changes the structure does not guess");
+  await page.evaluate(() => { window.__report = document.querySelector(".analysis-report"); });
+  await page.waitForTimeout(6500);  // the page refreshes the report every few seconds
+  check(await page.evaluate(() => document.querySelector(".analysis-report") === window.__report),
+        "An unchanged report is not redrawn (so it cannot jump)");
+
   check(errors.length === 0, `no browser errors ${errors.length ? JSON.stringify(errors) : ""}`);
 } catch (err) {
   check(false, `unexpected: ${err.message}`);

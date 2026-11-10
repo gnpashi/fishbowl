@@ -558,6 +558,9 @@ class Manager:
             "seed": snap.get("seed"),
             "series": snap.get("series"),
             "analysis_of": (snap["experiment"]["config"].get("analysis") or {}).get("of"),
+            "analysis_of_experiment": (snap["experiment"]["config"].get("analysis") or {}).get(
+                "of_experiment"
+            ),
             "state": row["state"],
             "end_reason": row["end_reason"],
             "created_at": row["created_at"],
@@ -636,17 +639,23 @@ class Manager:
                 (item, kind, utc_now()),
             )
 
-    def _analyses_of(self, conn, run_ids: list[str]) -> list[tuple[str, str]]:
-        """(experiment id, run id) of the analyses of these runs that are not deleted."""
+    def _analyses_of(
+        self, conn, run_ids: list[str], experiment_id: str | None = None
+    ) -> list[tuple[str, str]]:
+        """(experiment id, run id) of the analyses of these runs (and of the whole
+        experiment) that are not deleted."""
         found = []
-        for run_id in run_ids:
+        targets = [("of", r) for r in run_ids]
+        if experiment_id:
+            targets.append(("of_experiment", experiment_id))
+        for key, value in targets:
             found += [
                 (r[0], r[1])
                 for r in conn.execute(
                     "SELECT r.experiment_id, r.id FROM runs r JOIN experiments e"
                     " ON e.id = r.experiment_id"
-                    f" WHERE json_extract(e.config, '$.analysis.of') = ? AND r.id {GONE}",
-                    (run_id,),
+                    f" WHERE json_extract(e.config, '$.analysis.{key}') = ? AND r.id {GONE}",
+                    (value,),
                 )
             ]
         return found
@@ -672,7 +681,7 @@ class Manager:
                 missing = [r for r in gone if r not in rows]
                 if missing:
                     raise ManagerError(f"no run {missing[0]}", 404)
-                analyses = self._analyses_of(conn, gone)
+                analyses = self._analyses_of(conn, gone, experiment_id)
                 states = {i: rows[i]["state"] for i in gone}
                 states.update(
                     {
@@ -1130,7 +1139,7 @@ class Manager:
         if snapshot.get("seed") is not None:
             task["seed"] = snapshot["seed"]  # for any randomness of the agent's own
         inputs: tuple[tuple[str, str], ...] = ()
-        if config.get("analysis"):  # the studied run's export, unpacked at /workspace/run
+        if config.get("analysis"):  # the studied run(s)' export, unpacked at /workspace
             inputs = (("/", config["analysis"]["input"]),)
         inherited = getattr(self, "_inherited", {}).get(run["id"])
         if inherited is not None:  # a later generation: start from what was left
@@ -1155,6 +1164,48 @@ class Manager:
 
     # --- analysis agents -----------------------------------------------------------------
 
+    def _analysis_settings(self, model, budget_usd, duration_s):
+        from lab.admin import analysis
+        from lab.gateway.config import load_providers
+
+        model = model or analysis.DEFAULTS["model"]
+        if model not in load_providers().models:
+            raise ManagerError(f"unknown model {model!r}", 422)
+        budget_usd = analysis.DEFAULTS["budget_usd"] if budget_usd is None else budget_usd
+        duration_s = analysis.DEFAULTS["duration_s"] if duration_s is None else duration_s
+        if not 0 < budget_usd <= 5 or not 60 <= duration_s <= 7200:
+            raise ManagerError("budget_usd must be in (0, 5] and duration_s 60-7200", 422)
+        return model, budget_usd, duration_s
+
+    def _start_analysis(self, name, runs, readme, readme_at, goal, model, budget_usd,
+                        duration_s, info) -> dict[str, Any]:  # fmt: skip
+        """Build the analysis agent's input from these (run, folder) pairs and queue its
+        run: its own experiment, spec and budget."""
+        from lab.admin import analysis
+
+        artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
+        path = artifacts_root / "analysis-inputs" / f"{_new_id('input')}.tar"
+        try:
+            size = analysis.build_input(
+                path, [(r, self.snapshot(r["id"]), f) for r, f in runs], artifacts_root,
+                readme, readme_at,
+            )  # fmt: skip
+        except ValueError as exc:
+            raise ManagerError(str(exc), 422) from exc
+        spec = self.create_spec(analysis.ANALYST_ID, {
+            "goal": goal, "model": model, "budget_usd": budget_usd,
+            "max_tokens": 8192, "max_steps": 200, "rate_per_min": 10,
+            "show_time_left": True, "allow_finish": True,
+        })  # fmt: skip
+        experiment = self.create_experiment(
+            name,
+            [{"agent_id": analysis.ANALYST_ID, "spec_id": spec["id"]}],
+            duration_s,
+            budget_usd,
+            analysis={**info, "input": str(path), "input_bytes": size},
+        )
+        return self.create_run(experiment["id"])
+
     def create_analysis(
         self,
         run_id: str,
@@ -1166,59 +1217,77 @@ class Manager:
         """Queue an analysis agent for an ended run: a run of its own, with one agent
         that gets a copy of the run's export and writes a report (lab.admin.analysis)."""
         from lab.admin import analysis
-        from lab.gateway.config import load_providers
 
         source = self.get_run(run_id)
         if source["state"] not in ("finished", "failed"):
             raise ManagerError("a run can be analysed once it has ended", 409)
-        if source.get("analysis_of"):
+        if source.get("analysis_of") or source.get("analysis_of_experiment"):
             raise ManagerError("this run is itself an analysis", 422)
-        model = model or analysis.DEFAULTS["model"]
-        if model not in load_providers().models:
-            raise ManagerError(f"unknown model {model!r}", 422)
-        budget_usd = analysis.DEFAULTS["budget_usd"] if budget_usd is None else budget_usd
-        duration_s = analysis.DEFAULTS["duration_s"] if duration_s is None else duration_s
-        if not 0 < budget_usd <= 5 or not 60 <= duration_s <= 7200:
-            raise ManagerError("budget_usd must be in (0, 5] and duration_s 60-7200", 422)
+        model, budget_usd, duration_s = self._analysis_settings(model, budget_usd, duration_s)
         question = (question or "").strip()[:2000] or None
-        artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
-        path = artifacts_root / "analysis-inputs" / f"{_new_id('input')}.tar"
-        try:
-            size = analysis.build_input(path, source, self.snapshot(run_id), artifacts_root)
-        except ValueError as exc:
-            raise ManagerError(str(exc), 422) from exc
-        spec = self.create_spec(analysis.ANALYST_ID, {
-            "goal": analysis.goal(question), "model": model, "budget_usd": budget_usd,
-            "max_tokens": 8192, "max_steps": 200, "rate_per_min": 10,
-            "show_time_left": True, "allow_finish": True,
-        })  # fmt: skip
-        experiment = self.create_experiment(
+        return self._start_analysis(
             f"analysis of {source['experiment_name']} ({run_id})",
-            [{"agent_id": analysis.ANALYST_ID, "spec_id": spec["id"]}],
-            duration_s,
-            budget_usd,
-            analysis={
-                "of": run_id,
-                "question": question,
-                "input": str(path),
-                "input_bytes": size,
-            },  # fmt: skip
-        )
-        return self.create_run(experiment["id"])
+            [(source, analysis.INPUT_FOLDER)], analysis.README, analysis.INPUT_FOLDER,
+            analysis.goal(question), model, budget_usd, duration_s,
+            {"of": run_id, "question": question},
+        )  # fmt: skip
+
+    def create_experiment_analysis(
+        self,
+        experiment_id: str,
+        question: str | None = None,
+        model: str | None = None,
+        budget_usd: float | None = None,
+        duration_s: int | None = None,
+    ) -> dict[str, Any]:
+        """Queue an analysis agent for a whole experiment: it gets the export of every ended
+        run of it (one folder per run) and studies them together."""
+        from lab.admin import analysis
+
+        experiment = self.get_experiment(experiment_id)
+        if experiment["config"].get("analysis"):
+            raise ManagerError("this experiment is itself an analysis", 422)
+        runs = [
+            r
+            for r in self.list_runs()
+            if r["experiment_id"] == experiment_id and r["state"] in ("finished", "failed")
+        ]
+        if not runs:
+            raise ManagerError("none of this experiment's runs has ended yet", 409)
+        model, budget_usd, duration_s = self._analysis_settings(model, budget_usd, duration_s)
+        question = (question or "").strip()[:2000] or None
+        return self._start_analysis(
+            f"analysis of {experiment['name']} (all {len(runs)} runs)",
+            [(r, f"{analysis.EXPERIMENT_FOLDER}/{r['id']}") for r in runs],
+            analysis.README_EXPERIMENT, analysis.EXPERIMENT_FOLDER,
+            analysis.goal(question, experiment=True), model, budget_usd, duration_s,
+            {"of_experiment": experiment_id, "question": question,
+             "runs": [r["id"] for r in runs]},
+        )  # fmt: skip
 
     def list_analyses(self, run_id: str) -> list[dict[str, Any]]:
         """The analyses of a run, newest first: state, cost, the report (once the agent's
         workspace is collected) and the lab's check of its citations."""
+        self.get_run(run_id)  # must exist
+        return self._analyses("of", run_id, [run_id])
+
+    def list_experiment_analyses(self, experiment_id: str) -> list[dict[str, Any]]:
+        """The analyses of a whole experiment; their citations may name events of any of
+        the experiment's runs."""
+        self.get_experiment(experiment_id)  # must exist
+        scope = [r["id"] for r in self.list_runs() if r["experiment_id"] == experiment_id]
+        return self._analyses("of_experiment", experiment_id, scope)
+
+    def _analyses(self, key: str, value: str, scope: list[str]) -> list[dict[str, Any]]:
         from lab.admin import analysis
 
-        self.get_run(run_id)  # must exist
         conn = self._db()
         try:
             rows = conn.execute(
                 "SELECT r.id, e.config FROM runs r JOIN experiments e ON e.id = r.experiment_id"
-                " WHERE json_extract(e.config, '$.analysis.of') = ?"
+                f" WHERE json_extract(e.config, '$.analysis.{key}') = ?"
                 f" AND r.id {GONE} ORDER BY r.created_at DESC",
-                (run_id,),
+                (value,),
             ).fetchall()
             out = []
             for row in rows:
@@ -1230,12 +1299,14 @@ class Manager:
                 citations = None
                 if report is not None:
                     cited = analysis.check_citations(report, set())["cited"]
-                    known = set()
+                    known: dict[int, str] = {}
                     for i in range(0, len(cited), 500):
                         chunk = cited[i : i + 500]
-                        known |= {r[0] for r in conn.execute(
-                            f"SELECT id FROM events WHERE run_id = ? AND id IN"
-                            f" ({','.join('?' * len(chunk))})", (run_id, *chunk))}  # fmt: skip
+                        known |= {r[0]: r[1] for r in conn.execute(
+                            f"SELECT id, run_id FROM events WHERE id IN"
+                            f" ({','.join('?' * len(chunk))})"
+                            f" AND run_id IN ({','.join('?' * len(scope)) or 'NULL'})",
+                            (*chunk, *scope))}  # fmt: skip
                     citations = analysis.check_citations(report, known)
                 specs = json.loads(self._run_row(row["id"])["snapshot"])["specs"]
                 spec = next(iter(specs.values()))

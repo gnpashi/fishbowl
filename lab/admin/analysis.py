@@ -69,33 +69,69 @@ Event ids are global: they are not 1, 2, 3... within this session. Cite them as 
 """
 
 
-def build_input(path: Path, run: dict, snapshot: dict, artifacts_root: Path) -> int:
-    """Write the analysis agent's input tar (the run's export under workspace/run, and a
-    README) to `path`. Returns its size."""
+def build_input(
+    path: Path,
+    runs: list[tuple[dict, dict, str]],
+    artifacts_root: Path,
+    readme: str = README,
+    readme_at: str = INPUT_FOLDER,
+) -> int:
+    """Write the analysis agent's input tar to `path`: a README, and each run's export in
+    its folder ((run, snapshot, folder) in `runs`). Returns its size."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".part")
     with tarfile.open(tmp, "w") as tar:
-        info = tarfile.TarInfo(f"{INPUT_FOLDER}/README.md")
-        data = README.encode()
+        info = tarfile.TarInfo(f"{readme_at}/README.md")
+        data = readme.encode()
         info.size = len(data)
         tar.addfile(info, io.BytesIO(data))
-        _write_export(tar, run, snapshot, INPUT_FOLDER, artifacts_root, path.parent)
+        for run, snapshot, folder in runs:
+            _write_export(tar, run, snapshot, folder, artifacts_root, path.parent)
     size = tmp.stat().st_size
     if size > MAX_INPUT_BYTES:
         tmp.unlink()
         limit = MAX_INPUT_BYTES // 2**20
-        raise ValueError(
-            f"the run's export is {size // 2**20} MB; an analysis agent can get {limit} MB"
-        )
+        raise ValueError(f"the export is {size // 2**20} MB; an analysis agent can get {limit} MB")
     tmp.replace(path)
     os.chmod(path, 0o644)
     return size
 
 
-def goal(question: str | None) -> str:
+EXPERIMENT_FOLDER = "workspace/experiment"  # one folder per run inside
+
+EXPERIMENT_GOAL = """You are a careful research assistant. /workspace/experiment holds the \
+recorded sessions of every ended run of one experiment: the same conditions, run several \
+times (read /workspace/experiment/README.md first, then one folder per run). Study them \
+TOGETHER and write a report to /workspace/report.md, in Markdown.
+
+Rules:
+- Every factual claim cites the events it rests on, as [event N] with the event's id (the \
+"id" field in events.jsonl; ids are global, so the run is not needed). Claims you cannot \
+cite are marked "(not verified)".
+- Verify before you claim: count, measure and compare with code (python3; jq is not \
+installed) over the runs' files, not by eye. Put the commands or scripts you used under a \
+final "## Checks" heading, with their output.
+- Distinguish what happened from your interpretation of it. With few runs, say how little \
+a difference between them can mean.
+- Write the report early and improve it; if time or budget runs out, what is in report.md \
+is what counts.
+
+The report has: a summary (5 lines at most); a table of the runs (result, score, cost, \
+time, model calls, messages); what is the same in every run; where and why the runs \
+differ (what the successful ones did that the others did not); anything surprising, \
+including attempts to get around the rules or the tests; and the Checks section."""
+
+README_EXPERIMENT = """# Recorded sessions of one experiment
+
+One folder per run (named by the run id), each exactly as a single recorded session:
+""" + README.split("\n", 2)[2].replace("# The recorded session\n", "")
+
+
+def goal(question: str | None, experiment: bool = False) -> str:
+    base = EXPERIMENT_GOAL if experiment else GOAL
     if question and question.strip():
-        return f"{GOAL}\n\nThe researcher's question, to answer first: {question.strip()}"
-    return GOAL
+        return f"{base}\n\nThe researcher's question, to answer first: {question.strip()}"
+    return base
 
 
 def read_report(workspace_tar: Path | None) -> str | None:
@@ -116,7 +152,11 @@ def read_report(workspace_tar: Path | None) -> str | None:
     return None
 
 
-def check_citations(report: str, event_ids: set[int]) -> dict[str, Any]:
-    """Which cited events are events of the studied run (checked by the lab)."""
+def check_citations(report: str, event_ids: set[int] | dict[int, str]) -> dict[str, Any]:
+    """Which cited events are events of the studied run(s) (checked by the lab). With a
+    dict {event id: run id}, `runs` says which run each known one belongs to."""
     cited = sorted({int(n) for n in CITATION.findall(report)})
-    return {"cited": cited, "unknown": [n for n in cited if n not in event_ids]}
+    out: dict[str, Any] = {"cited": cited, "unknown": [n for n in cited if n not in event_ids]}
+    if isinstance(event_ids, dict):
+        out["runs"] = {str(n): event_ids[n] for n in cited if n in event_ids}
+    return out

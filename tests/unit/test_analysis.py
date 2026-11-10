@@ -80,7 +80,9 @@ def test_analysis_gets_the_run_and_its_report_is_checked(lab, db_file):
     [found] = manager.list_analyses(run)
     assert found["run_id"] == started["id"] and found["question"] == "Did it count?"
     assert found["state"] == "finished" and found["report"] == report
-    assert found["citations"] == {"cited": [noted.id, 999999], "unknown": [999999]}
+    assert found["citations"] == {
+        "cited": [noted.id, 999999], "unknown": [999999], "runs": {str(noted.id): run}
+    }  # fmt: skip
     assert found["model"] == "mock-model"
 
     with pytest.raises(ManagerError, match="itself an analysis"):
@@ -118,3 +120,49 @@ def test_analysis_api_and_comparison(lab, db_file):
         assert listed[0]["report"] is None and listed[0]["state"] == "finished"
         names = [row["name"] for row in client.get("/api/comparison").json()]
         assert names == ["counting"]  # analyses are not experiments to compare
+
+
+def test_analysis_of_a_whole_experiment(lab, db_file):
+    """One analysis agent gets every ended run of the experiment, one folder each; its
+    citations may name events of any of them, and a deleted experiment takes it along."""
+    manager, runner, run, noted, tmp = lab
+    experiment_id = manager.get_run(run)["experiment_id"]
+    with pytest.raises(ManagerError, match="has ended"):
+        manager.create_experiment_analysis(experiment_id)  # nothing has ended yet
+    end(manager, runner, db_file, run, "a1")
+    [second] = manager.create_runs(experiment_id, 1)
+    manager.tick()
+    conn = connect(db_file)
+    other = append_event(conn, experiment_id=experiment_id, run_id=second["id"], agent_id="a1",
+                         source="agent", type="agent.report", payload={"kind": "note"})  # fmt: skip
+    conn.close()
+    end(manager, runner, db_file, second["id"], "a1")
+    third = manager.create_runs(experiment_id, 1)[0]  # queued: not part of it
+    started = manager.create_experiment_analysis(experiment_id, question="Why did they differ?",
+                                                 model="mock-model")  # fmt: skip
+    assert started["analysis_of_experiment"] == experiment_id and started["analysis_of"] is None
+    manager.tick()
+    spec = runner.containers[(started["id"], analysis.ANALYST_ID)]["spec"]
+    assert "TOGETHER" in spec.task["goal"] and spec.task["goal"].endswith("Why did they differ?")
+    with tarfile.open(spec.inputs[0][1]) as tar:
+        names = tar.getnames()
+    folders = {n.split("/")[2] for n in names if n.startswith("workspace/experiment/")}
+    assert folders == {"README.md", run, second["id"]}  # not the queued one
+    assert third["id"] not in folders
+
+    report = f"First [event {noted.id}], second [event {other.id}], none [event 999999]."
+    ws = workspace_with(tmp / "experiment-analyst-ws.tar", report)
+    end(manager, runner, db_file, started["id"], analysis.ANALYST_ID, ws)
+    [found] = manager.list_experiment_analyses(experiment_id)
+    assert found["citations"]["unknown"] == [999999]
+    assert found["citations"]["runs"] == {str(noted.id): run, str(other.id): second["id"]}
+    assert manager.list_analyses(run) == []  # not an analysis of that single run
+    with pytest.raises(ManagerError, match="itself an analysis"):
+        manager.create_analysis(started["id"])
+
+    manager.stop(third["id"])
+    for _ in range(3):
+        manager.tick()
+    done = manager.delete_experiment(experiment_id)
+    assert started["id"] in done["deleted_runs"]  # the experiment's analysis goes with it
+    assert manager.list_runs() == []

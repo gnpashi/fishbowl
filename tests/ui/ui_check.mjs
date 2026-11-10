@@ -457,6 +457,10 @@ try {
   await page.click("#experiment-link");
   await page.waitForSelector("#add-go");
   check((await page.textContent("#experiment-summary")).includes(`${before} runs`), `Experiment page: shows its ${before} runs`);
+  await page.waitForSelector("#experiment-analysis #analysis-start");
+  check((await page.textContent("#experiment-analysis")).includes("No analyses of this experiment yet"),
+        "Experiment page: an Analysis section for the whole experiment");
+  await page.waitForSelector("#analysis-model option", { state: "attached" });
   await page.fill("#add-count", "2");
   await page.selectOption("#add-mode", "sequential");
   await page.click("#add-go");

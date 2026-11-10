@@ -625,6 +625,21 @@ def list_analyses(run_id: str, manager: Mgr) -> list[dict[str, Any]]:
     return _call(manager.list_analyses, run_id)
 
 
+@app.post("/api/experiments/{experiment_id}/analyses", status_code=201)
+def create_experiment_analysis(
+    experiment_id: str, body: AnalysisIn, manager: Mgr
+) -> dict[str, Any]:
+    """Start an analysis agent on a whole experiment: it gets every ended run's export
+    and studies the runs together."""
+    return _call(manager.create_experiment_analysis, experiment_id, **body.model_dump())
+
+
+@app.get("/api/experiments/{experiment_id}/analyses")
+def list_experiment_analyses(experiment_id: str, manager: Mgr) -> list[dict[str, Any]]:
+    """An experiment's analyses, newest first, each with its report and citation check."""
+    return _call(manager.list_experiment_analyses, experiment_id)
+
+
 @app.get("/api/comparison")
 def comparison(manager: Mgr, experiments: str = "", tests: bool = False):
     """Experiments side by side: each one's finished runs and the mean, standard

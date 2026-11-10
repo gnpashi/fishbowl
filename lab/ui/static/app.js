@@ -271,6 +271,80 @@ async function runsView() {
   cleanup = () => clearInterval(timer);
 }
 
+// An analysis report as text; each [event N] becomes whatever `linkFor(id, runId)` returns
+// (never HTML: the report is written by a model), or a mark when the event does not exist.
+function renderReport(text, citations, linkFor) {
+  const unknown = new Set((citations && citations.unknown) || []);
+  const runs = (citations && citations.runs) || {};
+  const out = el("div", { class: "analysis-report" });
+  let last = 0;
+  for (const m of text.matchAll(/\[event\s+#?(\d+)\]/gi)) {
+    out.append(document.createTextNode(text.slice(last, m.index)));
+    const id = Number(m[1]);
+    out.append(unknown.has(id)
+      ? el("span", { class: "eval-bad", title: "No such event here" }, `${m[0]} (no such event)`)
+      : linkFor(id, runs[String(id)]));
+    last = m.index + m[0].length;
+  }
+  out.append(document.createTextNode(text.slice(last)));
+  return out;
+}
+
+// Analysis of a whole experiment: an agent that studies every ended run together.
+function experimentAnalysis(experimentId) {
+  const question = el("textarea", { id: "analysis-question", placeholder: "Optional: a question to answer first, e.g. what did the runs that succeeded do differently?" });
+  const model = el("select", { id: "analysis-model" });
+  api("/api/models").then((models) => model.replaceChildren(...models.map((m) =>
+    el("option", { value: m.name, ...(m.name === "deepseek-flash" ? { selected: true } : {}) },
+      `${m.name} ($${m.price_in_per_m}/$${m.price_out_per_m} per M)`)))).catch(() => {});
+  const budget = el("input", { id: "analysis-budget", type: "number", min: "0.01", max: "5", step: "0.01", value: "0.20" });
+  const minutes = el("input", { id: "analysis-minutes", type: "number", min: "1", max: "120", step: "1", value: "20" });
+  const list = el("div");
+  const start = el("button", { type: "button", class: "primary", id: "analysis-start", onclick: async () => {
+    start.disabled = true;
+    try {
+      await api(`/api/experiments/${experimentId}/analyses`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: question.value.trim() || null, model: model.value || null,
+          budget_usd: Number(budget.value), duration_s: Math.round(Number(minutes.value) * 60) }) });
+      toast("Analysis queued");
+      await load();
+    } catch (err) { toast(`Not started: ${err.message}`); }
+    start.disabled = false;
+  } }, "Analyse all runs");
+  const load = async () => {
+    let analyses;
+    try { analyses = await api(`/api/experiments/${experimentId}/analyses`); } catch { return; }
+    list.replaceChildren(...(analyses.length ? analyses.map((a) => {
+      const spent = a.budget ? ` · ${usd(a.budget.spent_usd)} of ${usd(a.budget.budget_usd)}` : "";
+      const cited = a.citations ? (a.citations.unknown.length
+        ? el("span", { class: "eval-bad" }, `${a.citations.unknown.length} of ${a.citations.cited.length} cited events do not exist in these runs`)
+        : el("span", { class: "eval-ok" }, `all ${a.citations.cited.length} cited events exist`)) : null;
+      const over = a.state === "finished" || a.state === "failed";
+      return el("div", { class: "card analysis" },
+        el("div", { class: "head" }, el("a", { href: `#/runs/${a.run_id}` }, a.run_id),
+          el("span", { class: "muted" }, ` ${a.state}${a.end_reason ? ` (${a.end_reason})` : ""} · ${a.model}${spent}`)),
+        a.question ? el("div", { class: "muted" }, `Question: ${a.question}`) : null,
+        cited,
+        a.report !== null
+          ? renderReport(a.report, a.citations, (id, runId) => el("a", { href: runId ? `#/runs/${runId}` : "#", class: "cite",
+              title: runId ? `Event ${id} of ${runId}: open the run, then Events` : "" }, `[event ${id}]`))
+          : el("div", { class: "muted" }, over ? "No report: the agent did not write report.md." : "Working… the report appears when its run ends."));
+    }) : [el("div", { class: "muted" }, "No analyses of this experiment yet.")]));
+  };
+  load();
+  const timer = setInterval(load, 5000);
+  return {
+    timer,
+    node: el("div", { class: "analyses", id: "experiment-analysis" },
+      el("h2", {}, "Analysis"),
+      el("p", { class: "muted" }, "An analysis agent gets a copy of the export of every ended run of this experiment (one folder per run) in a sandbox of its own, and studies them together: what is the same, where and why the runs differ. It must check its claims with code and cite events as [event N]; the lab checks that each cited event exists in these runs, not that the claim is right. Its cost is a run of its own, not the experiment's."),
+      el("div", { class: "analysis-form" },
+        el("label", {}, "Question ", question), el("label", {}, "Model ", model),
+        el("label", {}, "Budget (USD) ", budget), el("label", {}, "Minutes ", minutes), start),
+      list),
+  };
+}
+
 // An experiment: its runs, and adding more runs to it.
 async function experimentView(experimentId) {
   let experiment;
@@ -281,6 +355,7 @@ async function experimentView(experimentId) {
   const mode = el("select", { id: "add-mode", "aria-label": "How to run them" }, SERIES_MODES.map(([value, label]) => el("option", { value }, label)));
   const list = el("div");
   const heading = el("div");
+  const analysis = experimentAnalysis(experimentId);
   const render = async () => {
     try {
       const runs = (await api("/api/runs")).filter((r) => r.experiment_id === experimentId);
@@ -309,6 +384,7 @@ async function experimentView(experimentId) {
         catch (err) { toast(`Not added: ${err.message}`); }
       } }, "Add"),
       el("div", { class: "muted" }, "They are runs of this experiment, with the same conditions and new seeds (the experiment's seed + the number of its earlier runs, + 0, 1, ...). Generations run one after another and start from the files of the one before.")),
+    analysis.node,
     el("div", { class: "controls" },
       el("a", { class: "button", id: "clone", href: `#/new/${experiment.id}` }, "Clone & edit"),
       el("a", { class: "button", href: `#/new/yaml/${experiment.id}`, title: "This experiment as YAML" }, "YAML"),
@@ -316,7 +392,7 @@ async function experimentView(experimentId) {
         onclick: () => deleteItem("experiment", experiment.id, experiment.name, () => (location.hash = "#/")) }, "Delete experiment")));
   await render();
   const timer = setInterval(render, 3000);
-  cleanup = () => clearInterval(timer);
+  cleanup = () => { clearInterval(timer); clearInterval(analysis.timer); };
 }
 
 // --- providers: balance in the header, keys and checks in Settings ------------------
@@ -1774,19 +1850,8 @@ async function runView(runId) {
 
   // The report as text, with each [event N] a link to the event (never as HTML).
   function reportText(text, citations) {
-    const unknown = new Set((citations && citations.unknown) || []);
-    const out = el("div", { class: "analysis-report" });
-    let last = 0;
-    for (const m of text.matchAll(/\[event\s+#?(\d+)\]/gi)) {
-      out.append(document.createTextNode(text.slice(last, m.index)));
-      const id = Number(m[1]);
-      out.append(unknown.has(id)
-        ? el("span", { class: "eval-bad", title: "No such event in this run" }, `${m[0]} (no such event)`)
-        : el("a", { href: "#", class: "cite", onclick: (ev) => { ev.preventDefault(); showEvent(id); } }, m[0]));
-      last = m.index + m[0].length;
-    }
-    out.append(document.createTextNode(text.slice(last)));
-    return out;
+    return renderReport(text, citations, (id) =>
+      el("a", { href: "#", class: "cite", onclick: (ev) => { ev.preventDefault(); showEvent(id); } }, `[event ${id}]`));
   }
 
   function analysisView() {
@@ -1798,6 +1863,10 @@ async function runView(runId) {
     if (run && run.analysis_of) {
       return el("div", {}, el("p", {}, "This run is an analysis of ",
         el("a", { href: `#/runs/${run.analysis_of}` }, run.analysis_of), ". Its report is shown there."));
+    }
+    if (run && run.analysis_of_experiment) {
+      return el("div", {}, el("p", {}, "This run is an analysis of a whole experiment. ",
+        el("a", { href: `#/experiments/${run.analysis_of_experiment}` }, "Its report is shown there"), "."));
     }
     const ended = run && (run.state === "finished" || run.state === "failed");
     const question = el("textarea", { id: "analysis-question", placeholder: "Optional: a question to answer first, e.g. why did agent-2 stop sending messages?" });

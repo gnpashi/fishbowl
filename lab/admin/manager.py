@@ -1215,7 +1215,7 @@ class Manager:
             raise ManagerError(str(exc), 422) from exc
         spec = self.create_spec(analysis.ANALYST_ID, {
             "goal": goal, "model": model, "budget_usd": budget_usd,
-            "max_tokens": 8192, "max_steps": 200, "rate_per_min": 10,
+            "max_tokens": 8192, "max_steps": 200, "rate_per_min": 30,
             "show_time_left": True, "allow_finish": True,
         })  # fmt: skip
         experiment = self.create_experiment(

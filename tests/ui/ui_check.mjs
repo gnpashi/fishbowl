@@ -49,7 +49,7 @@ try {
   check(true, "runs list shows the run");
   const listText = await page.textContent("main");
   check(listText.includes("ui test") && listText.includes("running"), "list shows experiment name and state");
-  check(await page.locator("tr.exp-row").count() >= 1 && (await page.textContent("tr.exp-row")).includes("1 run"),
+  check(await page.locator(".exp-row").count() >= 1 && (await page.textContent(".exp-row")).includes("1 run"),
         "Runs list: runs are grouped under their experiment");
 
   // Runs list: an export icon per run, and several runs in one file
@@ -73,7 +73,7 @@ try {
   await page.waitForSelector("table.agents-summary", { timeout: 10000 });
   check(!(await page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/api/events?")))),
         "Run page: the Summary opens without downloading the events");
-  check(await page.getAttribute("#settings-link", "href") === "#/settings", "Header: a Settings button");
+  check(await page.getAttribute("#nav-settings", "href") === "#/settings", "Navigation: a Settings button");
   const summaryText = await page.textContent(".summary");
   check(summaryText.includes(injections.summary), "Summary: finish summary shown literally");
   check(summaryText.includes("#team") && summaryText.includes("no_shared_channel"),
@@ -181,7 +181,7 @@ try {
   await page.fill("#repeat-count", "2");
   await page.click("#repeat-go");
   await page.waitForFunction(() => location.hash === "#/");
-  await page.waitForSelector("text=· 2/2");
+  await page.waitForSelector(".run-cell >> text=2/2");
   check(true, "Repeat: the runs list shows a series of 2");
 
   // Clone & edit: the form opens filled in from the experiment; change the duration only
@@ -209,7 +209,7 @@ try {
         `Clone & edit: only what was changed differs (${JSON.stringify(cloneDiff)})`);
 
   // New run from the form
-  await page.click("#new-run");
+  await page.click("#nav-new");
   await page.waitForSelector("form.new-run");
   await page.fill("#f-name", "from the ui");
   await page.fill("#g0-goal", "Explore and keep a journal.");
@@ -248,7 +248,7 @@ try {
   check((await page.textContent("h1")).includes("from the ui"), "Run page: titled by the experiment name");
 
   // Two groups with different goals; custom channels with agent-3 left out
-  await page.click("#new-run");
+  await page.click("#nav-new");
   await page.waitForSelector("form.new-run");
   await page.fill("#f-name", "two groups");
   await page.fill("#g0-goal", "Goal of A.");
@@ -296,10 +296,10 @@ try {
   await page.click("a.brand");
   await page.waitForSelector("h1:has-text('Experiments')");
   await expandAll(page);
-  check(await page.locator("table tbody a", { hasText: "two groups" }).count() === 1, "Runs list: experiment name is the link");
+  check(await page.locator("a.exp-name", { hasText: "two groups" }).count() === 1, "Runs list: experiment name is the link");
 
   // A world: open mode (no goal), a board, shared files and budget, two world events
-  await page.click("#new-run");
+  await page.click("#nav-new");
   await page.waitForSelector("#f-brief");
   await page.fill("#f-name", "island");
   await page.selectOption("#g0-model", "mock-model");
@@ -354,7 +354,7 @@ try {
   check(worldDiff.length === 0, `Clone & edit of a world changes nothing unasked (${JSON.stringify(worldDiff)})`);
 
   // Evaluation: pick a suite, use its task as the goal
-  await page.click("#new-run");
+  await page.click("#nav-new");
   await page.waitForSelector("#f-suite");
   await page.fill("#f-name", "graded");
   await page.selectOption("#g0-model", "mock-model");
@@ -380,7 +380,7 @@ try {
   check((await page.textContent(".evaluation")).includes("smoke"), "Run page: the evaluation is shown");
 
   // Compare: experiments with finished runs, mean ± sd and N
-  await page.click("#compare-link");
+  await page.click("#nav-compare");
   await page.waitForSelector("#comparison");
   const comparison = await page.textContent("#comparison");
   check(comparison.includes("ui test") && comparison.includes("N = "), "Compare: experiments with their finished runs");
@@ -433,8 +433,8 @@ try {
 
   // Generations: a series where each run starts from the previous one's files
   await page.goto(`${base}/#/`);
-  await page.waitForSelector("table.runs tbody tr");
   await expandAll(page);
+  await page.waitForSelector("table.runs tbody tr");
   await page.locator("table.runs tbody tr.in-experiment").last().click();
   await page.waitForSelector("button[data-action=repeat]");
   await page.click("button[data-action=repeat]");
@@ -467,11 +467,11 @@ try {
   await page.waitForSelector(`text=${before + 2} runs`);
   check(await countRuns() === before + 2, "Experiment page: two runs added to the same experiment");
   await page.goto(`${base}/#/`);
-  await page.waitForSelector(`tr.exp-row[data-experiment="${expId}"] .add-run`);
-  await page.click(`tr.exp-row[data-experiment="${expId}"] .add-run`);
-  await page.waitForSelector(`tr.exp-row[data-experiment="${expId}"] >> text=${before + 3} runs`);
+  await page.waitForSelector(`.exp[data-experiment="${expId}"] .add-run`);
+  await page.click(`.exp[data-experiment="${expId}"] .add-run`);
+  await page.waitForSelector(`.exp[data-experiment="${expId}"] >> text=${before + 3} runs`);
   check(await countRuns() === before + 3, "Runs list: + Run adds a run to the experiment");
-  await page.click(`tr.exp-row[data-experiment="${expId}"] .delete-experiment`);  // some runs are active: refused
+  await page.click(`.exp[data-experiment="${expId}"] .delete-experiment`);  // some runs are active: refused
   await page.waitForSelector("text=stop it first");
   check(await countRuns() === before + 3, "Delete experiment: refused while its runs are active");
   await page.goto(`${base}/#/runs/${runId}`);  // this one was stopped earlier: it has ended
@@ -485,7 +485,7 @@ try {
   const secret = "sk-ui-test-0123456789wxyz";
   await page.goto(`${base}/#/settings`);
   await page.waitForSelector("#key-deepseek");
-  check((await page.textContent(".providers")).includes("Key: none"), "Settings: no key yet");
+  check((await page.textContent(".providers dl.facts dd")).trim() === "none", "Settings: no key yet");
   await page.fill("#key-deepseek", secret);
   await page.click("#save-deepseek");
   await page.waitForSelector("text=Key saved");

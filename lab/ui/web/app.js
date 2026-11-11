@@ -7,22 +7,27 @@ import { Empty, PageHead } from "./components/ui.js";
 import { ExperimentsView } from "./views/experiments.js";
 import { ExperimentView } from "./views/experiment.js";
 import { RunView } from "./views/run/index.js";
+import { NewView } from "./views/new/index.js";
+import { CompareView } from "./views/compare.js";
+import { SettingsView } from "./views/settings.js";
 
 const VIEWS = {
   experiments: ExperimentsView,
   experiment: ExperimentView,
   run: RunView,
+  compare: CompareView,
+  new: NewView,
+  settings: SettingsView,
 };
 
-function NotYet({ route }) {
-  return html`<${PageHead} title="Not built yet" back=${["#/", "Experiments"]} />
-    <div class="card"><${Empty} action=${html`<a class="button" href=${`/ui/${route.hash}`}>Open it in the classic UI</a>`}>
-      This page is still being rebuilt.</${Empty}></div>`;
+function NotFound() {
+  return html`<${PageHead} title="Not found" back=${["#/", "Experiments"]} />
+    <div class="card"><${Empty}>No page at this address.</${Empty}></div>`;
 }
 
 function App() {
   const route = useRoute();
-  const View = VIEWS[route.name] || NotYet;
+  const View = VIEWS[route.name] || NotFound;
   return html`<${Shell} route=${route}><${View} key=${route.hash} route=${route} /></${Shell}>`;
 }
 

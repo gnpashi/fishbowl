@@ -30,7 +30,7 @@ export const Icon = ({ name, size = 16 }) => h("svg",
 const STATE_TONES = { running: "blue", starting: "blue", queued: "gray", paused: "amber", stopping: "amber",
   finished: "green", failed: "red" };
 
-export const StateBadge = ({ state }) => html`<span class=${`badge tone-${STATE_TONES[state] || "gray"}`}>
+export const StateBadge = ({ state }) => html`<span class=${`badge state-${state} tone-${STATE_TONES[state] || "gray"}`}>
   ${state === "running" ? html`<span class="pulse" aria-hidden="true"></span>` : null}${state}</span>`;
 
 export const Badge = ({ tone = "gray", children, title }) => html`<span class=${`badge tone-${tone}`} title=${title}>${children}</span>`;

@@ -409,6 +409,8 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
 
 > **Status (Nov 10, 2026): done, with limits.** The report is `docs/milestone-c-report.md`. Two rounds of the `codebook` experiment (A: 3 talking, B: 3 isolated, C: 1 with every fact; 5 runs each): the first was invalid for B (7 of 15 isolated agents cheated the hidden tests with `__eq__` objects; the evaluator now runs the agent's code in a worker process and the task was redesigned); in the valid round A succeeded 5/5, B 0/5, C 5/5, at about 16 times the cost and 9 times the time of C for A. N = 5 and one model: the corrected p is 0.071, about 6 runs per condition would clear 0.05. The report includes the analysis agent's two reports and how they were checked.
 
+> **UI rebuilt (Nov 11, 2026).** The web UI was rewritten from scratch in `lab/ui/web` with Preact + htm (vendored ES modules, no build step, no CDN), replacing the hand-built DOM code of `lab/ui/static`. Same addresses and features; faster: lists use a compact run list (`GET /api/runs?view=list`, ended runs cached), answers are shared between pages and polling pauses in hidden tabs, a run's events load only for the tabs that show them, and Preact's diffing keeps scroll and input in place on refresh. The browser tests (`tests/ui`) were ported to it with the same coverage, injection checks included.
+
 ### Stage 11+ — Future (not planned in depth)
 - **Hardening:** gVisor/Firecracker, firewall for the gateway, DB backup outside the VM.
 - **Adapters:** Bober → Hermes → PicoClaw/OpenClaw. Each = image + wrapper + the same escape tests.
@@ -436,7 +438,7 @@ fishbowl/
 │   ├── runner/             # docker_runner.py, network.py
 │   ├── world/              # shared resources, world events, observation
 │   ├── eval/               # evaluator.py
-│   └── ui/                 # templates/, static/ (HTMX)
+│   └── ui/web/             # the web UI (Preact + htm, vendored, no build step)
 ├── agent/                  # the minimal agent — standalone package, its own Dockerfile
 ├── eval_suites/            # tasks + hidden tests
 ├── infra/                  # VM creation, host nftables, setup guide

@@ -122,11 +122,8 @@ async def protect(request: Request, call_next):
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 app.include_router(providers_router)
 
-UI_DIR = Path(__file__).resolve().parents[1] / "ui" / "static"
+UI_DIR = Path(__file__).resolve().parents[1] / "ui" / "web"
 app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
-# The new UI, while it is being built (lab/ui/web); it replaces /ui when complete.
-WEB_DIR = Path(__file__).resolve().parents[1] / "ui" / "web"
-app.mount("/next", StaticFiles(directory=WEB_DIR, html=True), name="next")
 
 
 @app.get("/", include_in_schema=False)

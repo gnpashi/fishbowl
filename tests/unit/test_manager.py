@@ -600,3 +600,35 @@ def test_many_agents_start_together_not_one_by_one(db_file):
     failed = manager.get_run(second["id"])
     assert failed["state"] == "failed" and "docker said no" in failed["end_reason"]
     assert [k for k in runner.containers if k[0] == second["id"]] == []  # the others killed
+
+
+def test_the_compact_run_list_agrees_with_the_full_one(db_file):
+    """GET /api/runs?view=list: the fields a list shows, a handful of queries in all;
+    ended runs whose evaluation is settled are kept and not recomputed."""
+    runner = FakeRunner()
+    manager = Manager(runner, db_path=db_file, background_eval=False)
+    spec = manager.create_spec("w", {"goal": "x", "model": "mock-model"})["id"]
+    agents = [{"agent_id": a, "spec_id": spec} for a in ("a", "b")]
+    exp = manager.create_experiment("compact", agents, 60, 1.0,
+                                    evaluation={"suite": "smoke", "aggregate": "any"})  # fmt: skip
+    runs = manager.create_runs(exp["id"], 2, "sequential")
+    manager.tick()
+    compact = {r["id"]: r for r in manager.list_runs_compact()}
+    for full in manager.list_runs():
+        row = compact[full["id"]]
+        for key in ("experiment_id", "experiment_name", "state", "series", "seed", "duration_s"):
+            assert row[key] == full[key], key
+        assert row["agents"] == len(full["agents"])
+        assert (row["budget"] or {}).get("budget_usd") == (full["budget"] or {}).get("budget_usd")
+        assert row["evaluation"]["status"] == full["evaluation"]["status"]
+    first = runs[0]["id"]
+    assert compact[first]["agents_live"] == 2 and compact[runs[1]["id"]]["budget"] is None  # queued
+    for agent in ("a", "b"):
+        runner.exit(first, agent, 0)
+    manager.tick()
+    manager.tick()
+    done = {r["id"]: r for r in manager.list_runs_compact()}[first]
+    assert done["state"] == "finished" and done["evaluation"]["status"] == "done"
+    assert first in manager._compact_cache  # ended and evaluated: kept
+    manager.evaluate_run(first)
+    assert first not in manager._compact_cache  # evaluated again: recomputed next time

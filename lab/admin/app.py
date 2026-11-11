@@ -124,6 +124,9 @@ app.include_router(providers_router)
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui" / "static"
 app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
+# The new UI, while it is being built (lab/ui/web); it replaces /ui when complete.
+WEB_DIR = Path(__file__).resolve().parents[1] / "ui" / "web"
+app.mount("/next", StaticFiles(directory=WEB_DIR, html=True), name="next")
 
 
 @app.get("/", include_in_schema=False)
@@ -448,7 +451,13 @@ def delete_experiment(experiment_id: str, manager: Mgr) -> dict[str, Any]:
 
 
 @app.get("/api/runs")
-def list_runs(manager: Mgr, state: str | None = None) -> list[dict[str, Any]]:
+def list_runs(
+    manager: Mgr, state: str | None = None, view: str | None = None
+) -> list[dict[str, Any]]:
+    """Every run, oldest first. `view=list`: a few fields each (what a list shows), cheap
+    enough to poll; otherwise the full run, as GET /api/runs/{id} gives it."""
+    if view == "list":
+        return manager.list_runs_compact()
     return manager.list_runs(state)
 
 

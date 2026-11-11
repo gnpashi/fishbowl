@@ -136,6 +136,9 @@ class Manager:
         background_eval: bool = True,
     ):
         self.runner = runner
+        self._compact_cache: dict[
+            str, dict[str, Any]
+        ] = {}  # ended, settled runs (see list_runs_compact)
         self.background_eval = background_eval  # tests run evaluations inline
         self._evaluating: set[str] = set()
         self.db_path = db_path
@@ -615,6 +618,86 @@ class Manager:
             "time_left_s": round(time_left_s),
             "budget_runs_out_first": lasts_s is not None and lasts_s < time_left_s,
         }
+
+    def list_runs_compact(self) -> list[dict[str, Any]]:
+        """Every run in a few fields, for lists: a handful of queries in all, not a dozen
+        per run, and none for an ended run whose evaluation is settled (it no longer
+        changes: its row is kept). The snapshot is never parsed whole."""
+        conn = self._db()
+        try:
+            rows = conn.execute(
+                "SELECT id, experiment_id, state, end_reason, created_at, started_at, ended_at,"
+                " started_ms,"
+                " json_extract(snapshot, '$.experiment.name') AS experiment_name,"
+                " json_extract(snapshot, '$.experiment.config.duration_s') AS duration_s,"
+                " json_extract(snapshot, '$.experiment.config.budget_usd') AS budget_usd,"
+                " json_extract(snapshot, '$.series') AS series,"
+                " json_extract(snapshot, '$.seed') AS seed,"
+                " json_extract(snapshot, '$.experiment.config.evaluation') AS evaluation,"
+                " json_extract(snapshot, '$.experiment.config.analysis.of') AS analysis_of,"
+                " json_extract(snapshot, '$.experiment.config.analysis.of_experiment')"
+                "   AS analysis_of_experiment"
+                f" FROM runs WHERE id {GONE} ORDER BY created_at"
+            ).fetchall()
+            agents: dict[str, list[int]] = {}
+            for r in conn.execute(
+                "SELECT run_id, COUNT(*) AS n, SUM(state IN ('running', 'paused')) AS live"
+                " FROM run_agents GROUP BY run_id"
+            ):
+                agents[r["run_id"]] = [r["n"], r["live"] or 0]
+            out = []
+            for row in rows:
+                cached = self._compact_cache.get(row["id"])
+                if cached is not None:
+                    out.append(cached)
+                    continue
+                item = self._compact_row(conn, row, agents.get(row["id"], [0, 0]))
+                over = row["state"] in ("finished", "failed")
+                settled = item["evaluation"] is None or item["evaluation"]["status"] == "done"
+                if over and settled:
+                    self._compact_cache[row["id"]] = item
+                out.append(item)
+            return out
+        finally:
+            conn.close()
+
+    def _compact_row(self, conn, row, agents: list[int]) -> dict[str, Any]:
+        over = row["state"] in ("finished", "failed")
+        if row["started_ms"] and not over:
+            elapsed = round(self.clock() - row["started_ms"] / 1000, 1)
+        elif row["started_at"] and row["ended_at"]:
+            elapsed = round(
+                (_parse_ts(row["ended_at"]) - _parse_ts(row["started_at"])).total_seconds(), 1
+            )
+        else:
+            elapsed = None
+        try:
+            budget = spend(conn, row["id"]).to_dict()
+        except BudgetError:  # queued: no budget allocated yet
+            budget = None
+        evaluation = None
+        if row["evaluation"]:
+            config = json.loads(row["evaluation"])
+            events = self._eval_events(conn, row["id"])
+            done = next((p for t, p in reversed(events) if t == "eval.done"), None)
+            evaluation = {
+                "suite": config.get("suite"),
+                "status": "done" if done else "running" if events else "pending",
+            }
+            if done:
+                evaluation.update(score=done.get("score"), success=done.get("success"))
+        return {
+            "id": row["id"], "experiment_id": row["experiment_id"],
+            "experiment_name": row["experiment_name"], "state": row["state"],
+            "end_reason": row["end_reason"], "created_at": row["created_at"],
+            "started_at": row["started_at"], "ended_at": row["ended_at"],
+            "elapsed_s": elapsed, "duration_s": row["duration_s"],
+            "series": json.loads(row["series"]) if row["series"] else None,
+            "seed": row["seed"], "agents": agents[0], "agents_live": agents[1],
+            "budget": budget, "evaluation": evaluation,
+            "analysis_of": row["analysis_of"],
+            "analysis_of_experiment": row["analysis_of_experiment"],
+        }  # fmt: skip
 
     def list_runs(self, state: str | None = None) -> list[dict[str, Any]]:
         conn = self._db()
@@ -1453,6 +1536,7 @@ class Manager:
         snapshot = json.loads(run["snapshot"])
         if not snapshot["experiment"]["config"].get("evaluation"):
             raise ManagerError("this experiment has no evaluation", 409)
+        self._compact_cache.pop(run_id, None)  # its evaluation changes
         self._evaluate(run_id)
         return self._evaluation_status(run_id, snapshot)
 

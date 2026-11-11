@@ -103,9 +103,12 @@ code, pre, .mono { font-family: var(--mono); font-size: 12.5px; }
 .balance-chip.bad { color: var(--red); border-color: var(--red); }
 .main { min-width: 0; padding: 28px 32px 80px; }
 .page { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+/* flex children may shrink below their tables' width: the tables scroll inside them */
+.page > *, .exp-list > *, .stack > * { min-width: 0; }
 
 @media (max-width: 860px) {
-  .shell { grid-template-columns: 1fr; background: none; }
+  .shell { grid-template-columns: minmax(0, 1fr); background: none; }
+  .sidebar { min-width: 0; }
   .sidebar {
     position: sticky; z-index: 20; height: auto; flex-direction: row; align-items: center; overflow-x: auto;
     padding: 8px 10px; border-bottom: 1px solid var(--line); gap: 2px;
@@ -189,7 +192,7 @@ label.field .hint { font-weight: 400; color: var(--muted); font-size: 12px; }
 .eval-bad { color: var(--red); font-weight: 600; }
 
 /* --- tables ------------------------------------------------------------------------ */
-.scroll { overflow-x: auto; }
+.scroll { overflow-x: auto; position: relative; }  /* holds the absolutely placed .sr-only labels */
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 th { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; background: var(--panel-2); }

@@ -107,7 +107,7 @@ tailscale up && sudo ./infra/vps-ui.sh   # from ~fishbowl/fishbowl after the fir
 
 Things to know:
 
-- **A VPS that already runs other things:** follow `docs/install-on-existing-vps.md` (a survey
+- **A VPS that already runs other things:** set it up as a control server (above; for an agent on that machine: `docs/control-server-setup-agent.md`), or follow `docs/install-on-existing-vps.md` (a survey
   first; written for an agent on that machine). Ports of its own services stay open with
   `--allow-tcp 80,443` / `--allow-udp …`; the firewall drops everything else inbound.
 - **The firewall has a safety net.** `vps-setup.sh` applies it, then asks you to open a *second*

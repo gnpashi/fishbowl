@@ -6,7 +6,9 @@
 #   sudo ./infra/vps-ui.sh           # set up (again), HTTPS
 #   sudo ./infra/vps-ui.sh --http    # the same over plain HTTP (no certificate needed)
 #   sudo ./infra/vps-ui.sh --remove  # undo
-#   (--user NAME if the lab does not run as the account `fishbowl`)
+#   (--user NAME if the lab does not run as the account `fishbowl`;
+#    --admin-port N if the Admin API is not on 127.0.0.1:8000 (FISHBOWL_ADMIN_PORT);
+#    --https-port N to serve on another tailnet port than 443, keeping what is there)
 #
 # --http is for a tailnet without HTTPS certificates: traffic between your devices is
 # still encrypted by Tailscale (WireGuard); only the browser shows "not secure".
@@ -22,11 +24,15 @@ set -euo pipefail
 MODE=https
 REMOVE=0
 SERVICE_USER=fishbowl
+ADMIN_PORT=8000
+SERVE_PORT=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --http) MODE=http ;;
         --remove) REMOVE=1 ;;
         --user) SERVICE_USER="${2:?--user needs a name}"; shift ;;
+        --admin-port) ADMIN_PORT="${2:?--admin-port needs a number}"; shift ;;
+        --https-port) SERVE_PORT="${2:?--https-port needs a number}"; shift ;;
         *) echo "Unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -36,8 +42,8 @@ done
 command -v tailscale >/dev/null || { echo "tailscale is not installed: rerun vps-setup.sh --with-tailscale, then 'tailscale up'." >&2; exit 1; }
 
 if ((REMOVE)); then
-    tailscale serve --https=443 off || true
-    tailscale serve --http=80 off || true
+    tailscale serve --https="${SERVE_PORT:-443}" off || true
+    [[ -n "$SERVE_PORT" ]] || tailscale serve --http=80 off || true
     echo "Removed: the UI is no longer served over Tailscale (FISHBOWL_ALLOWED_HOSTS in the .env is left as is)."
     exit 0
 fi
@@ -62,18 +68,26 @@ chown "$SERVICE_USER": "$lab/.env"
 sudo -u "$SERVICE_USER" bash -c "cd '$lab' && docker compose up -d admin"
 
 for _ in $(seq 1 30); do
-    curl -fsS -o /dev/null http://127.0.0.1:8000/health && break
+    curl -fsS -o /dev/null "http://127.0.0.1:$ADMIN_PORT/health" && break
     sleep 2
 done
-curl -fsS -o /dev/null http://127.0.0.1:8000/health || { echo "The Admin API is not answering on 127.0.0.1:8000 (docker compose logs admin)." >&2; exit 1; }
+curl -fsS -o /dev/null "http://127.0.0.1:$ADMIN_PORT/health" || { echo "The Admin API is not answering on 127.0.0.1:$ADMIN_PORT (docker compose logs admin)." >&2; exit 1; }
 
-if [[ "$MODE" == http ]]; then
+if [[ -n "$SERVE_PORT" ]]; then  # a port of its own: nothing else of the tailnet setup changes
+    if [[ "$MODE" == http ]]; then
+        tailscale serve --bg --http="$SERVE_PORT" "http://127.0.0.1:$ADMIN_PORT"
+        url="http://$dns_name:$SERVE_PORT/ui/"
+    else
+        tailscale serve --bg --https="$SERVE_PORT" "http://127.0.0.1:$ADMIN_PORT"
+        url="https://$dns_name:$SERVE_PORT/ui/"
+    fi
+elif [[ "$MODE" == http ]]; then
     tailscale serve --https=443 off >/dev/null 2>&1 || true
-    tailscale serve --bg --http=80 http://127.0.0.1:8000
+    tailscale serve --bg --http=80 "http://127.0.0.1:$ADMIN_PORT"
     url="http://$dns_name/ui/"
 else
     tailscale serve --http=80 off >/dev/null 2>&1 || true
-    tailscale serve --bg --https=443 http://127.0.0.1:8000
+    tailscale serve --bg --https=443 "http://127.0.0.1:$ADMIN_PORT"
     url="https://$dns_name/ui/"
     echo "If the browser reports no certificate: enable HTTPS certificates in the Tailscale admin console (DNS), or rerun with --http."
 fi

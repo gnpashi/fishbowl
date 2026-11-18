@@ -20,5 +20,7 @@ COPY eval_suites ./eval_suites
 COPY designs ./designs
 RUN uv sync --frozen --no-dev
 
-RUN useradd --system --uid 10001 --home-dir /app lab && mkdir -p /data && chown lab /data
+# /fleet and /worker-certs: the fleet service's volumes (owned by the lab user when first made)
+RUN useradd --system --uid 10001 --home-dir /app lab && mkdir -p /data /fleet /worker-certs \
+    && chown lab /data /fleet /worker-certs && chmod 700 /fleet /worker-certs
 USER lab

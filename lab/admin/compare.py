@@ -25,6 +25,8 @@ def conditions(snapshot: dict[str, Any], *, run: bool) -> dict[str, Any]:
         "seed": snapshot.get("seed", config.get("seed")),
         "world": config.get("world") or {},
         "evaluation": config.get("evaluation") or {},
+        # The machine the agents run on (a cloud worker's size): it can change results.
+        "worker": config.get("worker") or {},
     }
     if run:
         out["providers_sha256"] = snapshot.get("providers_sha256")

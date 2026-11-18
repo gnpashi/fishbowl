@@ -39,7 +39,7 @@ from lab.runner.docker_runner import ID_PATTERN
 
 MAX_DESIGN_BYTES = 200_000
 TOP_KEYS = ("name", "duration", "budget_usd", "repetitions", "mode", "inherit", "seed", "dm_policy",
-            "channels", "groups", "world", "evaluation", "cloned_from")  # fmt: skip
+            "channels", "groups", "world", "evaluation", "worker", "cloned_from")  # fmt: skip
 GROUP_KEYS = ("name", "count", "agents", *SPEC_DEFAULTS)
 DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|sec|m|min|h|hours?)?\s*$")
 
@@ -115,7 +115,7 @@ def design_of(manager: Manager, experiment_id: str) -> dict[str, Any]:
     if config.get("channels"):
         design["channels"] = config["channels"]
     design["groups"] = groups
-    for key in ("world", "evaluation", "cloned_from"):
+    for key in ("world", "evaluation", "worker", "cloned_from"):
         if config.get(key):
             design[key] = config[key]
     return design
@@ -320,6 +320,11 @@ def parse(source: str | dict[str, Any]) -> dict[str, Any]:
                     g["config"]["goal"] = task
         except ManagerError as exc:
             errors.append(f"evaluation: {exc}")
+    if data.get("worker"):
+        try:
+            out["worker"] = Manager._check_worker(data["worker"])
+        except ManagerError as exc:
+            errors.append(str(exc))
     if errors:
         raise DesignError(errors)
     return out
@@ -340,6 +345,7 @@ def create(manager: Manager, design: dict[str, Any], start: bool = True) -> dict
         design["name"], agents, design["duration_s"], design["budget_usd"], design["channels"],
         design["dm_policy"], design.get("seed"), design.get("cloned_from"),
         design.get("world") or None, design.get("evaluation"),
+        worker=design.get("worker"),
     )  # fmt: skip
     runs = (
         manager.create_runs(exp["id"], design["repetitions"], design["mode"],

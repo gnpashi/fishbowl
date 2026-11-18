@@ -12,6 +12,14 @@
 # network, loopback-only port); the escape check verifies this. The gateway, the one
 # service agents can reach, has no Docker access.
 #   fishbowl-control   the admin API's own network. Agents are never attached to it.
+#   fishbowl-fleet-egress  the fleet service's way out to the cloud provider's API (stage
+#                      11). The gateway is not on it, nor on fishbowl-control: the service
+#                      agents reach cannot reach the one that creates machines.
+#
+# Cloud workers (PLAN.md, stage 11): the fleet service creates and deletes them and holds
+# the cloud token (its own volume); the admin runs agents there over TLS (the Docker
+# certificates on a volume the gateway does not mount); the gateway dials each worker's
+# relay (FISHBOWL_UPLINK=1), with the uplink certificates under /data/workers.
 
 x-lab-service: &lab-service
   build: .
@@ -32,6 +40,7 @@ services:
     volumes:
       - fishbowl-data:/data
       - /var/run/docker.sock:/var/run/docker.sock
+      - fishbowl-worker-certs:/worker-certs:ro
     # The docker group's id on the VM: getent group docker | cut -d: -f3
     group_add: ["${DOCKER_GID:?set DOCKER_GID in .env (getent group docker | cut -d: -f3)}"]
     environment:
@@ -42,8 +51,12 @@ services:
       FISHBOWL_ALLOWED_HOSTS: "${FISHBOWL_ALLOWED_HOSTS:-127.0.0.1,localhost}"
       # Most agents at once (0 = no limit); the UI warns when an experiment needs more.
       FISHBOWL_MAX_AGENTS: "${FISHBOWL_MAX_AGENTS:-0}"
+      # 0: no agent ever runs on this machine; every run gets a cloud worker (stage 11).
+      FISHBOWL_LOCAL_AGENTS: "${FISHBOWL_LOCAL_AGENTS:-1}"
+      FISHBOWL_FLEET_URL: http://fishbowl-fleet:8090
     ports:
-      - "127.0.0.1:8000:8000"   # loopback of the VM only
+      # Loopback only. FISHBOWL_ADMIN_PORT when 8000 is taken on this machine.
+      - "127.0.0.1:${FISHBOWL_ADMIN_PORT:-8000}:8000"
     networks: [fishbowl-control]
     mem_limit: ${FISHBOWL_ADMIN_MEM:-192m}
     oom_score_adj: -500
@@ -58,6 +71,8 @@ services:
     command: ["uvicorn", "lab.gateway.app:app", "--host", "0.0.0.0", "--port", "8080"]
     container_name: fishbowl-gateway   # the runner attaches it to each agent's network
     networks: [fishbowl-egress]
+    environment:
+      FISHBOWL_UPLINK: "1"   # dial the relays of cloud workers (none: nothing happens)
     # Provider API keys (e.g. DEEPSEEK_API_KEY) come from .env, for the gateway only.
     env_file:
       - path: .env
@@ -68,12 +83,42 @@ services:
       <<: *health
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
 
+  fleet:
+    <<: *lab-service
+    command: ["uvicorn", "lab.fleet.app:app", "--host", "0.0.0.0", "--port", "8090"]
+    container_name: fishbowl-fleet
+    networks: [fishbowl-control, fishbowl-fleet-egress]
+    volumes:
+      - fishbowl-data:/data                 # the workers table and events; uplink certs
+      - fishbowl-fleet:/fleet               # the cloud token and the limits: this service only
+      - fishbowl-worker-certs:/worker-certs # Docker certificates of the workers (the admin's)
+    environment:
+      # The control server's public address: workers accept connections from it only.
+      FISHBOWL_CONTROL_IP: "${FISHBOWL_CONTROL_IP:-}"
+      # Ceilings, set at install: the UI can set limits up to these, never above.
+      FISHBOWL_FLEET_MAX_WORKERS: "${FISHBOWL_FLEET_MAX_WORKERS:-2}"
+      FISHBOWL_FLEET_MAX_PRICE_HOURLY: "${FISHBOWL_FLEET_MAX_PRICE_HOURLY:-0.5}"
+      FISHBOWL_FLEET_MAX_HOURS: "${FISHBOWL_FLEET_MAX_HOURS:-12}"
+      FISHBOWL_FLEET_MAX_USD_PER_EXPERIMENT: "${FISHBOWL_FLEET_MAX_USD_PER_EXPERIMENT:-5}"
+      FISHBOWL_FLEET_MAX_USD_PER_MONTH: "${FISHBOWL_FLEET_MAX_USD_PER_MONTH:-30}"
+    mem_limit: 128m
+    oom_score_adj: -500
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"]
+
 networks:
   fishbowl-egress:
     name: fishbowl-egress
   fishbowl-control:
     name: fishbowl-control
+  fishbowl-fleet-egress:
+    name: fishbowl-fleet-egress
 
 volumes:
   fishbowl-data:
     name: fishbowl-data
+  fishbowl-fleet:
+    name: fishbowl-fleet
+  fishbowl-worker-certs:
+    name: fishbowl-worker-certs

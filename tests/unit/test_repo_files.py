@@ -17,9 +17,27 @@ def test_yaml_files_found():
     assert {"ci.yml", "docker-compose.yml", "providers.yaml"} <= names
 
 
+class _ComposeLoader(yaml.SafeLoader):
+    """Docker Compose's own tags (!reset, !override: replace a list when merging files)."""
+
+
+for _tag in ("!reset", "!override"):
+    _ComposeLoader.add_constructor(
+        _tag,
+        lambda loader, node: (
+            loader.construct_sequence(node)
+            if isinstance(node, yaml.SequenceNode)
+            else loader.construct_mapping(node)
+            if isinstance(node, yaml.MappingNode)
+            else loader.construct_scalar(node)
+        ),
+    )
+
+
 @pytest.mark.parametrize("path", YAML_FILES, ids=lambda p: str(p.relative_to(REPO)))
 def test_yaml_parses(path):
-    assert yaml.safe_load(path.read_text()) is not None
+    loader = _ComposeLoader if path.name.startswith("docker-compose") else yaml.SafeLoader
+    assert yaml.load(path.read_text(), Loader=loader) is not None  # noqa: S506 - safe loader
 
 
 def test_ci_workflow_has_its_jobs():

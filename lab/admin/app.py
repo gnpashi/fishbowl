@@ -28,6 +28,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from lab import __version__
 from lab.admin.export import _annotation, _run_events, _write_export
+from lab.admin.fleet_api import router as fleet_router
 from lab.admin.manager import Manager, ManagerError
 from lab.admin.providers_api import router as providers_router
 from lab.admin.summary import summarize
@@ -61,15 +62,29 @@ async def lifespan(app: FastAPI):
 def _start_manager() -> Manager | None:
     """End runs left from before this start, kill their containers, start the loop."""
     from lab.runner.docker_runner import DockerRunner
+    from lab.runner.hosts import HostRouter
 
+    local_agents = os.environ.get("FISHBOWL_LOCAL_AGENTS", "1") != "0"
     try:
         # FISHBOWL_REQUIRE_DISK_QUOTA=0 is for development machines only; never in the VM.
         quota = os.environ.get("FISHBOWL_REQUIRE_DISK_QUOTA", "1") != "0"
-        runner = DockerRunner(require_disk_quota=quota)
+        local = DockerRunner(require_disk_quota=quota and local_agents)
     except Exception as exc:  # Docker unreachable must not stop the admin API
         logger.warning("experiment manager disabled: %s", exc)
         return None
-    manager = Manager(runner)
+    # Cloud workers (PLAN.md, stage 11): runs go to a worker when their experiment asks
+    # for one, or always when agents may not run here (FISHBOWL_LOCAL_AGENTS=0).
+    fleet = None
+    if os.environ.get("FISHBOWL_FLEET_URL"):
+        from lab.fleet.client import FleetClient
+
+        fleet = FleetClient(os.environ["FISHBOWL_FLEET_URL"])
+    runner = HostRouter(
+        local,
+        local_agents=local_agents,
+        workers_dir=os.environ.get("FISHBOWL_WORKER_DOCKER_CERTS", "/worker-certs"),
+    )
+    manager = Manager(runner, fleet=fleet, local_agents=local_agents)
     ended = manager.recover_on_start()
     removed = runner.cleanup_orphans()
     if ended or removed:
@@ -121,6 +136,7 @@ async def protect(request: Request, call_next):
 
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 app.include_router(providers_router)
+app.include_router(fleet_router)
 
 UI_DIR = Path(__file__).resolve().parents[1] / "ui" / "web"
 app.mount("/ui", StaticFiles(directory=UI_DIR, html=True), name="ui")
@@ -350,6 +366,7 @@ class ExperimentIn(BaseModel):
     cloned_from: str | None = None
     world: dict[str, Any] | None = None
     evaluation: dict[str, Any] | None = None
+    worker: dict[str, Any] | None = None
 
 
 class SeriesIn(BaseModel):
@@ -394,6 +411,7 @@ def create_experiment(body: ExperimentIn, manager: Mgr) -> dict[str, Any]:
         body.cloned_from,
         body.world,
         body.evaluation,
+        worker=body.worker,
     )
 
 

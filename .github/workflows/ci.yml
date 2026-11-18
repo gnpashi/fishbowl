@@ -47,6 +47,24 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/health && break; sleep 1; done
           curl -sf http://127.0.0.1:8000/health
           docker compose exec -T gateway python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"
+          # The fleet service answers the admin (control network) ...
+          docker compose exec -T admin python -c "import urllib.request; urllib.request.urlopen('http://fishbowl-fleet:8090/health')"
+          # ... and the gateway, which agents reach, cannot reach it.
+          if docker compose exec -T gateway python -c "import urllib.request; urllib.request.urlopen('http://fishbowl-fleet:8090/health', timeout=5)"; then
+            echo "the gateway reached the fleet service"; exit 1
+          fi
+          curl -sf http://127.0.0.1:8000/api/fleet | grep -q '"enabled":true'
+      - name: Control server overlay (no agents here; the admin gets a read-only Docker proxy)
+        env:
+          COMPOSE_FILE: docker-compose.yml:docker-compose.control.yml
+          FISHBOWL_ADMIN_PORT: "8100"
+          FISHBOWL_CONTROL_IP: 203.0.113.10
+        run: |
+          docker compose down -v
+          docker build -q -t fishbowl-agent:dev agent/
+          docker compose up -d
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8100/health && break; sleep 1; done
+          docker compose exec -T admin python -m lab.tools.control_check
       - if: always()
         run: docker compose down -v
 

@@ -133,6 +133,10 @@ class HostRouter:
             raise RunnerError(f"worker {worker_id} of run {run_id} is not connected")
         return host.runner
 
+    def push(self, worker_id: str, images: list[str]) -> None:
+        """The images a run needs, on its (already prepared) worker: a no-op if there."""
+        push_images(self.local.client, self.hosts[worker_id].client, images)
+
     def prepare(self, worker_id: str, images: list[str], certs: dict[str, bytes]) -> None:
         """Images, the uplink network and the relay on a connected worker."""
         host = self.hosts[worker_id]

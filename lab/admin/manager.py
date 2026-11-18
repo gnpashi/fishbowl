@@ -58,9 +58,11 @@ STOP_GRACE_SECONDS = 10
 BUDGET_STOP_FRACTION = 0.01  # stop a run when less than 1% of its budget is left
 
 CHANNEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+WORKER_SIZE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+WORKER_BOOT_WAIT_S = 900  # a worker's Docker must answer within this after it boots
 
 TRANSITIONS = {
-    "queued": {"starting", "finished"},
+    "queued": {"starting", "finished", "failed"},  # failed: it could not get a worker
     "starting": {"running", "failed", "stopping"},
     "running": {"paused", "stopping"},
     "paused": {"running", "stopping"},
@@ -134,8 +136,19 @@ class Manager:
         max_agents: int = MAX_CONCURRENT_AGENTS,
         providers_path: str | os.PathLike[str] | None = None,
         background_eval: bool = True,
+        fleet=None,
+        local_agents: bool | None = None,
     ):
         self.runner = runner
+        # Cloud workers (PLAN.md, stage 11): the fleet service, and whether agents may run
+        # on this server at all (FISHBOWL_LOCAL_AGENTS=0: never; every run needs a worker).
+        self.fleet = fleet
+        self.local_agents = (
+            os.environ.get("FISHBOWL_LOCAL_AGENTS", "1") != "0" if local_agents is None
+            else local_agents
+        )  # fmt: skip
+        self._preparing: set[str] = set()
+        self._released: set[str] = set()
         self._compact_cache: dict[
             str, dict[str, Any]
         ] = {}  # ended, settled runs (see list_runs_compact)
@@ -235,6 +248,7 @@ class Manager:
         world: dict[str, Any] | None = None,
         evaluation: dict[str, Any] | None = None,
         analysis: dict[str, Any] | None = None,
+        worker: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`channels`: [{"name", "members": [agent ids]}]. No channels = isolated agents.
         `dm_policy`: "shared_channel" (direct messages between agents sharing a channel)
@@ -316,6 +330,8 @@ class Manager:
             config["cloned_from"] = cloned_from
         if analysis:  # set only by create_analysis
             config["analysis"] = analysis
+        if worker:
+            config["worker"] = self._check_worker(worker)
         conn = self._db()
         try:
             conn.execute(
@@ -335,7 +351,26 @@ class Manager:
         "seed",
         "world",
         "evaluation",
+        "worker",
     )
+
+    @staticmethod
+    def _check_worker(worker: dict[str, Any]) -> dict[str, Any]:
+        """Where a run's agents run: a cloud worker of this size (PLAN.md, stage 11)."""
+        if not isinstance(worker, dict) or set(worker) - {"size", "hours"}:
+            raise ManagerError("worker: {size, hours} only", 422)
+        out: dict[str, Any] = {}
+        size = worker.get("size")
+        if size is not None:
+            if not isinstance(size, str) or not WORKER_SIZE.match(size):
+                raise ManagerError(f"worker.size {size!r} is not a provider size slug", 422)
+            out["size"] = size
+        hours = worker.get("hours")
+        if hours is not None:
+            if not isinstance(hours, int | float) or not 0 < hours <= 168:
+                raise ManagerError("worker.hours must be between 0 and 168", 422)
+            out["hours"] = float(hours)
+        return out
 
     def clone_experiment(
         self,
@@ -372,6 +407,7 @@ class Manager:
             cloned_from=experiment_id,
             world=config.get("world"),
             evaluation=config.get("evaluation"),
+            worker=config.get("worker"),
         )
 
     def compare(self, a: str, b: str) -> dict[str, Any]:
@@ -576,6 +612,7 @@ class Manager:
             "budget": budget,
             "burn": self._burn(budget, elapsed, duration_s, final=not active),
             "evaluation": self._evaluation_status(row["id"], snap),
+            "worker": self._run_worker_info(row),
             "agents": [
                 {
                     "agent_id": a["agent_id"],
@@ -884,6 +921,13 @@ class Manager:
             for run in rows:
                 self._stop_run(run, "kill_switch", kill=True)
                 killed.append(run["id"])
+            if self.fleet is not None:  # and every cloud worker, now
+                try:
+                    for worker in self.fleet.list_workers():
+                        if worker["state"] not in ("deleting", "destroyed"):
+                            self.fleet.delete(worker["id"], "kill_switch")
+                except Exception:
+                    logger.exception("kill all: deleting the workers failed")
         return killed
 
     # --- the loop ------------------------------------------------------------------
@@ -905,6 +949,7 @@ class Manager:
                     logger.exception("checking run %s failed", run["id"])
             self._start_queued()
             self._start_evaluations()
+            self._release_workers()
 
     def recover_on_start(self) -> list[str]:
         """After an admin restart nothing supervises old runs: end them all.
@@ -1032,9 +1077,202 @@ class Manager:
                 needed = len(self._agents(conn, run["id"]))
             finally:
                 conn.close()
+            if self._run_worker(run) is not None and not self._worker_ready_for(run):
+                continue  # its worker is not ready yet (or the run just failed for it)
             if self.max_agents and self._live_agent_count() + needed > self.max_agents:
                 return
             self._start_run(run)
+
+    # --- cloud workers (PLAN.md, stage 11) ------------------------------------------------
+
+    def _run_worker(self, run) -> dict[str, Any] | None:
+        """The worker a run needs ({size, hours}), or None to run here."""
+        config = json.loads(run["snapshot"])["experiment"]["config"]
+        if config.get("worker") is not None:
+            return config["worker"]
+        return None if self.local_agents else {}
+
+    def _fail_queued(self, run, reason: str) -> None:
+        conn = self._db()
+        try:
+            for agent in self._agents(conn, run["id"]):
+                self._set_agent(conn, run["id"], agent["agent_id"], state="stopped")
+            self._transition(conn, run, "failed", reason[:500])
+        finally:
+            conn.close()
+
+    def _worker_ready_for(self, run) -> bool:
+        """Get the run a worker and say whether it is ready; True: start the run now."""
+        need = self._run_worker(run)
+        if self.fleet is None:
+            self._fail_queued(run, "needs a cloud worker, but the fleet service is not set up")
+            return False
+        from lab.fleet.service import FleetBusy, FleetError
+
+        worker_id = run["worker_id"]
+        if not worker_id:
+            config = json.loads(run["snapshot"])["experiment"]["config"]
+            # Long enough for the run, its evaluation and the preparation.
+            hours = need.get("hours") or round(config["duration_s"] / 3600 + 0.75, 2)
+            try:
+                worker = self.fleet.request(run_id=run["id"], experiment_id=run["experiment_id"],
+                                            size=need.get("size"), hours=hours)  # fmt: skip
+            except FleetBusy:
+                return False  # a limit: wait for a worker to be free
+            except FleetError as exc:
+                self._fail_queued(run, f"worker: {exc}")
+                return False
+            worker_id = worker["id"]
+            conn = self._db()
+            try:
+                conn.execute("UPDATE runs SET worker_id = ? WHERE id = ?", (worker_id, run["id"]))
+                self._event(conn, run["experiment_id"], run["id"], "run.worker_assigned",
+                            {"worker_id": worker_id, "size": worker["size"],
+                             "reused": worker["state"] == "busy"})  # fmt: skip
+            finally:
+                conn.close()
+        try:
+            worker = self.fleet.get(worker_id)
+        except FleetError as exc:
+            logger.warning("worker %s of %s: %s", worker_id, run["id"], exc)
+            return False
+        state = worker["state"]
+        if state in ("requested", "booting"):
+            return False
+        if state == "preparing":
+            self._prepare_worker(worker_id, run)
+            return False
+        if state in ("ready", "busy"):
+            try:
+                self.runner.attach(worker_id, worker["address"])
+                self.runner.push(worker_id, self._run_images(run))
+            except Exception as exc:  # the worker went away under us
+                logger.exception("worker %s cannot be used", worker_id)
+                self._fail_queued(run, f"worker {worker_id}: {exc}")
+                return False
+            self.runner.place(run["id"], worker_id)
+            return True
+        self._fail_queued(run, f"worker {worker_id} {state}: {worker['detail'] or ''}")
+        return False
+
+    @staticmethod
+    def _run_images(run) -> list[str]:
+        snapshot = json.loads(run["snapshot"])
+        return list(dict.fromkeys(s["config"]["image"] for s in snapshot["specs"].values()))
+
+    def _prepare_worker(self, worker_id: str, run) -> None:
+        """Images, relay and escape checks on a booted worker, in the background (minutes)."""
+        if worker_id in self._preparing:
+            return
+        self._preparing.add(worker_id)
+        images = self._run_images(run)
+        experiment_id, run_id = run["experiment_id"], run["id"]
+
+        def work():
+            started = time.time()
+            try:
+                worker = self.fleet.get(worker_id)
+                while True:  # its Docker comes up some minutes after the machine does
+                    try:
+                        self.runner.attach(worker_id, worker["address"])
+                        break
+                    except Exception as exc:
+                        self.runner.detach(worker_id)
+                        if time.time() - started > WORKER_BOOT_WAIT_S:
+                            raise RuntimeError(f"its Docker did not answer: {exc}") from exc
+                        time.sleep(10)
+                self.runner.prepare(worker_id, images, self.fleet.relay_files(worker_id))
+                checks = self.runner.check(worker_id, images[0])
+                failed = [f"{c.name}: {c.detail}" for c in checks if c.passed is False]
+                summary = {"passed": sum(c.passed is True for c in checks),
+                           "failed": failed, "skipped": sum(c.passed is None for c in checks),
+                           "seconds": round(time.time() - started)}  # fmt: skip
+                conn = self._db()
+                try:
+                    self._event(conn, experiment_id, run_id, "run.worker_checked",
+                                {"worker_id": worker_id, **summary})  # fmt: skip
+                finally:
+                    conn.close()
+                if failed:
+                    self.fleet.mark_failed(
+                        worker_id, "escape checks failed: " + "; ".join(failed[:5])
+                    )
+                else:
+                    self.fleet.mark_ready(worker_id, summary)
+            except Exception as exc:
+                logger.exception("preparing worker %s failed", worker_id)
+                try:
+                    self.fleet.mark_failed(worker_id, f"prepare: {exc}"[:900])
+                except Exception:
+                    logger.exception("could not mark %s failed", worker_id)
+            finally:
+                self._preparing.discard(worker_id)
+
+        threading.Thread(target=work, name=f"prepare-{worker_id}", daemon=True).start()
+
+    def _ensure_worker_attached(self, run_id: str) -> None:
+        """A run's worker after a restart (an evaluation, a report): connect again."""
+        if self.fleet is None or not hasattr(self.runner, "attach"):
+            return
+        run = self._run_row(run_id)
+        worker_id = run["worker_id"]
+        if not worker_id or worker_id in getattr(self.runner, "hosts", {}):
+            return
+        worker = self.fleet.get(worker_id)
+        if worker["state"] in ("ready", "busy", "idle") and worker["address"]:
+            self.runner.attach(worker_id, worker["address"])
+
+    def _release_workers(self) -> None:
+        """A worker goes back to the fleet once its run is over and evaluated."""
+        if self.fleet is None:
+            return
+        conn = self._db()
+        try:
+            rows = conn.execute(
+                "SELECT id, worker_id FROM runs WHERE worker_id IS NOT NULL"
+                " AND state IN ('finished', 'failed')"
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            run_id, worker_id = row["id"], row["worker_id"]
+            if run_id in self._released or run_id in self._evaluating:
+                continue
+            if self._awaits_evaluation(run_id):
+                continue
+            try:
+                worker = self.fleet.get(worker_id)
+                if worker["run_id"] == run_id and worker["state"] not in ("idle", "deleting",
+                                                                          "destroyed"):  # fmt: skip
+                    self.fleet.release(worker_id)
+                    if hasattr(self.runner, "detach"):
+                        self.runner.detach(worker_id)
+            except Exception:
+                logger.exception("releasing worker %s of %s failed", worker_id, run_id)
+                continue
+            self._released.add(run_id)
+
+    def _run_worker_info(self, row) -> dict[str, Any] | None:
+        worker_id = row["worker_id"]
+        if not worker_id:
+            return None
+        conn = self._db()
+        try:
+            return self._worker_info(conn, worker_id)
+        finally:
+            conn.close()
+
+    def _worker_info(self, conn, worker_id: str | None) -> dict[str, Any] | None:
+        if not worker_id:
+            return None
+        row = conn.execute("SELECT * FROM workers WHERE id = ?", (worker_id,)).fetchone()
+        if row is None:
+            return {"id": worker_id}
+        start = _parse_ts(row["created_at"]).timestamp()
+        end = _parse_ts(row["destroyed_at"]).timestamp() if row["destroyed_at"] else self.clock()
+        cost = round(max(0.0, end - start) / 3600 * row["price_hourly"], 4)
+        keys = ("size", "region", "state", "price_hourly")
+        return {"id": worker_id, **{k: row[k] for k in keys}, "cost_usd": cost}
 
     def _waits_for_series(self, run) -> bool:
         series = json.loads(run["snapshot"]).get("series")
@@ -1567,6 +1805,7 @@ class Manager:
         from lab.eval.suites import load_suites
 
         try:
+            self._ensure_worker_attached(run_id)
             run = self._run_row(run_id)
             snapshot = json.loads(run["snapshot"])
             config = snapshot["experiment"]["config"]

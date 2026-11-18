@@ -94,8 +94,17 @@ def create_app(
         stop = threading.Event()
         if monitor_providers:
             monitor.start(app.state.http, app.state.providers, stop)
+        uplink = None
+        if os.environ.get("FISHBOWL_UPLINK") == "1":  # cloud workers (PLAN.md, stage 11)
+            from lab.gateway.uplink import Uplink, targets_from_db
+
+            port = int(os.environ.get("FISHBOWL_GATEWAY_PORT", "8080"))
+            uplink = Uplink(targets_from_db(), gateway=("127.0.0.1", port))
+            uplink.start_thread()
         yield
         stop.set()
+        if uplink:
+            uplink.stop()
         app.state.http.close()
 
     # No schema or docs pages: agents can reach this service, and a map of its

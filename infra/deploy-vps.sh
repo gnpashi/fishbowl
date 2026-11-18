@@ -18,7 +18,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="${1:-}"
 [[ -n "$TARGET" && "$TARGET" != --* ]] || { echo "Usage: $0 [user@]host [--skip-escape-check]" >&2; exit 2; }
-check="docker compose exec -T admin python -m lab.tools.escape_check"
+# A control server (FISHBOWL_LOCAL_AGENTS=0 in its .env, made by control-setup.sh) runs
+# no agents: its own checks run instead (the escape checks run on each cloud worker).
+check="if grep -q '^FISHBOWL_LOCAL_AGENTS=0' .env; then docker compose exec -T admin python -m lab.tools.control_check; else docker compose exec -T admin python -m lab.tools.escape_check; fi"
 if [[ "${2:-}" == "--skip-escape-check" ]]; then
     check="true"
 fi

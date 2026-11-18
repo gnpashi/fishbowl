@@ -1,0 +1,46 @@
+# Overlay for a control server that runs no agents (PLAN.md, stage 11), set up by
+# infra/control-setup.sh, which puts COMPOSE_FILE=docker-compose.yml:docker-compose.control.yml
+# in .env so that plain `docker compose` uses both files.
+#
+# Such a machine may run other things of its owner's (on the first one: customer bots).
+# So the admin service does not get the Docker socket: every agent runs on a cloud worker,
+# and all the admin needs from this machine's Docker is to read the agent image (to copy
+# it to workers) and to list what the lab made. A socket proxy allows exactly reads
+# (GET/HEAD) of images, containers, networks and info, and nothing else: no container can
+# be created, changed or removed here through the lab.
+
+services:
+  admin:
+    volumes: !override
+      - fishbowl-data:/data
+      - fishbowl-worker-certs:/worker-certs:ro
+    group_add: !reset []
+    environment:
+      DOCKER_HOST: tcp://fishbowl-dockerproxy:2375
+      FISHBOWL_LOCAL_AGENTS: "0"
+    networks: [fishbowl-control, fishbowl-dockerproxy]
+    depends_on: [dockerproxy]
+
+  dockerproxy:
+    image: tecnativa/docker-socket-proxy:v0.3.0
+    container_name: fishbowl-dockerproxy
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/run, /tmp]
+    environment:
+      POST: "0"          # only GET and HEAD: nothing can be created, changed or deleted
+      IMAGES: "1"        # read the agent image (docker save) to copy it to workers
+      CONTAINERS: "1"    # list the lab's leftovers (nothing to remove: no agents here)
+      NETWORKS: "1"
+      INFO: "1"
+      VERSION: "1"
+      PING: "1"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [fishbowl-dockerproxy]
+    mem_limit: 64m
+
+networks:
+  fishbowl-dockerproxy:
+    name: fishbowl-dockerproxy
+    internal: true   # the proxy has no way out; only the admin is on this network

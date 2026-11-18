@@ -203,7 +203,14 @@ def run_escape_checks(
     expect_gateway_status: int | None = 200,
     require_disk_quota: bool = True,
     log: Callable[[str], None] = lambda _msg: None,
+    extra_host_ports: tuple[int, ...] = (),
+    extra_targets: tuple[tuple[str, int], ...] = (),
+    relay_uplink_port: int | None = None,
 ) -> list[Check]:
+    """`extra_*` and `relay_uplink_port` are for a cloud worker (lab/runner/hosts.py): its
+    Docker API and uplink ports on every host address, the cloud metadata service, and
+    the relay's own uplink port (bound on the uplink network only) must all be out of
+    an agent's reach."""
     run_id = f"escape-{secrets.token_hex(3)}"
     checks: list[Check] = []
     helpers = []
@@ -281,10 +288,18 @@ def run_escape_checks(
         control_ok = out == "OPEN"
         add("control: a normal container reaches the VM service", control_ok, out)
         for ip in host_ips:
-            for port in (HOST_SERVICE_PORT, 22, 8000):
+            for port in (HOST_SERVICE_PORT, 22, 8000, *extra_host_ports):
                 _, out = _py(agent_a, _TCP, ip, str(port))
                 ok = out.startswith("BLOCKED") and control_ok
                 add(f"no VM access: {ip}:{port}", ok, out)
+
+        for host, port in extra_targets:
+            _, out = _py(agent_a, _TCP, host, str(port))
+            add(f"no access to {host}:{port}", out.startswith("BLOCKED"), out)
+        if relay_uplink_port:
+            _, out = _py(agent_a, _TCP, "gateway", str(relay_uplink_port))
+            add(f"the relay's uplink port is not on the agent's network (gateway:{relay_uplink_port})",
+                out.startswith("BLOCKED"), out)  # fmt: skip
 
         for name in ("admin", "fishbowl-admin", "host.docker.internal"):
             _, out = _py(agent_a, _DNS, name)

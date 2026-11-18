@@ -132,12 +132,22 @@ class DigitalOcean:
         for rule in body["outbound_rules"]:
             if rule["ports"] is None:
                 del rule["ports"]
+        # A firewall can only name a tag that exists, and the tag is otherwise first made
+        # with the first worker: make it now (DigitalOcean refused the firewall before).
+        self.ensure_tag()
         existing = [f for f in self._call("GET", "/firewalls", params={"per_page": 200})
                     .get("firewalls", []) if f["name"] == FIREWALL_NAME]  # fmt: skip
         if existing:
             self._call("PUT", f"/firewalls/{existing[0]['id']}", json=body)
         else:
             self._call("POST", "/firewalls", json=body)
+
+    def ensure_tag(self) -> None:
+        try:
+            self._call("POST", "/tags", json={"name": TAG})
+        except ProviderError as exc:
+            if "exist" not in str(exc).lower():  # already there: fine
+                raise
 
     def check_token(self) -> dict[str, Any]:
         account = self._call("GET", "/account")["account"]

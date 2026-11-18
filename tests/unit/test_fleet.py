@@ -169,6 +169,7 @@ def test_a_provider_refusal_fails_the_worker_and_says_why(setup):
     assert fleet.list_workers()[0]["state"] == "failed"
     fleet.tick()  # and it is cleaned up
     assert fleet.list_workers()[0]["state"] == "destroyed"
+    assert fleet.list_workers()[0]["cost_usd"] == 0  # never created at the provider: nothing billed
 
 
 def test_the_token_is_never_returned_or_recorded(setup, db_file, tmp_path):

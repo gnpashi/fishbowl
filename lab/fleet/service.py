@@ -234,6 +234,8 @@ class Fleet:
     # --- spending ---------------------------------------------------------------------
 
     def cost(self, row) -> float:
+        if not row["provider_id"]:  # never created at the provider: nothing was billed
+            return 0.0
         start = _ts(row["created_at"])
         end = _ts(row["destroyed_at"]) or self.clock()
         return round(max(0.0, end - start) / 3600 * row["price_hourly"], 4)

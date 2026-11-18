@@ -411,7 +411,98 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
 
 > **UI rebuilt (Nov 11, 2026).** The web UI was rewritten from scratch in `lab/ui/web` with Preact + htm (vendored ES modules, no build step, no CDN), replacing the hand-built DOM code of `lab/ui/static`. Same addresses and features; faster: lists use a compact run list (`GET /api/runs?view=list`, ended runs cached), answers are shared between pages and polling pauses in hidden tabs, a run's events load only for the tabs that show them, and Preact's diffing keeps scroll and input in place on refresh. The browser tests (`tests/ui`) were ported to it with the same coverage, injection checks included.
 
-### Stage 11+ — Future (not planned in depth)
+### Stage 11 — Cloud workers: experiments on demand (large)
+*The user's request (Nov 18, 2026): the UI and the data on a server that is always on; the agents of an experiment on a large cloud machine created for it and deleted after it.*
+
+**Goal.** A control server (always on, small) keeps everything that lasts: the UI, the Admin API, the gateway, the DB, the artifacts, the evaluator, the provider keys. A run can be placed on a **worker**: a cloud machine created for it through the provider's API, checked before any agent starts, and deleted when the run ends. A worker holds only Docker, the agent image and a relay: no provider key, no DB, no hidden tests. The control server can be the home server's VM: it dials out to the worker, so it needs no public address.
+
+**Design.**
+- **Who holds what.**
+  - Control server: admin, gateway, DB, artifacts, evaluator, a new **fleet** service.
+  - Worker: dockerd, agent containers, relay.
+  - The cloud token lives in the fleet service only. The admin asks fleet to create or delete a worker, and fleet enforces hard limits on its own: the most workers at once, the server types allowed, a maximum lifetime. So a compromised admin cannot run up a bill past those limits.
+  - Neither the cloud token nor the provider keys ever reach a worker.
+- **The tunnel.**
+  - One WireGuard link per worker, with a key pair made for it and revoked when it is deleted. The control server is the side that connects.
+  - Over it, two things:
+    - The worker's Docker API: TCP bound to the worker's WireGuard address only, mutual TLS, certificates made per worker.
+    - The control gateway's port: bound to the control server's WireGuard address, and open only to worker peers.
+  - Nothing else crosses the tunnel. Nftables on both ends, plus the provider's cloud firewall on the worker: inbound only WireGuard from the control server; no SSH.
+- **Agents still reach the gateway only.**
+  - On a worker, each agent's internal network (`inhibit_ipv4`, as today) holds the agent and a **relay** with the alias `gateway`.
+  - The relay is a small forwarder (standard library). It forwards to the control gateway's address and port only, and does not route anything else.
+  - The gateway already identifies an agent by its token, not by its address, so its checks (budget, messages, files, rate) stay as they are. Enforcement stays outside the agent (principle 1).
+- **The runner on more than one host.**
+  - `DockerRunner` gets a host per run: the local Docker (today's behaviour) or a worker's Docker client.
+  - The gateway container is replaced by the relay on a worker.
+  - Status, sampling, pause, kill, `read_file` and the collection of workspaces (`get_archive`) work the same over the remote API; artifacts land on the control server.
+  - All of a run's agents go to one worker.
+  - The evaluator stays on the control server: the hidden tests never leave it.
+- **The worker image.**
+  - A provider snapshot built by `infra/worker-image.sh`, with:
+    - Docker.
+    - The XFS quota disk and address pool of `vps-setup.sh`.
+    - The nftables rules.
+    - The agent and relay images.
+  - A worker boots ready in about a minute; cloud-init only gives it its WireGuard key and certificates.
+  - The control server checks the agent image's digest before starting agents.
+- **Checked before use.** A new worker runs the escape checks before any agent starts; it is destroyed if one fails:
+  - Agents cannot reach: the internet, the provider's metadata service, the worker's Docker API, other agents, or any control-server port except the gateway's.
+  - The disk quota works.
+  - The image digests match.
+- **Lifecycle.**
+  - A `workers` table (new migration) with these states: requested → provisioning → checking → ready → busy → idle → destroyed (or failed).
+  - Events: `worker.requested`, `worker.ready`, `worker.check_failed`, `worker.destroyed` (with hours and estimated cost). Events stay append-only.
+  - While its worker is being prepared, a run is queued with the reason `waiting_for_worker`.
+  - After the run ends and its artifacts are collected, the worker is deleted. A sequential series or generations can reuse it if the next run starts within an idle timeout (10 minutes by default).
+- **Nothing is left running.**
+  - The **reaper**, at fleet startup and every minute:
+    - lists the provider's servers labelled as Fishbowl workers;
+    - deletes any not in the table or past its deadline (the run's duration plus a margin).
+  - Kill all also deletes workers.
+  - Two more guards against the control server going down:
+    - Set a spending alert at the provider.
+    - Each worker powers itself off when it has had no contact for 30 minutes (powering off stops the agents, not the billing).
+- **Cost.**
+  - A worker's price per hour comes from the provider's catalog and is recorded.
+  - The run page shows the machine's cost next to the model cost.
+  - An experiment can set a maximum machine cost.
+- **UI** (Admin API calls only, principle 4):
+  - Settings: the cloud token, stored like provider keys (mode 600, never returned, logged or exported); the allowed server types; the most workers at once.
+  - New experiment: "Where to run: this server / a cloud worker (type)", with an estimated machine cost.
+  - A Workers page: state, age, cost, a Delete button.
+  - The run page: the worker it ran on.
+- **Provider.**
+  - Hetzner Cloud first: its API has labels, firewalls, snapshots, user data and hourly prices.
+  - Behind an interface (create, delete, list by label, price), so another provider can be added later.
+  - A fake provider for tests.
+
+**Order of work** (each part tested before the next):
+1. **Remote runner and relay, on one machine.** The runner drives a second dockerd over TLS, and agents reach the gateway through the relay. Escape tests for the relay path.
+2. **The tunnel.** WireGuard between the control VM and a worker created by hand, the gateway bound to the tunnel, nftables on both ends. A real run on the manual worker.
+3. **The worker image and checks.** `infra/worker-image.sh`, the checks before use, image digests.
+4. **The fleet service.** The Hetzner client, limits, lifecycle, reaper, cost. Unit tests with the fake provider, including control-server crash and restart.
+5. **The UI and the Admin API**, and the browser tests.
+6. **DoD.**
+
+**DoD.**
+- From the UI on the control server, the codebook A experiment (3 agents) runs on a Hetzner worker:
+  - the worker is created and checked;
+  - the run ends;
+  - artifacts and evaluation are on the control server;
+  - the worker is deleted;
+  - the provider lists no Fishbowl server afterwards;
+  - the run page shows both costs.
+- A 50-agent `mock-busy` scale test on a large worker.
+- The control server is killed during a run: on restart, the run is marked failed and the worker is deleted.
+- The escape tests pass for the worker path.
+
+**Decisions for the user before work starts:**
+- the cloud provider (Hetzner suggested);
+- the control server (the home VM or a small VPS);
+- the limits (most workers at once, largest server type, maximum hours).
+
+### Stage 12+ — Future (not planned in depth)
 - **Hardening:** gVisor/Firecracker, firewall for the gateway, DB backup outside the VM.
 - **Adapters:** Bober → Hermes → PicoClaw/OpenClaw. Each = image + wrapper + the same escape tests.
 - **Advanced behavioral analysis** (v3 §5): automatic detection of who proposed and who adopted an idea, position changes and emergent rules. Partly with an analyst LLM whose output is stored as annotations, not events.

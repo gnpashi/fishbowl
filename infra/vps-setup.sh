@@ -14,6 +14,9 @@
 #   --pool-base CIDR     address range for Docker's networks (default: a free /12 in 10.x)
 #   --user NAME          the account that runs the lab (default: fishbowl)
 #   --with-tailscale     install Tailscale with its official script (then: tailscale up)
+#   --allow-tcp PORTS    keep these TCP ports open inbound, e.g. 80,443 (services of the
+#                        VPS's own; without it the firewall closes everything but SSH)
+#   --allow-udp PORTS    the same for UDP ports
 #   --skip-firewall      do not install the firewall (not recommended)
 #   --skip-network-test  do not create 120 test networks to prove the address pool
 #   --yes                do not ask (also for the firewall's confirmation: see below)
@@ -45,6 +48,8 @@ SERVICE_USER=fishbowl
 WITH_TAILSCALE=0
 SKIP_FIREWALL=0
 SKIP_NETWORK_TEST=0
+ALLOW_TCP=""
+ALLOW_UDP=""
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 
@@ -57,6 +62,8 @@ while [[ $# -gt 0 ]]; do
         --pool-base) POOL_BASE="${2:?--pool-base needs a CIDR}"; shift ;;
         --user) SERVICE_USER="${2:?--user needs a name}"; shift ;;
         --with-tailscale) WITH_TAILSCALE=1 ;;
+        --allow-tcp) ALLOW_TCP="${2:?--allow-tcp needs ports, e.g. 80,443}"; shift ;;
+        --allow-udp) ALLOW_UDP="${2:?--allow-udp needs ports}"; shift ;;
         --skip-firewall) SKIP_FIREWALL=1 ;;
         --skip-network-test) SKIP_NETWORK_TEST=1 ;;
         -h | --help) usage; exit 0 ;;
@@ -251,16 +258,25 @@ else
     fi
     ssh_port="$( (sshd -T 2>/dev/null || true) | awk '/^port / {print $2; exit}' || true)"
     ssh_port="${ssh_port:-22}"
-    say "Firewall: internet interface $wan_if, SSH port $ssh_port"
+    extra="# (none)"
+    for spec in "tcp:$ALLOW_TCP" "udp:$ALLOW_UDP"; do
+        proto="${spec%%:*}" ports="${spec#*:}"
+        [[ -z "$ports" ]] && continue
+        [[ "$ports" =~ ^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$ ]] || die "--allow-$proto: ports like 80,443 or 8000-8010, not '$ports'."
+        if [[ "$extra" == "# (none)" ]]; then extra=""; else extra+="; "; fi
+        extra+="$proto dport { ${ports//,/, } } accept"
+    done
+    say "Firewall: internet interface $wan_if, SSH port $ssh_port, also open: ${extra}"
     if ((DRY)); then
-        echo "+ sed -e s/@WAN_IF@/$wan_if/ -e s/@SSH_PORT@/$ssh_port/ $HERE/vps-nftables.conf > /etc/fishbowl/vps-nftables.conf"
+        echo "+ sed -e s/@WAN_IF@/$wan_if/ -e s/@SSH_PORT@/$ssh_port/ -e 's/@EXTRA_INPUT@/$extra/' $HERE/vps-nftables.conf > /etc/fishbowl/vps-nftables.conf"
         echo "+ nft -c -f /etc/fishbowl/vps-nftables.conf"
         echo "+ install $HERE/fishbowl-vps-firewall.service /etc/systemd/system/"
         echo "+ nft -f /etc/fishbowl/vps-nftables.conf, then systemd-run --on-active=120 nft delete table inet fishbowl_vps (the safety net)"
         echo "+ ask for confirmation from a second ssh session; then systemctl enable --now fishbowl-vps-firewall"
     else
         install -d -m 755 /etc/fishbowl
-        sed -e "s/@WAN_IF@/$wan_if/" -e "s/@SSH_PORT@/$ssh_port/" "$HERE/vps-nftables.conf" > /etc/fishbowl/vps-nftables.conf
+        sed -e "s/@WAN_IF@/$wan_if/" -e "s/@SSH_PORT@/$ssh_port/" -e "s/@EXTRA_INPUT@/$extra/" \
+            "$HERE/vps-nftables.conf" > /etc/fishbowl/vps-nftables.conf
         nft -c -f /etc/fishbowl/vps-nftables.conf
         install -m 644 "$HERE/fishbowl-vps-firewall.service" /etc/systemd/system/fishbowl-vps-firewall.service
         systemctl daemon-reload

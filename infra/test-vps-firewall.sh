@@ -12,7 +12,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PIDS=()
 RULES="$(mktemp)"
-sed -e 's/@WAN_IF@/wan0/' -e 's/@SSH_PORT@/22/' "$HERE/vps-nftables.conf" > "$RULES"
+# As vps-setup.sh --allow-tcp 443 --allow-udp 51820 writes it (a service of the VPS's own).
+sed -e 's/@WAN_IF@/wan0/' -e 's/@SSH_PORT@/22/' -e 's/@EXTRA_INPUT@/tcp dport { 443 } accept; udp dport { 51820 } accept/' \
+    "$HERE/vps-nftables.conf" > "$RULES"
 
 cleanup() {
     for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -84,6 +86,7 @@ listen fbv-up 80      # on every address of the provider side
 listen fbv-ts 80
 listen fbv-host 22    # SSH on the VPS
 listen fbv-host 8000  # the Admin API on the VPS
+listen fbv-host 443   # a service of the VPS's own, allowed with --allow-tcp
 sleep 1
 
 echo "== Baseline (no Fishbowl rules): everything should be open"
@@ -106,6 +109,8 @@ check blocked "container -> VPS tcp/8000 (Admin API)"      "${CTR[@]}" nc -z -w2
 check blocked "container -> VPS tcp/22"                    "${CTR[@]}" nc -z -w2 10.99.0.1 22
 check open    "outside -> VPS tcp/22 (SSH)"                "${UP[@]}" nc -z -w2 198.51.100.2 22
 check blocked "outside -> VPS tcp/8000 (Admin API)"        "${UP[@]}" nc -z -w2 198.51.100.2 8000
+check open    "outside -> VPS tcp/443 (--allow-tcp)"       "${UP[@]}" nc -z -w2 198.51.100.2 443
+check blocked "container -> VPS tcp/443 (allowed outside)" "${CTR[@]}" nc -z -w2 10.99.0.1 443
 check open    "outside -> VPS ping"                        "${UP[@]}" ping -c1 -W1 198.51.100.2
 check open    "VPS -> internet tcp/80"                     "${HOST[@]}" nc -z -w2 203.0.113.9 80
 check open    "VPS -> own loopback tcp/8000"               "${HOST[@]}" nc -z -w2 127.0.0.1 8000

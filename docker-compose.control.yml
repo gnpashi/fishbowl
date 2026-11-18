@@ -22,12 +22,13 @@ services:
     depends_on: [dockerproxy]
 
   dockerproxy:
-    image: tecnativa/docker-socket-proxy:v0.3.0
+    image: tecnativa/docker-socket-proxy:v0.5.0
     container_name: fishbowl-dockerproxy
     restart: unless-stopped
     read_only: true
     tmpfs: [/run, /tmp]
     environment:
+      DISABLE_IPV6: "1"  # the lab's networks are IPv4 only
       POST: "0"          # only GET and HEAD: nothing can be created, changed or deleted
       IMAGES: "1"        # read the agent image (docker save) to copy it to workers
       CONTAINERS: "1"    # list the lab's leftovers (nothing to remove: no agents here)

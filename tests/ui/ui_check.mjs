@@ -458,6 +458,8 @@ try {
   await page.waitForSelector("#add-go");
   check((await page.textContent("#experiment-summary")).includes(`${before} runs`), `Experiment page: shows its ${before} runs`);
   await page.waitForSelector("#experiment-analysis #analysis-start");
+  // (its list of analyses loads after the form: wait for it, not just for the form)
+  await page.waitForSelector("#experiment-analysis >> text=No analyses of this experiment yet", { timeout: 10000 }).catch(() => {});
   check((await page.textContent("#experiment-analysis")).includes("No analyses of this experiment yet"),
         "Experiment page: an Analysis section for the whole experiment");
   await page.waitForSelector("#analysis-model option", { state: "attached" });

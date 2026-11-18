@@ -445,7 +445,7 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
   - The gateway container is replaced by the relay on a worker.
   - Status, sampling, pause, kill, `read_file` and the collection of workspaces (`get_archive`) work the same over the remote API; artifacts land on the control server.
   - All of a run's agents go to one worker.
-  - The evaluator stays on the control server: the hidden tests never leave it.
+  - The evaluator runs on the worker after the agents are gone (see the control server, below).
 - **The worker image.**
   - A provider snapshot built by `infra/worker-image.sh`, with:
     - Docker.
@@ -487,14 +487,28 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
   - A fake provider for tests.
 
 - **The control server.**
-  - The lab is installed on the user's VPS with `infra/control-setup.sh`:
-    - the stack, as `vps-setup.sh` does it;
-    - WireGuard;
-    - nftables rules that allow, inbound, only SSH and Tailscale, and keep the gateway's port on the tunnel only;
+  - **What the survey found (Nov 18, 2026):** the user's VPS is a production machine.
+    - Ubuntu 24.04 on KVM: 4 CPUs, 5 GB RAM (about 3 GB free), 100 GB free disk.
+    - Docker (`docker.io`) with 9 containers: the owner's own app on `127.0.0.1:8000`, a portal, a Docker socket proxy, and agent bots serving the owner's customers.
+    - Web traffic comes in through an outbound tunnel only; Tailscale is signed in; there is no firewall of its own.
+    - `vps-setup.sh` is not for it: it moves Docker's data aside (it would stop every container), rewrites `daemon.json`, and its firewall acts on all of Docker's bridges.
+  - **So the control server never runs agent code.**
+    - No experiment agents, analysis agents or evaluations run there. It is an install-time setting (`FISHBOWL_LOCAL_AGENTS=0` in `.env`), not one the UI can change.
+    - A run that cannot get a worker waits or fails; it is never placed on the control server.
+    - Two reasons: an escape there would reach the owner's customers' bots, and the machine holds the keys and the data.
+  - **The evaluator moves to the worker** (this replaces "the evaluator stays on the control server" above):
+    1. After the agents' containers are removed, the hidden tests are copied in.
+    2. The evaluator runs there with no network, as today.
+    3. Only the results come back.
+    4. The worker is deleted right after.
+    5. Analysis runs also go to workers.
+  - **`infra/control-setup.sh`** installs the lab next to what is there and changes none of it:
+    - no change to Docker's data, `daemon.json` or the existing containers (no disk quota or large address pool is needed when no agent runs there);
+    - the Admin API on a port given at install (`FISHBOWL_ADMIN_PORT`, e.g. `127.0.0.1:8100`, since 8000 is taken), used by compose, `vps-ui.sh` and the checks;
+    - WireGuard, with nftables rules of its own table that only open the gateway's port to worker peers on the tunnel. No general input or forward policy: the owner's containers are left alone.
+    - the UI through `tailscale serve` on a port of its own, so an existing serve configuration is kept;
     - `.env` with the ceilings.
-  - It does not touch services already on the VPS.
-  - The UI is reached through Tailscale only, as today.
-  - Agents can still run on the control server itself (today's behaviour), but a setting turns that off. Then every run goes to a worker, and the machine that holds the keys and the data never runs agent code. Off is suggested.
+  - **Memory.** The admin and gateway need well under 1 GB; that fits in the free 3 GB.
 
 **Order of work** (each part tested before the next):
 1. **Remote runner and relay, on one machine.** The runner drives a second dockerd over TLS, and agents reach the gateway through the relay. Escape tests for the relay path.
@@ -508,7 +522,7 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
 - From the UI on the control server, the codebook A experiment (3 agents) runs on a DigitalOcean worker:
   - the worker is created and checked;
   - the run ends;
-  - artifacts and evaluation are on the control server;
+  - the evaluation ran on the worker, and the artifacts and results are on the control server;
   - the worker is deleted;
   - the provider lists no Fishbowl server afterwards;
   - the run page shows both costs.
@@ -516,8 +530,7 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
 - The control server is killed during a run: on restart, the run is marked failed and the worker is deleted.
 - A limit set in the UI is enforced (one worker at most: a second experiment waits), and the UI cannot set a limit above its ceiling.
 - The escape tests pass for the worker path.
-
-**Still to learn from the user before step 2:** the VPS's provider, size and OS, and what else runs on it (so the setup leaves it alone).
+- On the control server, the owner's existing containers ran throughout, unchanged, and no agent container was ever started there.
 
 ### Stage 12+ — Future (not planned in depth)
 - **Hardening:** gVisor/Firecracker, firewall for the gateway, DB backup outside the VM.

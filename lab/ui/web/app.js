@@ -10,6 +10,7 @@ import { RunView } from "./views/run/index.js";
 import { NewView } from "./views/new/index.js";
 import { CompareView } from "./views/compare.js";
 import { SettingsView } from "./views/settings.js";
+import { WorkersView } from "./views/workers.js";
 
 const VIEWS = {
   experiments: ExperimentsView,
@@ -18,6 +19,7 @@ const VIEWS = {
   compare: CompareView,
   new: NewView,
   settings: SettingsView,
+  workers: WorkersView,
 };
 
 function NotFound() {

@@ -20,6 +20,7 @@ const ICONS = {
   repeat: "M3 6.5a5 5 0 0 1 9-2M13 9.5a5 5 0 0 1-9 2M12 1.5v3h-3M4 14.5v-3h3",
   search: "M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.5 10.5l3.5 3.5",
   external: "M9 2.5h4.5V7M13.5 2.5 7 9M11 9.5v4H2.5V5h4",
+  server: "M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.01M5 11h.01",
 };
 
 export const Icon = ({ name, size = 16 }) => h("svg",

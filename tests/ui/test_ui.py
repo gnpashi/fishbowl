@@ -204,3 +204,39 @@ def test_the_analysis_report_in_a_browser(report_server):
                           capture_output=True, text=True, timeout=120)  # fmt: skip
     print(done.stdout)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.fixture
+def workers_server(ui_server, tmp_path):
+    """The UI server with a fleet on a fake cloud: one busy worker serving a run."""
+    from lab.fleet.providers import FakeProvider
+    from lab.fleet.service import Fleet
+
+    base, run_id = ui_server
+    manager = admin_app.state.manager
+    cloud = FakeProvider()
+    fleet = Fleet(state_dir=tmp_path / "fleet", docker_certs_dir=tmp_path / "dc",
+                  uplink_certs_dir=tmp_path / "uc", control_ip="198.51.100.7",
+                  db_path=manager.db_path, provider_factory=lambda token: cloud,
+                  ceilings={"max_workers": 3, "max_price_hourly": 0.5, "max_hours": 12,
+                            "max_usd_per_experiment": 5, "max_usd_per_month": 30})  # fmt: skip
+    fleet.set_token("dop_v1_" + "d" * 40)
+    fleet.set_limits({"default_size": "s-2vcpu-4gb", "max_hours": 6})
+    worker = fleet.request(run_id=run_id, experiment_id=manager.get_run(run_id)["experiment_id"])
+    conn = connect(manager.db_path)
+    conn.execute("UPDATE runs SET worker_id = ? WHERE id = ?", (worker["id"], run_id))
+    conn.close()
+    fleet.tick()
+    fleet.mark_ready(worker["id"], {"passed": 40})
+    manager.fleet = fleet
+    yield base, run_id, worker["id"]
+    manager.fleet = None
+
+
+def test_cloud_workers_in_a_browser(workers_server):
+    base, run_id, worker_id = workers_server
+    env = {**os.environ, "BASE_URL": base, "RUN_ID": run_id, "WORKER_ID": worker_id}
+    done = subprocess.run(["node", str(CHECK.with_name("ui_workers_check.mjs"))], env=env,
+                          capture_output=True, text=True, timeout=120)  # fmt: skip
+    print(done.stdout)
+    assert done.returncode == 0, done.stdout + done.stderr

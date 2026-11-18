@@ -2,11 +2,11 @@
 // experiment as YAML. Clone & edit opens the form filled in from an experiment.
 import { html, useEffect, useRef, useState } from "../../lib/html.js";
 import { api, invalidate, post, useApi } from "../../lib/api.js";
-import { duration as fmtDuration, plural } from "../../lib/format.js";
+import { duration as fmtDuration, plural, usd } from "../../lib/format.js";
 import { SERIES_MODES } from "../../lib/series.js";
 import { Card, ErrorBox, Icon, Loading, PageHead, toast } from "../../components/ui.js";
 import {
-  agentsOf, blankForm, buildDesign, channelProblems, currentChannels, EVENT_KINDS, formFromDesign,
+  agentsOf, blankForm, buildDesign, channelProblems, currentChannels, durationS, EVENT_KINDS, formFromDesign,
   formFromExperiment, presetChannels, problems,
 } from "./model.js";
 
@@ -234,6 +234,44 @@ function World({ f, update }) {
   </${Card}>`;
 }
 
+// Where the agents run: this server, or a cloud worker made for each run (stage 11).
+function WhereToRun({ f, update }) {
+  const fleet = useApi("/api/fleet", { maxAge: 30000 });
+  const sizes = useApi(fleet.data && fleet.data.enabled && fleet.data.token && fleet.data.token.set ? "/api/fleet/sizes" : null,
+    { maxAge: 600000 });
+  if (!fleet.data || !fleet.data.enabled) return null;
+  const w = f.worker;
+  if (!fleet.data.local_agents && w.mode !== "cloud") w.mode = "cloud";
+  const allowed = (sizes.data || []).filter((s) => s.allowed);
+  const size = (sizes.data || []).find((s) => s.slug === (w.size || fleet.data.limits.default_size));
+  const hours = w.hours !== "" ? Number(w.hours) : durationS(f) / 3600 + 0.75;
+  const set = (k) => (e) => update(() => { w[k] = e.currentTarget.value; });
+  return html`<${Card} title="Where to run" id="where-to-run">
+    <div class="checks">
+      <label class="check"><input type="radio" name="where" id="where-local" checked=${w.mode === "local"}
+        disabled=${!fleet.data.local_agents} onChange=${() => update(() => { w.mode = "local"; })} />
+        <span>This server${fleet.data.local_agents ? "" : html` <span class="hint">(not allowed here: FISHBOWL_LOCAL_AGENTS=0)</span>`}</span></label>
+      <label class="check"><input type="radio" name="where" id="where-cloud" checked=${w.mode === "cloud"}
+        onChange=${() => update(() => { w.mode = "cloud"; })} />
+        <span>A cloud worker <span class="hint">made for each run, checked before any agent starts, deleted after it</span></span></label>
+    </div>
+    ${w.mode === "cloud" ? html`<div class="form-grid top-gap">
+      <${Field} label="Size" hint="within Settings → Workers limits" id="f-worker-size">
+        <select id="f-worker-size" value=${w.size} onChange=${set("size")}>
+          <option value="">the default (${fleet.data.limits.default_size})</option>
+          ${allowed.map((s) => html`<option value=${s.slug}>${s.slug}: ${s.vcpus} vCPU, ${Math.round(s.memory_mb / 1024)} GB, ${usd(s.price_hourly, 3)}/h</option>`)}
+        </select></${Field}>
+      <${Field} label="Hours" hint="the worker's lifetime; empty: the run's time + 45 min" id="f-worker-hours">
+        <input id="f-worker-hours" type="number" min="0.25" step="0.25" placeholder="auto" value=${w.hours} onInput=${set("hours")} /></${Field}>
+    </div>
+    ${hours > fleet.data.limits.max_hours ? html`<p class="error small top-gap" id="worker-too-long">This run needs a worker for
+      ${hours.toFixed(2)} h, over the limit of ${fleet.data.limits.max_hours} h (Settings → Workers): it would be refused.</p>` : null}
+    <p class="muted small top-gap" id="worker-estimate">${size
+      ? `At most about ${usd(size.price_hourly * hours, 2)} of machine time per run (${usd(size.price_hourly, 3)}/h × ${hours.toFixed(2)} h); usually less: it is deleted when the run and its evaluation end.`
+      : fleet.data.token && fleet.data.token.set ? "" : "No cloud token yet: set one in Settings → Workers."}</p>` : null}
+  </${Card}>`;
+}
+
 async function startDesign(body) {
   const r = await post("/api/designs/run", body);
   toast(`Created ${r.experiment.name}`, "ok");
@@ -295,6 +333,7 @@ function NewForm({ f, update, models, suites, limits, source, onYaml }) {
       })}><${Icon} name="plus" /> Add group</button>
       <span class=${over || tight ? "error" : "muted"} id="agents-line">${plural(agents.length, "agent")} in total${over ? ` — at most ${maxAgents} can run at once` : ""}${need ? ` · up to ${need} MB of memory` : ""}${available ? ` (the VM has ${available} MB free now${tight ? ": agents may be killed for lack of memory" : ""})` : ""}</span>
     </div>
+    <${WhereToRun} f=${f} update=${update} />
     <${Communication} f=${f} update=${update} />
     <${Evaluation} f=${f} suites=${suites} update=${update} />
     <${World} f=${f} update=${update} />

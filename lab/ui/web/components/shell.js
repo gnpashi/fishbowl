@@ -8,6 +8,7 @@ const NAV = [
   ["experiments", "#/", "list", "Experiments"],
   ["new", "#/new", "plus", "New experiment"],
   ["compare", "#/compare", "compare", "Compare"],
+  ["workers", "#/workers", "server", "Workers"],
   ["settings", "#/settings", "gear", "Settings"],
 ];
 

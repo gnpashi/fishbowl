@@ -116,6 +116,7 @@ export function blankForm() {
     name: "free agent", budget: 5, duration: 24, duration_unit: "3600", repetitions: 1, mode: "parallel", seed: "",
     groups: [{ ...GROUP_DEFAULTS }], comm: "none", channels: [], dm: true,
     evaluation: { suite: "", aggregate: "any", split: false }, world: worldState(), cloned_from: null, originalBudget: 5,
+    worker: { mode: "local", size: "", hours: "" },
   };
 }
 
@@ -126,6 +127,8 @@ function common(groups, channels, x) {
     world: worldState(x.world || {}, (channels || []).some(isBoard)),
     evaluation: x.evaluation ? { suite: x.evaluation.suite, aggregate: x.evaluation.aggregate || "any", split: !!x.evaluation.split }
       : { suite: "", aggregate: "any", split: false },
+    worker: x.worker ? { mode: "cloud", size: x.worker.size || "", hours: x.worker.hours ?? "" }
+      : { mode: "local", size: "", hours: "" },
   };
 }
 
@@ -250,6 +253,7 @@ export function problems(f, maxAgents) {
     if (g.agent_budget !== "" && !(Number(g.agent_budget) > 0)) out.push(`${g.name}: the budget per agent must be above 0`);
   }
   if (f.comm === "custom") out.push(...channelProblems(f.channels, agents));
+  if (f.worker.mode === "cloud" && f.worker.hours !== "" && !(Number(f.worker.hours) > 0)) out.push("the worker's hours must be above 0");
   return out;
 }
 
@@ -301,6 +305,8 @@ export function buildDesign(f) {
     groups,
     ...(Object.keys(world).length ? { world } : {}),
     ...(ev.suite ? { evaluation: { suite: ev.suite, aggregate: ev.aggregate, ...(ev.split ? { split: true } : {}) } } : {}),
+    ...(f.worker.mode === "cloud" ? { worker: { ...(f.worker.size ? { size: f.worker.size } : {}),
+      ...(f.worker.hours !== "" ? { hours: Number(f.worker.hours) } : {}) } } : {}),
     ...(f.cloned_from ? { cloned_from: f.cloned_from } : {}),
   };
 }

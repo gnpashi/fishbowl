@@ -235,6 +235,9 @@ export function RunView({ route }) {
       <div class="stat"><div class="stat-label">Model calls</div><div class="stat-value">${calls}</div></div>
       <${PaceStat} burn=${run.burn} />
       <div class="stat"><div class="stat-label">Started</div><div class="stat-value small-value">${time(run.started_at)}</div></div>
+      ${run.worker ? html`<div class="stat" id="run-worker"><div class="stat-label">Machine</div>
+        <div class="stat-value small-value"><a href="#/workers">${run.worker.size || run.worker.id}</a> · ${run.worker.state}</div>
+        <div class="stat-note">${usd(run.worker.cost_usd)} of machine time</div></div>` : null}
     </div>
     <${AgentsTable} run=${run} />
     <div class="tabs" role="tablist">

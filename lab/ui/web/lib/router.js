@@ -11,6 +11,7 @@ const ROUTES = [
   [/^#\/new\/yaml\/(exp-[a-z0-9]+)$/, (m) => ({ name: "new", yamlOf: m[1] })],
   [/^#\/compare$/, () => ({ name: "compare" })],
   [/^#\/settings$/, () => ({ name: "settings" })],
+  [/^#\/workers$/, () => ({ name: "workers" })],
 ];
 
 export function parse(hash) {

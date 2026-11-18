@@ -4,6 +4,7 @@ import { html, useEffect, useRef, useState } from "../lib/html.js";
 import { api, del, invalidate, post, put, useApi } from "../lib/api.js";
 import { ago, money } from "../lib/format.js";
 import { attempt, Badge, Card, Empty, ErrorBox, Loading, PageHead } from "../components/ui.js";
+import { WorkersSettings } from "./workers.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const perM = (v) => `$${Number(v).toFixed(v < 1 ? 3 : 2)}`;
@@ -155,5 +156,6 @@ export function SettingsView() {
       agents, logged or exported. The gateway checks keys and reads the balance every 10 minutes, or when you press Test.</p>
     <div class="providers">${providers.data.length ? providers.data.map((p) => html`<${Provider} key=${p.name} p=${p} />`)
       : html`<${Empty}>No providers in providers.yaml.</${Empty}>`}</div>
-    <${Models} providers=${providers.data} />`;
+    <${Models} providers=${providers.data} />
+    <${WorkersSettings} />`;
 }

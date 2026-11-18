@@ -349,7 +349,13 @@ class Fleet:
                     422,
                 )
             price = sizes[size]["price_hourly"]
-            life_h = min(hours or limits.max_hours, limits.max_hours)
+            if hours and hours > limits.max_hours:  # never cut a run short: refuse it now
+                raise FleetError(
+                    f"the run needs a worker for {hours:g} h, over the limit of"
+                    f" {limits.max_hours:g} h (Settings → Workers)",
+                    422,
+                )
+            life_h = hours or limits.max_hours
             worst = round(price * life_h, 4)
             if self.spent(experiment_id) + worst > limits.max_usd_per_experiment:
                 raise FleetError(

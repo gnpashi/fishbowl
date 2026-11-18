@@ -1,5 +1,12 @@
 # Installing Fishbowl on an existing VPS: instructions for the agent on that machine
 
+> **Superseded (Nov 18, 2026).** For a VPS that already runs other things, the lab is now
+> installed as a *control server* that runs no agents (they run on cloud workers):
+> `infra/control-setup.sh`, described in `infra/README.md` ("A control server with cloud
+> workers"). It changes nothing on the machine but its own account and `.env`. The survey
+> below is still a good first look at a machine; the install steps after it are for a VPS
+> that will run agents itself.
+
 You are an AI agent with a shell on a VPS. Its owner wants **Fishbowl**, a lab for
 controlled experiments with AI agents, installed here. This file tells you how to do that.
 Read all of it before running anything.

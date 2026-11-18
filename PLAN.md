@@ -510,6 +510,11 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
     - `.env` with the ceilings.
   - **Memory.** The admin and gateway need well under 1 GB; that fits in the free 3 GB.
 
+> **Status (Nov 18, 2026): built; the DoD on DigitalOcean is still to run.** One design change from the plan above: **no WireGuard**. The control server dials out to each worker instead (the worker's Docker API with TLS, and the relay's uplink port, which the gateway keeps a few TLS connections open to and the relay hands agent connections over). So the control server accepts no connection at all, nothing on its network or firewall changes, and nothing needs NET_ADMIN.
+> - **Built:** `lab/fleet` (the fleet service: DigitalOcean client, limits under ceilings, lifecycle, reaper, cost; two CAs per worker), `lab/runner/relay.py` and `lab/gateway/uplink.py`, `lab/runner/hosts.py` (routing, image copy, relay, escape checks on the worker), the manager's placement (runs wait for a worker, released after their evaluation, which runs on the worker), the admin API and UI (Settings → Cloud workers, the Workers page, Where to run in New experiment, the machine on the run page), `infra/worker-init.sh`, `infra/control-setup.sh` and `docker-compose.control.yml` (the admin gets a read-only Docker proxy on the control server), `lab.tools.control_check`.
+> - **Tested here:** the worker path on real Docker (pinned TLS, a real relay container, the uplink, the full escape checks with the worker's extra ones; the gateway's key is refused by the worker's Docker), the worker firewall in network namespaces, the fleet and the manager with a fake provider, the UI in a browser. CI runs the stack with the control overlay.
+> - **Not yet:** a real DigitalOcean worker (its first boot script, its cloud firewall, the DoD below). That needs the user's control server and a DigitalOcean token.
+
 **Order of work** (each part tested before the next):
 1. **Remote runner and relay, on one machine.** The runner drives a second dockerd over TLS, and agents reach the gateway through the relay. Escape tests for the relay path.
 2. **The control server and the tunnel.** `infra/control-setup.sh` on the user's VPS; WireGuard between it and a worker created by hand, the gateway bound to the tunnel, nftables on both ends. A real run on the manual worker.

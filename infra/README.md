@@ -35,6 +35,51 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `vps-check.sh` | Proves the firewall on real Docker traffic | VPS, once (`sudo`) |
 | `vps-ui.sh` | The UI over Tailscale (`tailscale serve`) | VPS (`sudo`) |
 | `test-vps-firewall.sh` | Tests the VPS rules in a simulation (network namespaces), in CI | CI / dev machine |
+| `control-setup.sh` | **A control server on a VPS that runs other things:** the lab next to them, no agents there (cloud workers instead); changes nothing but its own account and `.env` | VPS, once (`sudo`) |
+| `worker-init.sh` | A cloud worker's first boot (given to the provider by the fleet service: never run it yourself) | Cloud worker |
+| `test-worker-firewall.sh` | Tests the worker's rules in a simulation (network namespaces), in CI | CI / dev machine |
+
+## A control server with cloud workers (stage 11)
+
+The UI, the data and the keys on a server that is always on; each run's agents on a cloud
+machine (DigitalOcean) that the lab creates for it, checks, and deletes when the run and
+its evaluation end. Suited to a VPS that already runs other things: no agent ever runs
+there, the lab's admin gets only a read-only view of its Docker (to copy the agent image),
+and nothing of the VPS is changed: no Docker setting, no firewall rule, no container.
+The control server never accepts a connection: it dials out to the provider's API and to
+its workers.
+
+```
+# 1. From your computer or the home server (the repo there): copy the setup script, run it
+scp infra/control-setup.sh root@<vps>:/root/
+ssh root@<vps> 'bash /root/control-setup.sh --dry-run && bash /root/control-setup.sh'
+
+# 2. Same place: deploy (builds, starts, runs the control-server checks)
+./infra/deploy-vps.sh fishbowl@<vps>
+
+# 3. On the VPS: the UI on your tailnet, on a port of its own (keeps your tailscale serve)
+sudo /home/fishbowl/fishbowl/infra/vps-ui.sh --admin-port 8100 --https-port 8443
+```
+
+Then in the UI, **Settings → Cloud workers**: paste a DigitalOcean token made for the lab
+(scopes: droplets, firewalls, tags; never your main account token), and check the limits.
+The limits can never be set above the ceilings in the server's `.env` (`control-setup.sh
+--max-workers N --max-hours N --max-usd-per-month X …`); to raise a ceiling, edit the `.env`
+on the server and run `docker compose up -d fleet`. Also set a spending alert in
+DigitalOcean's billing settings.
+
+How a worker is kept safe (PLAN.md, stage 11):
+- **Its firewall** (`worker-init.sh`, tested by `test-worker-firewall.sh`): inbound only the
+  Docker API and the relay's uplink port, only from the control server; no SSH; no
+  container may open a connection off its bridge (no internet, no metadata, no private
+  network). DigitalOcean's cloud firewall says the same.
+- **Its keys:** two CAs of its own (their keys are thrown away once the certificates are
+  signed): the admin's key opens its Docker API, the gateway's key opens only the relay.
+- **Before any agent:** the escape checks run there with real agent containers; a worker
+  that fails one is deleted unused.
+- **It always ends:** it is deleted when its run no longer needs it, at its deadline whatever
+  happens, by Kill all, and by the reaper if the lab ever loses track of it; it also powers
+  itself off at its deadline.
 
 ## Alternative: a VPS, without a VM
 

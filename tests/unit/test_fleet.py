@@ -206,3 +206,10 @@ def test_the_admin_client_and_the_api_agree(setup):
     client.release(w["id"])
     assert client.list_workers()[0]["state"] == "idle"
     assert TOKEN not in json.dumps(client.status())
+
+
+def test_a_run_longer_than_a_workers_lifetime_is_refused_not_cut_short(setup):
+    fleet, provider, _ = setup
+    with pytest.raises(FleetError, match="over the limit of 4 h"):
+        fleet.request(run_id="run-1", experiment_id="exp-1", hours=24.75)
+    assert not provider.created

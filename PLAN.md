@@ -414,13 +414,21 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
 ### Stage 11 — Cloud workers: experiments on demand (large)
 *The user's request (Nov 18, 2026): the UI and the data on a server that is always on; the agents of an experiment on a large cloud machine created for it and deleted after it.*
 
-**Goal.** A control server (always on, small) keeps everything that lasts: the UI, the Admin API, the gateway, the DB, the artifacts, the evaluator, the provider keys. A run can be placed on a **worker**: a cloud machine created for it through the provider's API, checked before any agent starts, and deleted when the run ends. A worker holds only Docker, the agent image and a relay: no provider key, no DB, no hidden tests. The control server can be the home server's VM: it dials out to the worker, so it needs no public address.
+**Goal.** A control server (always on, small) keeps everything that lasts: the UI, the Admin API, the gateway, the DB, the artifacts, the evaluator, the provider keys. A run can be placed on a **worker**: a cloud machine created for it through the provider's API, checked before any agent starts, and deleted when the run ends. A worker holds only Docker, the agent image and a relay: no provider key, no DB, no hidden tests.
+
+**Decided (Nov 18, 2026):** the provider is **DigitalOcean** (per-second billing, steady availability; Hetzner was cheaper but restricted new servers in 2026, and on-demand use needs a server when asked for). The control server is **a VPS the user already has**: the lab is installed there with `infra/control-setup.sh` (below). **The limits are set in the UI.**
 
 **Design.**
 - **Who holds what.**
   - Control server: admin, gateway, DB, artifacts, evaluator, a new **fleet** service.
   - Worker: dockerd, agent containers, relay.
-  - The cloud token lives in the fleet service only. The admin asks fleet to create or delete a worker, and fleet enforces hard limits on its own: the most workers at once, the server types allowed, a maximum lifetime. So a compromised admin cannot run up a bill past those limits.
+  - The cloud token lives in the fleet service only. The admin asks fleet to create or delete a worker, and fleet checks every request against the limits.
+  - **Limits, set in the UI** (Settings → Workers), stored by fleet and recorded as `fleet.limits_changed` events:
+    - the most workers at once;
+    - the sizes allowed (from DigitalOcean's size list, with their hourly prices);
+    - the most hours a worker may live;
+    - the most machine cost per experiment and per month.
+  - **Ceilings, set at install only**, in the control server's `.env`: the highest values the UI may set. The UI can only set values up to them, so a compromised admin cannot raise the limits past what was installed. Raising a ceiling means editing `.env` on the server. DigitalOcean's own droplet limit per account is a third bound.
   - Neither the cloud token nor the provider keys ever reach a worker.
 - **The tunnel.**
   - One WireGuard link per worker, with a key pair made for it and revoked when it is deleted. The control server is the side that connects.
@@ -468,25 +476,36 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
   - The run page shows the machine's cost next to the model cost.
   - An experiment can set a maximum machine cost.
 - **UI** (Admin API calls only, principle 4):
-  - Settings: the cloud token, stored like provider keys (mode 600, never returned, logged or exported); the allowed server types; the most workers at once.
+  - Settings: the cloud token, stored like provider keys (mode 600, never returned, logged or exported); the limits (above), each shown with its ceiling; whether agents may run on the control server.
   - New experiment: "Where to run: this server / a cloud worker (type)", with an estimated machine cost.
   - A Workers page: state, age, cost, a Delete button.
   - The run page: the worker it ran on.
 - **Provider.**
-  - Hetzner Cloud first: its API has labels, firewalls, snapshots, user data and hourly prices.
-  - Behind an interface (create, delete, list by label, price), so another provider can be added later.
+  - DigitalOcean first, through its API (`/v2`): droplets with tags (the reaper lists by the tag `fishbowl-worker`), cloud firewalls, snapshots for the worker image, user data, sizes with `price_hourly`, regions.
+  - The token is a scoped token (droplets, snapshots, firewalls, tags) made for the lab.
+  - Behind an interface (create, delete, list by tag, sizes and prices), so Hetzner or another provider can be added later and chosen per experiment.
   - A fake provider for tests.
+
+- **The control server.**
+  - The lab is installed on the user's VPS with `infra/control-setup.sh`:
+    - the stack, as `vps-setup.sh` does it;
+    - WireGuard;
+    - nftables rules that allow, inbound, only SSH and Tailscale, and keep the gateway's port on the tunnel only;
+    - `.env` with the ceilings.
+  - It does not touch services already on the VPS.
+  - The UI is reached through Tailscale only, as today.
+  - Agents can still run on the control server itself (today's behaviour), but a setting turns that off. Then every run goes to a worker, and the machine that holds the keys and the data never runs agent code. Off is suggested.
 
 **Order of work** (each part tested before the next):
 1. **Remote runner and relay, on one machine.** The runner drives a second dockerd over TLS, and agents reach the gateway through the relay. Escape tests for the relay path.
-2. **The tunnel.** WireGuard between the control VM and a worker created by hand, the gateway bound to the tunnel, nftables on both ends. A real run on the manual worker.
+2. **The control server and the tunnel.** `infra/control-setup.sh` on the user's VPS; WireGuard between it and a worker created by hand, the gateway bound to the tunnel, nftables on both ends. A real run on the manual worker.
 3. **The worker image and checks.** `infra/worker-image.sh`, the checks before use, image digests.
-4. **The fleet service.** The Hetzner client, limits, lifecycle, reaper, cost. Unit tests with the fake provider, including control-server crash and restart.
-5. **The UI and the Admin API**, and the browser tests.
+4. **The fleet service.** The DigitalOcean client, limits and ceilings, lifecycle, reaper, cost. Unit tests with the fake provider, including control-server crash and restart.
+5. **The UI and the Admin API** (including the limits), and the browser tests.
 6. **DoD.**
 
 **DoD.**
-- From the UI on the control server, the codebook A experiment (3 agents) runs on a Hetzner worker:
+- From the UI on the control server, the codebook A experiment (3 agents) runs on a DigitalOcean worker:
   - the worker is created and checked;
   - the run ends;
   - artifacts and evaluation are on the control server;
@@ -495,12 +514,10 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
   - the run page shows both costs.
 - A 50-agent `mock-busy` scale test on a large worker.
 - The control server is killed during a run: on restart, the run is marked failed and the worker is deleted.
+- A limit set in the UI is enforced (one worker at most: a second experiment waits), and the UI cannot set a limit above its ceiling.
 - The escape tests pass for the worker path.
 
-**Decisions for the user before work starts:**
-- the cloud provider (Hetzner suggested);
-- the control server (the home VM or a small VPS);
-- the limits (most workers at once, largest server type, maximum hours).
+**Still to learn from the user before step 2:** the VPS's provider, size and OS, and what else runs on it (so the setup leaves it alone).
 
 ### Stage 12+ — Future (not planned in depth)
 - **Hardening:** gVisor/Firecracker, firewall for the gateway, DB backup outside the VM.

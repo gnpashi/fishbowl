@@ -72,16 +72,27 @@ The `ss` output should list no listening socket, and the `grep` should find noth
 either port is in use, **stop and report**: the owner chooses other ports (`--admin-port`
 in step 1, `--https-port` in step 3).
 
-## Step 1: the setup script
+## Step 1: the code and the setup script
 
-The owner copies `control-setup.sh` to `/root/` from the computer that has the repository
-(this machine cannot read the repository). If `/root/control-setup.sh` is not there, ask
-the owner for it.
+This machine can read the repository. Clone it as root, somewhere of root's own:
+
+```bash
+sudo git clone https://github.com/gnpashi/fishbowl.git /root/fishbowl-src
+```
+
+If it is already there, update it instead:
+
+```bash
+sudo git -C /root/fishbowl-src pull
+```
+
+(If you use another way to authenticate to GitHub, keep using it; the place does not
+matter, but it must not be inside `/home/fishbowl`.)
 
 Show the owner the dry run:
 
 ```bash
-sudo bash /root/control-setup.sh --dry-run
+cd /root/fishbowl-src && sudo ./infra/control-setup.sh --dry-run
 ```
 
 It must show only these things:
@@ -98,30 +109,40 @@ workers, $0.50/h, 12 h, $5 per experiment and $30 a month. If the owner wants ot
 After the owner says yes:
 
 ```bash
-sudo bash /root/control-setup.sh
+cd /root/fishbowl-src && sudo ./infra/control-setup.sh
 ```
 
-## Step 2: the deploy (done by the owner)
-
-The code comes from the owner's computer, where the repository is:
+## Step 2: build and start the lab
 
 ```bash
-./infra/deploy-vps.sh fishbowl@<this VPS>
+cd /root/fishbowl-src && sudo ./infra/deploy-here.sh
 ```
 
-It copies the code to `/home/fishbowl/fishbowl` and builds and starts the lab's containers.
-Then it runs the control-server checks, which must end with "Control server checks passed".
+It copies the code (never `.git`, never `.env`) to `/home/fishbowl/fishbowl`. Then, as
+the `fishbowl` account, it builds and starts the lab's containers and the agent image
+(`docker compose` touches only the lab's containers). Last, it runs the control-server
+checks.
 
-Building takes a few minutes and uses the CPU; the owner's containers keep running. If the
-owner asks you to watch, read the lab's logs:
+The checks must end with "Control server checks passed". If they do not, **stop and
+report**.
+
+Building takes a few minutes and uses the CPU; the owner's containers keep running. To
+watch it, read the lab's logs:
 
 ```bash
 sudo -u fishbowl bash -c 'cd ~/fishbowl && docker compose ps && docker compose logs --tail 30'
 ```
 
+**Later updates.** When the owner asks for one, run this in the same place. Restarting the
+lab ends any run in progress, so first check with the owner that none is running.
+
+```bash
+cd /root/fishbowl-src && sudo git pull && sudo ./infra/deploy-here.sh
+```
+
 ## Step 3: the UI on the owner's tailnet
 
-Run this only after the deploy succeeded:
+Run this only after step 2 succeeded:
 
 ```bash
 sudo /home/fishbowl/fishbowl/infra/vps-ui.sh --admin-port 8100 --https-port 8443

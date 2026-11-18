@@ -32,6 +32,7 @@ You run these scripts **by hand on the server**. Read them before running them; 
 | `vps-setup.sh` | **VPS instead of a home server:** Docker on XFS with quotas, address pool for 100+ agents, firewall, account | VPS, once (`sudo`) |
 | `vps-nftables.conf`, `fishbowl-vps-firewall.service` | The VPS firewall (inbound SSH and Tailscale only; containers cannot reach the provider's private network, cloud metadata, the tailnet or the VPS) | VPS (installed for you) |
 | `deploy-vps.sh` | Copy the repo to the VPS, rebuild, run the escape check | Your computer / the server |
+| `deploy-here.sh` | The same, on a server that has a clone of the repo itself | VPS (`sudo`) |
 | `vps-check.sh` | Proves the firewall on real Docker traffic | VPS, once (`sudo`) |
 | `vps-ui.sh` | The UI over Tailscale (`tailscale serve`) | VPS (`sudo`) |
 | `test-vps-firewall.sh` | Tests the VPS rules in a simulation (network namespaces), in CI | CI / dev machine |
@@ -50,16 +51,18 @@ The control server never accepts a connection: it dials out to the provider's AP
 its workers.
 
 ```
-# 1. From your computer or the home server (the repo there): copy the setup script, run it
-scp infra/control-setup.sh root@<vps>:/root/
-ssh root@<vps> 'bash /root/control-setup.sh --dry-run && bash /root/control-setup.sh'
-
-# 2. Same place: deploy (builds, starts, runs the control-server checks)
-./infra/deploy-vps.sh fishbowl@<vps>
-
-# 3. On the VPS: the UI on your tailnet, on a port of its own (keeps your tailscale serve)
+# On the VPS, as root, in a clone of the repository (e.g. /root/fishbowl-src):
+sudo ./infra/control-setup.sh --dry-run          # read it: only an account and .env
+sudo ./infra/control-setup.sh
+sudo ./infra/deploy-here.sh                      # builds, starts, runs the control checks
 sudo /home/fishbowl/fishbowl/infra/vps-ui.sh --admin-port 8100 --https-port 8443
+
+# Later updates, same place:
+git pull && sudo ./infra/deploy-here.sh
 ```
+
+(Without a clone on the VPS: copy `control-setup.sh` there and deploy from another
+computer with `./infra/deploy-vps.sh fishbowl@<vps>`.)
 
 Then in the UI, **Settings → Cloud workers**: paste a DigitalOcean token made for the lab
 (scopes: droplets, firewalls, tags; never your main account token), and check the limits.

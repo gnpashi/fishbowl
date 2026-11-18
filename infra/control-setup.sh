@@ -153,8 +153,9 @@ fi
 cat <<EOF
 
 Done. Nothing else on this machine was changed. Next:
-  1. From the computer that has the repository (e.g. the home server):
-       ./infra/deploy-vps.sh $SERVICE_USER@<this machine's address>
+  1. Deploy, from a clone of the repository on this machine:
+       sudo ./infra/deploy-here.sh
+     (or from another computer that has it: ./infra/deploy-vps.sh $SERVICE_USER@<this machine>)
      It builds and starts the lab and runs the control-server checks.
   2. On this machine, publish the UI to your tailnet (not the internet), on its own port
      so an existing 'tailscale serve' setup is kept:

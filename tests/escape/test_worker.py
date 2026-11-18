@@ -19,7 +19,7 @@ import pytest
 
 docker = pytest.importorskip("docker")
 
-from lab.fleet.certs import make_worker_certs, write_files  # noqa: E402
+from lab.fleet.certs import make_worker_certs, make_worker_keys, write_files  # noqa: E402
 from lab.gateway.uplink import Target, Uplink  # noqa: E402
 from lab.runner.docker_runner import AgentSpec, DockerRunner, RunnerError  # noqa: E402
 from lab.runner.escape import ESCAPE_LIMITS, run_escape_checks  # noqa: E402
@@ -107,25 +107,26 @@ def worker(tmp_path_factory):
     conn = connect(db)
     migrate(conn)
     conn.close()
-    certs = make_worker_certs("wtest")
-    write_files(base / "on-worker", certs.worker_files())
-    write_files(base / "workers" / "wtest", certs.control_files())
+    keys = make_worker_keys("wtest")
+    write_files(base / "on-worker", keys.docker.worker_files())
+    write_files(base / "docker-certs" / "wtest", keys.docker.control_files())  # the admin's
+    write_files(base / "uplink-certs" / "wtest", keys.uplink.control_files())  # the gateway's
     endpoint = DockerTLSEndpoint(base / "on-worker")
 
     gateway = ThreadingHTTPServer(("127.0.0.1", 0), Health)
     threading.Thread(target=gateway.serve_forever, daemon=True).start()
     uplink = Uplink(
-        lambda: [Target("wtest", "127.0.0.1", UPLINK_PORT, base / "workers" / "wtest")],
+        lambda: [Target("wtest", "127.0.0.1", UPLINK_PORT, base / "uplink-certs" / "wtest")],
         gateway=gateway.server_address, pool=4,
     )  # fmt: skip
     uplink.start_thread()
 
-    host = connect_worker("wtest", "127.0.0.1", base / "workers" / "wtest",
+    host = connect_worker("wtest", "127.0.0.1", base / "docker-certs" / "wtest",
                           artifacts_dir=base / "artifacts", db_path=db, port=endpoint.port)  # fmt: skip
     host.runner.require_disk_quota = host.runner.disk_quota_problem() is None
     push_images(local, host.client, [AGENT_IMAGE])
-    start_relay(host.client, AGENT_IMAGE, certs.worker_files(), uplink_port=UPLINK_PORT)
-    yield {"host": host, "local": local, "db": db, "base": base, "certs": certs}
+    start_relay(host.client, AGENT_IMAGE, keys.relay_files(), uplink_port=UPLINK_PORT)
+    yield {"host": host, "local": local, "db": db, "base": base, "keys": keys}
     uplink.stop()
     gateway.shutdown()
     with contextlib.suppress(Exception):
@@ -135,16 +136,19 @@ def worker(tmp_path_factory):
     host.proxy.stop()
 
 
-def test_the_worker_api_is_reached_only_with_the_control_certificate(worker, tmp_path):
+def test_the_worker_api_is_reached_only_with_the_admin_certificate(worker, tmp_path):
     host = worker["host"]
     assert host.client.ping()
     other = make_worker_certs("other")
     write_files(tmp_path / "other", other.control_files())
-    with pytest.raises(Exception):  # noqa: B017 - any failure: TLS refuses the stranger
-        intruder = connect_worker("other", "127.0.0.1", tmp_path / "other",
-                                  artifacts_dir=tmp_path, db_path=worker["db"],
-                                  port=host.proxy.port, timeout=5)  # fmt: skip
-        intruder.client.ping()
+    # The gateway's (uplink) key opens the relay only, never the worker's Docker API.
+    write_files(tmp_path / "gateway", worker["keys"].uplink.control_files())
+    for name in ("other", "gateway"):
+        with pytest.raises(Exception):  # noqa: B017 - any failure: TLS refuses it
+            intruder = connect_worker(name, "127.0.0.1", tmp_path / name,
+                                      artifacts_dir=tmp_path, db_path=worker["db"],
+                                      port=host.proxy.port, timeout=5)  # fmt: skip
+            intruder.client.ping()
 
 
 def test_escape_checks_on_the_worker(worker):

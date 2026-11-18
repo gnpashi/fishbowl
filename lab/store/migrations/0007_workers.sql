@@ -15,6 +15,7 @@ CREATE TABLE workers (
     address       TEXT,                            -- public IPv4, once known
     price_hourly  REAL NOT NULL DEFAULT 0,         -- USD, from the provider's catalog
     run_id        TEXT,                            -- the run it serves now (or last)
+    experiment_id TEXT,                            -- that run's experiment (for cost limits)
     created_at    TEXT NOT NULL,
     ready_at      TEXT,
     released_at   TEXT,                            -- when its last run no longer needed it

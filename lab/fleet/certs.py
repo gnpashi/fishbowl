@@ -1,11 +1,17 @@
 """TLS material for one worker.
 
-Each worker gets a certificate authority of its own. It signs two certificates, one for
-the worker (its Docker API and its relay's uplink port) and one for the control server,
-and then its private key is thrown away: nothing more can ever be signed by it. So the
-control server trusts exactly one worker per CA (it pins the CA; the worker's address is
-not known when the certificates are made, so host names are not checked), and the worker
-accepts only the control server's certificate.
+A certificate authority signs two certificates, one for the worker's side and one for the
+control server's, and then its private key is thrown away: nothing more can ever be
+signed by it. So the control server trusts exactly one worker per CA (it pins the CA; the
+worker's address is not known when the certificates are made, so host names are not
+checked), and the worker accepts only the control server's certificate.
+
+Each worker gets two such CAs (`WorkerKeys`), so that each control-side service holds
+only the key it needs:
+- `docker`: the worker's Docker API. Its client key is for the admin service only (it
+  runs the agents); kept on a volume the gateway does not mount.
+- `uplink`: the relay's uplink port. Its client key is for the gateway only (it dials the
+  relay). With it, nothing but the relay can be reached: not the worker's Docker.
 """
 
 import datetime as dt
@@ -38,6 +44,20 @@ class WorkerCerts:
         """What the worker gets (to accept only the control server)."""
         return {"ca.pem": self.ca_cert, "server-cert.pem": self.server_cert,
                 "server-key.pem": self.server_key}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class WorkerKeys:
+    docker: WorkerCerts
+    uplink: WorkerCerts
+
+    def relay_files(self) -> dict[str, bytes]:
+        return self.uplink.worker_files()
+
+
+def make_worker_keys(worker_id: str, days: int = 7) -> WorkerKeys:
+    return WorkerKeys(docker=make_worker_certs(f"{worker_id}-docker", days),
+                      uplink=make_worker_certs(f"{worker_id}-uplink", days))  # fmt: skip
 
 
 def _key() -> ec.EllipticCurvePrivateKey:

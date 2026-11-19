@@ -55,6 +55,28 @@ class RateLimited(BudgetError):
         self.retry_after_s = retry_after_s
 
 
+BUSY_RETRY_S = 3
+
+
+class BudgetBusy(RateLimited):
+    """The call would fit in what is left once other calls' open reservations settle, but
+    not now: a shared budget (the run's, a pool) is held by calls in flight, each reserved
+    at its worst case. Wait and try again; refusing it as exhausted would end an agent
+    because others happened to be mid-call (a $0.015 purse held four reservations of
+    $0.0035 while a fraction of it was spent)."""
+
+    def __init__(self, scope: str, needed_nusd: int, current: Spend):
+        super().__init__(
+            f"{scope} budget busy: needs {nusd_to_usd(needed_nusd):.6f} USD, "
+            f"{nusd_to_usd(current.remaining_nusd):.6f} USD free while"
+            f" {nusd_to_usd(current.open_reserved_nusd):.6f} USD is reserved by calls in"
+            f" flight; retry in {BUSY_RETRY_S}s",
+            BUSY_RETRY_S,
+        )
+        self.scope = scope
+        self.needed_nusd = needed_nusd
+
+
 @dataclass(frozen=True)
 class Credential:
     experiment_id: str
@@ -431,7 +453,8 @@ def reserve(
     """Atomically check the rate limit and both budgets, then reserve.
 
     Writes `budget.reserved` and `llm.request` events in the same transaction.
-    Returns the reservation id. Raises RateLimited or BudgetExceeded.
+    Returns the reservation id. Raises RateLimited, BudgetBusy (it would fit once calls
+    in flight settle: wait) or BudgetExceeded (it would not fit even then).
     """
     now_ms = int(time.time() * 1000)
     conn.execute("BEGIN IMMEDIATE")
@@ -460,6 +483,11 @@ def reserve(
             checks.append((f"pool:{pool}", spend(conn, cred.run_id, pool=pool)))
         for scope, current in checks:
             if amount_nusd > current.remaining_nusd:
+                if (
+                    current.open_reserved_nusd > 0
+                    and amount_nusd <= current.budget_nusd - current.settled_nusd
+                ):
+                    raise BudgetBusy(scope, amount_nusd, current)
                 raise BudgetExceeded(scope, amount_nusd, current.remaining_nusd)
         cur = conn.execute(
             "INSERT INTO budget_ledger (created_ms, run_id, agent_id, request_id, kind,"

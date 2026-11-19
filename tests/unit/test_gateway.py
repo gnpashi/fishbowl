@@ -10,6 +10,7 @@ from lab.gateway.app import create_app
 from lab.gateway.config import load_providers
 from lab.store import connect, read_events
 from lab.store.budget import (
+    BudgetBusy,
     BudgetExceeded,
     allocate_run_budget,
     issue_credential,
@@ -390,8 +391,9 @@ def test_concurrent_calls_never_overspend(gateway, db_file, upstream):
     for t in threads:
         t.join()
 
-    assert set(statuses) <= {200, 402}
-    assert 200 in statuses and 402 in statuses
+    # 429: the budget is held by calls in flight (wait); 402: it is spent.
+    assert set(statuses) <= {200, 402, 429}
+    assert 200 in statuses and set(statuses) & {402, 429}  # some were held back
     s = agent_spend(db_file)
     assert s.open_reserved_nusd == 0
     assert s.committed_nusd <= s.budget_nusd
@@ -416,7 +418,7 @@ def test_store_level_reservations_are_serialized(db_file):
                 rid = reserve(c, cred, request_id="x", amount_nusd=amount, event_payload={})
                 with lock:
                     granted.append(rid)
-            except BudgetExceeded:
+            except (BudgetExceeded, BudgetBusy):  # nothing settles here: busy, not spent
                 with lock:
                     refused.append(1)
         c.close()
@@ -527,3 +529,34 @@ def test_the_busy_mock_asks_for_a_tool_call_every_turn(monkeypatch):
     monkeypatch.setenv("FISHBOWL_MOCK_LATENCY_S", "0.2")
     slow = _mock_completion({"model": "mock", "messages": [], "max_tokens": 1})
     assert slow.latency_ms == 200
+
+
+def test_a_shared_budget_held_by_calls_in_flight_says_wait_not_exhausted(gateway, db_file):
+    """Each call is reserved at its worst case. When a shared budget is held by other
+    calls in flight, a call that would fit once they settle is told to wait (429), not
+    that the budget is spent (402, which ends an agent); only real spending ends it."""
+    a = make_agent(db_file, "agent-a", agent_budget=1.0, run_budget=0.004, rate_per_min=100)
+    b = make_agent(db_file, "agent-b", agent_budget=1.0, run_budget=0.004, rate_per_min=100)
+    conn = connect(db_file)
+    cred_a = lookup_credential(conn, a["Authorization"].split()[1])
+    held = reserve(conn, cred_a, request_id="in-flight", amount_nusd=3_000_000, event_payload={})
+    conn.close()
+
+    busy = chat(gateway, b, max_tokens=1000)
+    assert busy.status_code == 429 and int(busy.headers["Retry-After"]) >= 1
+    assert "busy" in busy.json()["error"]["message"]
+    rejected = [e for e in events(db_file, type="llm.rejected") if e.agent_id == "agent-b"]
+    assert rejected[-1].payload["reason"] == "budget_busy"
+
+    conn = connect(db_file)  # agent-a's call ends, costing little: room again
+    settle(conn, cred_a, reservation_id=held, request_id="in-flight", amount_nusd=100_000,
+           event_type="llm.response", event_payload={})  # fmt: skip
+    conn.close()
+    assert chat(gateway, b, max_tokens=1000).status_code == 200
+
+    conn = connect(db_file)  # really spent: no waiting would help
+    held = reserve(conn, cred_a, request_id="big", amount_nusd=3_000_000, event_payload={})
+    settle(conn, cred_a, reservation_id=held, request_id="big", amount_nusd=3_000_000,
+           event_type="llm.response", event_payload={})  # fmt: skip
+    conn.close()
+    assert chat(gateway, b, max_tokens=1000).status_code == 402

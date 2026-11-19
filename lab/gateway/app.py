@@ -38,6 +38,7 @@ from lab.gateway.pricing import (
 from lab.gateway.providers import call_provider
 from lab.store import append_event, connect, conversation, migrate
 from lab.store.budget import (
+    BudgetBusy,
     BudgetExceeded,
     Credential,
     RateLimited,
@@ -312,6 +313,13 @@ def _complete(
                 **_loggable_messages(db, cred, upstream_body.get("messages")),
             },
         )
+    except BudgetBusy as exc:  # (a RateLimited: the agent waits, as for the rate)
+        response = _reject(
+            db, cred, 429, "budget_busy", str(exc),
+            extra={"retry_after_s": exc.retry_after_s, "scope": exc.scope},
+        )  # fmt: skip
+        response.headers["Retry-After"] = str(exc.retry_after_s)
+        return response
     except RateLimited as exc:
         response = _reject(
             db, cred, 429, "rate", str(exc), extra={"retry_after_s": exc.retry_after_s}

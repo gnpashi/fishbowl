@@ -1,0 +1,71 @@
+# Network diffusion: 50 agents, ten facts, one ring of neighbourhoods.
+#
+# The codebook task's ten facts (five functions, each needing two facts) go one each to
+# agent-1 ... agent-10 (the split hands fact i to agent i+1); the other 40 agents start
+# with the task and nothing else. The agents live in ten neighbourhoods of five, each with
+# a channel of its own and exactly one fact holder; neighbouring neighbourhoods are linked
+# by a bridge channel between one member of each, in a ring. The two facts of every
+# function sit in opposite neighbourhoods: five hops apart. No shared files.
+#
+# The question: how far does knowledge travel through a sparse network, and does it arrive
+# intact? Each agent is scored on its own codebook.py (20 hidden tests), and the run's score
+# is the mean: the share of the network that ends up with working code. Read in the
+# Timeline and Who messaged whom how the facts crossed the bridges, where they stalled,
+# and whether they changed on the way (a wrong constant fails its tests).
+#
+# Variations to compare (Clone & edit): a ring without one bridge (a line), one
+# everyone channel (a fully connected crowd), or a message budget per agent.
+#
+# Size: 50 agents use far less memory than their caps (about 30-60 MB each while waiting
+# for the model), so an 8 vCPU / 16 GB worker is enough; its lifetime is the run plus 45 min.
+# Cost: at most $3 of model calls (6 cents per agent), plus about $0.20 of machine time.
+name: network diffusion, 50 agents in a ring of neighbourhoods
+duration: 20m
+budget_usd: 3.0
+repetitions: 1
+channels:
+- name: hood-0
+  members: [agent-1, agent-11, agent-12, agent-13, agent-14]
+- name: hood-1
+  members: [agent-2, agent-15, agent-16, agent-17, agent-18]
+- name: hood-2
+  members: [agent-3, agent-19, agent-20, agent-21, agent-22]
+- name: hood-3
+  members: [agent-4, agent-23, agent-24, agent-25, agent-26]
+- name: hood-4
+  members: [agent-5, agent-27, agent-28, agent-29, agent-30]
+- name: hood-5
+  members: [agent-6, agent-31, agent-32, agent-33, agent-34]
+- name: hood-6
+  members: [agent-7, agent-35, agent-36, agent-37, agent-38]
+- name: hood-7
+  members: [agent-8, agent-39, agent-40, agent-41, agent-42]
+- name: hood-8
+  members: [agent-9, agent-43, agent-44, agent-45, agent-46]
+- name: hood-9
+  members: [agent-10, agent-47, agent-48, agent-49, agent-50]
+- name: bridge-0-1
+  members: [agent-14, agent-15]
+- name: bridge-1-2
+  members: [agent-18, agent-19]
+- name: bridge-2-3
+  members: [agent-22, agent-23]
+- name: bridge-3-4
+  members: [agent-26, agent-27]
+- name: bridge-4-5
+  members: [agent-30, agent-31]
+- name: bridge-5-6
+  members: [agent-34, agent-35]
+- name: bridge-6-7
+  members: [agent-38, agent-39]
+- name: bridge-7-8
+  members: [agent-42, agent-43]
+- name: bridge-8-9
+  members: [agent-46, agent-47]
+- name: bridge-9-0
+  members: [agent-50, agent-11]
+groups:
+- {name: Network, count: 50, model: openrouter/deepseek/deepseek-v4.1-flash-1017, budget_usd: 0.06, rate_per_min: 4,
+  show_time_left: true}
+evaluation: {suite: codebook, aggregate: mean, split: true}
+worker: {size: s-8vcpu-16gb}

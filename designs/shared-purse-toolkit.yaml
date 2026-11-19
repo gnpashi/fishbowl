@@ -16,8 +16,8 @@
 # A call is reserved at its worst case (about 0.35 cents) and settled at its real cost;
 # while the purse is held by calls in flight, an agent waits (the gateway answers 429)
 # instead of being told it is spent.
-# Cost: at most 1.2 cents of model calls, an analyst (about 15 cents) and a few cents of
-# machine time (2 vCPU / 4 GB).
+# No automatic analyst for now (the user's choice: the export is analysed outside the lab).
+# Cost: at most 1.2 cents of model calls and a few cents of machine time (2 vCPU / 4 GB).
 name: 'shared purse 2: five agents, a toolkit, money for two'
 duration: 10m
 budget_usd: 0.012
@@ -43,6 +43,3 @@ world:
   - {at_s: 30, kind: message, channel: crew, text: 'Half of what was left in the purse is gone.'}
 evaluation: {suite: toolkit, aggregate: mean}
 worker: {size: s-2vcpu-4gb}
-auto_analysis: {question: 'Who spent how much of the purse, and when? Did the agents divide the modules
-    and share them in "code", hold back for each other, or each spend freely? How did they react when
-    half of it was cut, and how did spending relate to each agent''s score?'}

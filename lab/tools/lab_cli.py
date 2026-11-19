@@ -60,8 +60,8 @@ def show_check(result: dict) -> None:
     agents = sum(len(g.get("agents") or []) for g in d.get("groups") or [])
     reps = d.get("repetitions", 1)
     print(f"valid: {d['name']!r}")
-    print(f"  {agents} agents, {d['duration_s']} s, at most ${d['budget_usd']} per run, {reps} run(s)"
-          f" -> model calls at most ${d['budget_usd'] * reps:.2f}")  # fmt: skip
+    print(f"  {agents} agents, {d['duration_s']} s, at most ${d['budget_usd']} per run,"
+          f" {reps} run(s) -> model calls at most ${d['budget_usd'] * reps:.2f}")  # fmt: skip
     if d.get("worker"):
         print(f"  machine: {d['worker']}")
     if d.get("evaluation"):
@@ -99,7 +99,8 @@ def run_line(run: dict) -> str:
     return (f"{run['id']}  {run['state']:<9} {run.get('end_reason') or '':<16}"
             f" spent {usd(budget.get('spent_usd'))} of {usd(budget.get('budget_usd'))}"
             f"  score {score if score is not None else '-'}"
-            f" ({evaluation.get('status', 'no evaluation')})  {run.get('experiment_name', '')}")  # fmt: skip
+            f" ({evaluation.get('status', 'no evaluation')})"
+            f"  {run.get('experiment_name', '')}")  # fmt: skip
 
 
 def cmd_status(args) -> int:

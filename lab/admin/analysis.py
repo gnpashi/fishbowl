@@ -28,6 +28,18 @@ MAX_REPORT_BYTES = 200 * 1024
 CITATION = re.compile(r"\[events?\s+#?(\d+(?:\s*(?:,|and|&)\s*#?\d+)*)[^\]]*\]", re.IGNORECASE)
 
 DEFAULTS = {"model": "deepseek-flash", "budget_usd": 0.10, "duration_s": 900}
+# Without a budget given, an analysis of a bigger run gets more: its record is longer (the
+# two analysts of the 50-agent round-2 runs spent $0.10 in about 25 calls and never wrote
+# report.md).
+BUDGET_PER_AGENT_USD = 0.01
+MAX_DEFAULT_BUDGET_USD = 1.00
+
+
+def default_budget(agents: int) -> float:
+    """The default budget of an analysis of runs with this many agents in all."""
+    budget = DEFAULTS["budget_usd"] + BUDGET_PER_AGENT_USD * agents
+    return round(min(MAX_DEFAULT_BUDGET_USD, budget), 2)
+
 
 GOAL = """You are a careful research assistant. A recorded session of one or more AI \
 agents is in /workspace/run (read /workspace/run/README.md first). Study it and write \
@@ -46,7 +58,9 @@ installed) over events.jsonl and the other files, not by eye. Put the commands o
 scripts you used under a final "## Checks" heading, with their output.
 - Distinguish what happened from your interpretation of it.
 - Write the report early and improve it; if time or budget runs out, what is in \
-report.md is what counts.
+report.md is what counts. Every tool result says how much time and budget you have \
+left: write a first full report.md before half of either is gone, and once only a few \
+model calls are left, stop exploring and finish report.md.
 
 The report has: a summary (5 lines at most); what each agent did; how they interacted \
 (messages, shared files), if they did; what went well and what went wrong, and why; \
@@ -126,7 +140,9 @@ final "## Checks" heading, with their output.
 - Distinguish what happened from your interpretation of it. With few runs, say how little \
 a difference between them can mean.
 - Write the report early and improve it; if time or budget runs out, what is in report.md \
-is what counts.
+is what counts. Every tool result says how much time and budget you have left: write a \
+first full report.md before half of either is gone, and once only a few model calls are \
+left, stop exploring and finish report.md.
 
 The report has: a summary (5 lines at most); a table of the runs (result, score, cost, \
 time, model calls, messages); what is the same in every run; where and why the runs \

@@ -143,3 +143,50 @@ def test_state_roundtrip(tmp_path, monkeypatch):
     assert agent.load_state() == state
     (tmp_path / "state" / "conversation.json").write_text("{broken")
     assert agent.load_state() is None  # a damaged file means a fresh start, not a crash
+
+
+def test_budget_left():
+    assert agent.budget_left_text(None, None) is None
+    assert agent.budget_left_text(0.05, None) == "$0.0500"
+    # 0.05 / (0.004 * 1.2) = 10.4: rounded down, since calls get dearer as history grows
+    assert agent.budget_left_text(0.05, 0.004) == "$0.0500 (about 10 more model calls)"
+
+    class Gw:
+        remaining_usd, last_call_usd = 0.05, 0.004
+
+    task = {"show_budget_left": True}
+    out = json.loads(agent.with_time_left(json.dumps({"exit_code": 0}), task, Gw()))
+    assert out == {"exit_code": 0, "budget_left": "$0.0500 (about 10 more model calls)"}
+    assert agent.with_time_left('{"a": 1}', {"show_budget_left": False}, Gw()) == '{"a": 1}'
+
+
+def test_the_gateway_client_reads_the_budget_left_from_each_call():
+    import http.server
+    import threading
+
+    left = iter(["0.100000000", "0.096000000"])
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = b'{"choices": []}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("x-remaining-usd", next(left))
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        gw = agent.Gateway(f"http://127.0.0.1:{server.server_port}", "t")
+        gw.post("/v1/chat/completions", {})
+        assert gw.remaining_usd == 0.1 and gw.last_call_usd is None
+        gw.post("/v1/chat/completions", {})
+        assert gw.remaining_usd == 0.096 and abs(gw.last_call_usd - 0.004) < 1e-9
+    finally:
+        server.shutdown()

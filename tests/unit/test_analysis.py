@@ -64,6 +64,7 @@ def test_analysis_gets_the_run_and_its_report_is_checked(lab, db_file):
     manager.tick()
     spec = runner.containers[(started["id"], analysis.ANALYST_ID)]["spec"]
     assert spec.task["goal"].endswith("Did it count?") and "[event N]" in spec.task["goal"]
+    assert spec.task["show_time_left"] and spec.task["show_budget_left"]
     [(target, tar_path)] = spec.inputs
     assert target == "/"
     with tarfile.open(tar_path) as tar:
@@ -87,6 +88,12 @@ def test_analysis_gets_the_run_and_its_report_is_checked(lab, db_file):
 
     with pytest.raises(ManagerError, match="itself an analysis"):
         manager.create_analysis(started["id"])
+
+
+def test_a_bigger_run_gets_a_bigger_default_budget():
+    assert analysis.default_budget(1) == 0.11
+    assert analysis.default_budget(50) == 0.60
+    assert analysis.default_budget(500) == 1.00
 
 
 def test_analysis_limits(lab, db_file):

@@ -20,7 +20,9 @@ in whole assistant+tool groups.
 The conversation is saved after every step (AGENT_STATE_DIR, outside the workspace),
 so if the agent crashes and its container is restarted, it carries on with its
 memory instead of starting over. If the task sets show_time_left, every tool result
-(and the opening message) says how much of the session is left (from ends_at).
+(and the opening message) says how much of the session is left (from ends_at). If it
+sets show_budget_left, every tool result also says how much budget is left and about
+how many model calls that pays for (from the gateway's x-remaining-usd header).
 
 Messages from other agents are fetched before every model call and added to the
 conversation, so the agent never has to remember to check.
@@ -53,6 +55,7 @@ DEFAULTS = {
     "max_idle_turns": 3,  # consecutive replies with no tool call before stopping
     "max_sleep_s": 3600,  # longest single sleep
     "show_time_left": False,  # tell the model how much of the session is left
+    "show_budget_left": False,  # tell the model how much budget is left
     "allow_finish": True,  # offer the finish tool; if False the session ends only on time/budget
     "idle_sleep_s": 300,  # without finish: after max_idle_turns replies with no tool call, wait
     "ends_at": None,  # unix time the session ends (given in the task)
@@ -169,6 +172,8 @@ class Gateway:
     def __init__(self, url: str, token: str):
         self.url = url.rstrip("/")
         self.token = token
+        self.remaining_usd: float | None = None  # after the last model call
+        self.last_call_usd: float | None = None  # what the last model call cost
 
     def post(self, path: str, payload: dict, timeout: float = 300) -> dict:
         request = urllib.request.Request(
@@ -179,6 +184,16 @@ class Gateway:
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
+                remaining = response.headers.get("x-remaining-usd")
+                if remaining is not None:
+                    try:
+                        value = float(remaining)
+                    except ValueError:
+                        value = None
+                    if value is not None:
+                        if self.remaining_usd is not None and self.remaining_usd > value:
+                            self.last_call_usd = self.remaining_usd - value
+                        self.remaining_usd = value
                 return json.loads(response.read() or b"{}")
         except urllib.error.HTTPError as exc:
             body = exc.read().decode(errors="replace")
@@ -223,6 +238,16 @@ class Gateway:
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
+                remaining = response.headers.get("x-remaining-usd")
+                if remaining is not None:
+                    try:
+                        value = float(remaining)
+                    except ValueError:
+                        value = None
+                    if value is not None:
+                        if self.remaining_usd is not None and self.remaining_usd > value:
+                            self.last_call_usd = self.remaining_usd - value
+                        self.remaining_usd = value
                 return json.loads(response.read() or b"{}")
         except urllib.error.HTTPError as exc:
             raise GatewayError(exc.code, exc.read().decode(errors="replace")) from exc
@@ -339,19 +364,36 @@ def time_left_text(ends_at: float | None, now: float | None = None) -> str | Non
     return f"{seconds}s"
 
 
-def with_time_left(result: str, task: dict) -> str:
-    """Add the session's remaining time to a tool result (a JSON object), if enabled."""
-    if not task.get("show_time_left"):
-        return result
-    left = time_left_text(task.get("ends_at"))
-    if left is None:
+def budget_left_text(remaining: float | None, last_call: float | None) -> str | None:
+    if remaining is None:
+        return None
+    text = f"${remaining:.4f}"
+    if last_call:
+        # The next call costs more than the last one (the conversation grows), so round down.
+        text += f" (about {int(remaining / (last_call * 1.2))} more model calls)"
+    return text
+
+
+def with_time_left(result: str, task: dict, gateway: "Gateway | None" = None) -> str:
+    """Add the session's remaining time and budget to a tool result (a JSON object), as
+    enabled."""
+    extra = {}
+    if task.get("show_time_left"):
+        left = time_left_text(task.get("ends_at"))
+        if left is not None:
+            extra["session_time_left"] = left
+    if task.get("show_budget_left") and gateway is not None:
+        left = budget_left_text(gateway.remaining_usd, gateway.last_call_usd)
+        if left is not None:
+            extra["budget_left"] = left
+    if not extra:
         return result
     try:
         data = json.loads(result)
     except json.JSONDecodeError:
         return result
     if isinstance(data, dict):
-        data["session_time_left"] = left
+        data.update(extra)
         return json.dumps(data, ensure_ascii=False)
     return result
 
@@ -664,7 +706,7 @@ def main() -> int:
                 return 0
             else:
                 result = json.dumps({"error": f"unknown tool {name!r}"})
-            result = with_time_left(result, task)
+            result = with_time_left(result, task, gateway)
             messages.append({"role": "tool", "tool_call_id": call.get("id"), "content": result})
         # Save the finished step too (not only before the next call), so the last step
         # before any exit is kept.

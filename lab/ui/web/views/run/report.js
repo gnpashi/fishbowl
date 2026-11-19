@@ -39,7 +39,7 @@ export function RunAnalysisTab({ run, showEvent }) {
   }
   return html`<${AnalysisPanel} listPath=${`/api/runs/${run.id}/analyses`} startPath=${`/api/runs/${run.id}/analyses`}
     canStart=${ended(run) && (!run.evaluation || run.evaluation.status === "done")}
-    notReady=${ended(run) ? "Once the run's evaluation is done." : "Once the run has ended."} defaults=${{ budget: "0.10", minutes: "15" }} scope="this run"
+    notReady=${ended(run) ? "Once the run's evaluation is done." : "Once the run has ended."} defaults=${{ budget: Math.min(1, 0.10 + 0.01 * run.agents.length).toFixed(2), minutes: "15" }} scope="this run"
     intro="An analysis agent gets a copy of this run's export (events, files, snapshot, and what each agent was told) in a sandbox of its own, after the run has ended, so the run's agents never see it. It must check its claims with code and cite events as [event N]; the lab checks that each cited event exists, not that the claim is right. Its cost is a run of its own, not this run's."
     linkFor=${(id) => html`<a href="#" class="cite" onClick=${(e) => { e.preventDefault(); showEvent(id); }}>[event ${id}]</a>`} />`;
 }

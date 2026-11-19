@@ -93,6 +93,7 @@ SPEC_DEFAULTS: dict[str, Any] = {
     "max_sleep_s": None,
     "command_timeout_s": None,
     "show_time_left": False,  # experimental condition: tell the agent its time left
+    "show_budget_left": False,  # experimental condition: tell the agent its budget left
     "allow_finish": True,  # False: the agent cannot end its session itself
     # Sampling temperature, sent by the gateway where the model supports it (None: the
     # provider's default). Agents cannot set it themselves.
@@ -109,6 +110,7 @@ MAX_REPETITIONS = 100
 # Spec fields handed to the agent in its task (AGENT_TASK_JSON).
 TASK_FIELDS = ("goal", "system_prompt", "model", "max_tokens", "max_steps", "max_history_chars",
                "max_idle_turns", "max_sleep_s", "command_timeout_s", "show_time_left",
+               "show_budget_left",
                "allow_finish")  # fmt: skip
 
 
@@ -1594,14 +1596,15 @@ class Manager:
 
     # --- analysis agents -----------------------------------------------------------------
 
-    def _analysis_settings(self, model, budget_usd, duration_s):
+    def _analysis_settings(self, model, budget_usd, duration_s, agents=0):
+        """`agents`: how many agents the studied runs had in all (sets the default budget)."""
         from lab.admin import analysis
         from lab.gateway.config import load_providers
 
         model = model or analysis.DEFAULTS["model"]
         if model not in load_providers().models:
             raise ManagerError(f"unknown model {model!r}", 422)
-        budget_usd = analysis.DEFAULTS["budget_usd"] if budget_usd is None else budget_usd
+        budget_usd = analysis.default_budget(agents) if budget_usd is None else budget_usd
         duration_s = analysis.DEFAULTS["duration_s"] if duration_s is None else duration_s
         if not 0 < budget_usd <= 5 or not 60 <= duration_s <= 7200:
             raise ManagerError("budget_usd must be in (0, 5] and duration_s 60-7200", 422)
@@ -1625,7 +1628,7 @@ class Manager:
         spec = self.create_spec(analysis.ANALYST_ID, {
             "goal": goal, "model": model, "budget_usd": budget_usd,
             "max_tokens": 8192, "max_steps": 200, "rate_per_min": 30,
-            "show_time_left": True, "allow_finish": True,
+            "show_time_left": True, "show_budget_left": True, "allow_finish": True,
         })  # fmt: skip
         experiment = self.create_experiment(
             name,
@@ -1662,7 +1665,10 @@ class Manager:
             raise ManagerError(
                 "the run is still being evaluated: analyse it once that is done", 409
             )
-        model, budget_usd, duration_s = self._analysis_settings(model, budget_usd, duration_s)
+        agents = len(self.snapshot(run_id)["experiment"]["config"]["agents"])
+        model, budget_usd, duration_s = self._analysis_settings(
+            model, budget_usd, duration_s, agents
+        )
         question = (question or "").strip()[:2000] or None
         return self._start_analysis(
             f"analysis of {source['experiment_name']} ({run_id})",
@@ -1693,7 +1699,10 @@ class Manager:
         ]
         if not runs:
             raise ManagerError("none of this experiment's runs has ended yet", 409)
-        model, budget_usd, duration_s = self._analysis_settings(model, budget_usd, duration_s)
+        agents = sum(len(self.snapshot(r["id"])["experiment"]["config"]["agents"]) for r in runs)
+        model, budget_usd, duration_s = self._analysis_settings(
+            model, budget_usd, duration_s, agents
+        )
         question = (question or "").strip()[:2000] or None
         return self._start_analysis(
             f"analysis of {experiment['name']} (all {len(runs)} runs)",

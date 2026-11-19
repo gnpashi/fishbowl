@@ -122,6 +122,12 @@ def _parse_ts(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def _deployed_commit() -> str | None:
+    from lab.admin.app import deployed_commit  # (the same answer as /health)
+
+    return deployed_commit()
+
+
 def _new_id(prefix: str) -> str:
     return f"{prefix}-{secrets.token_hex(4)}"
 
@@ -513,7 +519,7 @@ class Manager:
             "providers_yaml": providers_text,
             "providers_sha256": hashlib.sha256(providers_text.encode()).hexdigest(),
             "lab_version": __version__,
-            "lab_commit": os.environ.get("FISHBOWL_COMMIT"),
+            "lab_commit": _deployed_commit(),
             "max_concurrent_agents": self.max_agents,
         }
         base_seed = experiment["config"].get("seed")

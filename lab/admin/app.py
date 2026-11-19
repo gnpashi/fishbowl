@@ -131,6 +131,10 @@ async def protect(request: Request, call_next):
         )
     response = await call_next(request)
     response.headers.update(SECURITY_HEADERS)
+    if request.url.path.startswith("/ui"):
+        # Ask the server every time (a 304 when unchanged): without this, browsers keep
+        # the UI's files for a while by their own rules, and a deployed change is not seen.
+        response.headers["Cache-Control"] = "no-cache"
     return response
 
 
@@ -158,9 +162,17 @@ def get_db() -> Iterator[sqlite3.Connection]:
 Db = Annotated[sqlite3.Connection, Depends(get_db)]
 
 
+def deployed_commit() -> str | None:
+    """The commit this lab runs: FISHBOWL_COMMIT, or the DEPLOYED_COMMIT file in the image."""
+    if os.environ.get("FISHBOWL_COMMIT"):
+        return os.environ["FISHBOWL_COMMIT"]
+    path = Path(__file__).resolve().parents[2] / "DEPLOYED_COMMIT"
+    return path.read_text().strip()[:40] or None if path.exists() else None
+
+
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "admin", "version": __version__}
+def health() -> dict[str, Any]:
+    return {"status": "ok", "service": "admin", "version": __version__, "commit": deployed_commit()}
 
 
 @app.get("/api/events")

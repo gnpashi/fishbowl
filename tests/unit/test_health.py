@@ -10,4 +10,6 @@ from lab.gateway.app import app as gateway_app
 def test_health(app, service):
     response = TestClient(app).get("/health")
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "service": service, "version": __version__}
+    body = response.json()
+    body.pop("commit", None)  # the admin also says which commit is deployed
+    assert body == {"status": "ok", "service": service, "version": __version__}

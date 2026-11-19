@@ -443,3 +443,5 @@ a .mono { color: inherit; }
 input[type="radio"] { min-height: 0; width: 15px; height: 15px; padding: 0; accent-color: var(--accent); }
 textarea.yaml.dragging { border-color: var(--accent); background: var(--accent-soft); }
 label.button { cursor: pointer; }
+.version { font-size: 11.5px; font-family: var(--mono); padding: 0 6px; }
+@media (max-width: 860px) { .version { display: none; } }

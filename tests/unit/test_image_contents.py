@@ -31,5 +31,7 @@ def test_everything_the_image_copies_is_in_the_build_context():
             copied += line.split()[1:-1]
     assert "infra/worker-init.sh" in copied
     for path in copied:
+        if "[" in path:  # a glob: an optional file (e.g. DEPLOYED_COMMI[T], written at deploy)
+            continue
         assert (REPO / path).exists(), path
         assert not _ignored(path), f"{path} is excluded by .dockerignore"

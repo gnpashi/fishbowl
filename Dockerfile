@@ -13,6 +13,9 @@ WORKDIR /app
 COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 COPY lab ./lab
+# The commit deployed (written by infra/deploy-here.sh / deploy-vps.sh; the glob makes it
+# optional): shown in the UI and recorded with each run.
+COPY README.md DEPLOYED_COMMI[T] ./
 COPY providers.yaml ./providers.yaml
 # Evaluation suites and their hidden tests: lab side only (never in an agent's image).
 COPY eval_suites ./eval_suites

@@ -25,6 +25,11 @@ function Balance() {
   </a>`;
 }
 
+function Version() {
+  const { data } = useApi("/health", { maxAge: 300000 });
+  return data && data.commit ? html`<span class="version muted" id="version" title="The commit this lab runs">version ${data.commit}</span>` : null;
+}
+
 async function killAll() {
   if (!confirm("Kill every active run now? Agents are killed immediately.")) return;
   const result = await attempt(() => post("/api/kill-all"), null, "Kill all failed");
@@ -43,6 +48,7 @@ export function Shell({ route, children }) {
           aria-current=${current === name ? "page" : undefined}><${Icon} name=${icon} /><span class=${name === "new" ? "label-long" : ""}>${name === "new" ? label : label}</span></a>`)}
       <div class="sidebar-foot">
         <${Balance} />
+        <${Version} />
         <button type="button" class="danger small" id="kill-all" onClick=${killAll} title="Kill every active run now">
           <${Icon} name="stop" size=${12} /> Kill all</button>
       </div>

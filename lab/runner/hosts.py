@@ -13,6 +13,7 @@ and the escape checks run there with real agent containers before any run is pla
 
 import contextlib
 import inspect
+import json
 import logging
 import os
 import threading
@@ -214,20 +215,33 @@ class HostRouter:
         return self.local.require_disk_quota
 
 
+def image_fingerprint(image) -> tuple:
+    """What an image is, the same in both of Docker's image stores: its layers (digests of
+    their uncompressed contents) and how it runs. Image ids are not: the control server's
+    Docker may use the containerd store (the id is the manifest's digest), a worker uses
+    the classic one (the config's digest), so the same image has two ids."""
+    config = image.attrs.get("Config") or {}
+    keys = ("Cmd", "Entrypoint", "Env", "User", "WorkingDir")
+    return (tuple(image.attrs["RootFS"]["Layers"]),
+            tuple(json.dumps(config.get(k), sort_keys=True) for k in keys))  # fmt: skip
+
+
 def push_images(
     source: docker.DockerClient, target: docker.DockerClient, images: list[str]
 ) -> None:
-    """Copy each image to the worker unless it already has the same one (same id)."""
+    """Copy each image to the worker unless it already has the same one (same layers and
+    run settings: see image_fingerprint)."""
     for name in dict.fromkeys(images):
         local = source.images.get(name)
+        want = image_fingerprint(local)
         try:
-            if target.images.get(name).id == local.id:
+            if image_fingerprint(target.images.get(name)) == want:
                 continue
         except NotFound:
             pass
         logger.info("copying image %s (%s) to the worker", name, local.short_id)
         target.images.load(local.save(named=True))
-        if target.images.get(name).id != local.id:
+        if image_fingerprint(target.images.get(name)) != want:
             raise RunnerError(f"image {name} on the worker is not the one sent")
 
 

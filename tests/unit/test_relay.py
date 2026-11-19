@@ -163,3 +163,23 @@ def test_the_ca_key_is_not_kept():
         b"BEGIN" in v and b"PRIVATE KEY" in v and k == "ca.pem" for k, v in files.items()
     )
     assert set(files) == {"ca.pem", "cert.pem", "key.pem", "server-cert.pem", "server-key.pem"}
+
+
+def test_an_image_fingerprint_ignores_the_id_and_sees_the_content():
+    from types import SimpleNamespace
+
+    from lab.runner.hosts import image_fingerprint
+
+    def image(id_, layers, cmd):
+        return SimpleNamespace(id=id_, attrs={"Id": id_, "RootFS": {"Layers": layers},
+                                              "Config": {"Cmd": cmd, "User": "agent"}})  # fmt: skip
+
+    containerd = image("sha256:manifest", ["sha256:l1", "sha256:l2"], ["python3", "a.py"])
+    classic = image("sha256:config", ["sha256:l1", "sha256:l2"], ["python3", "a.py"])
+    assert image_fingerprint(containerd) == image_fingerprint(classic)
+    assert image_fingerprint(image("x", ["sha256:l1"], ["python3", "a.py"])) != image_fingerprint(
+        classic
+    )
+    assert image_fingerprint(image("x", ["sha256:l1", "sha256:l2"], ["sh"])) != image_fingerprint(
+        classic
+    )

@@ -1,6 +1,5 @@
 // Cloud workers (PLAN.md, stage 11): the machines the lab creates for runs and deletes
-// after them; and, in Settings, the cloud token and the limits (never above the
-// ceilings set at install on the server).
+// after them; and, in Settings, the cloud token and the limits.
 import { html, useState } from "../lib/html.js";
 import { del, invalidate, put, useApi } from "../lib/api.js";
 import { ago, usd } from "../lib/format.js";
@@ -115,11 +114,11 @@ function LimitsCard({ status }) {
   const allowed = (sizes.data || []).filter((s) => s.regions.includes(limits.region) && s.price_hourly <= Number(limits.max_price_hourly) && s.available);
   return html`<${Card} title="Limits" id="fleet-limits">
     <p class="muted small">Every request for a worker is checked against these, and a worker's worst case (its price times its
-      lifetime) counts against the cost limits. None can be set above its ceiling, which only the server's .env can change.</p>
+      lifetime) counts against the cost limits.</p>
     <div class="form-grid">
       ${LIMIT_FIELDS.map(([key, label, hint, step]) => html`<div class="field">
-        <label for=${`limit-${key}`}>${label} <span class="hint">${hint}${status.ceilings[key] !== undefined ? ` · ceiling ${status.ceilings[key]}` : ""}</span></label>
-        <input id=${`limit-${key}`} type="number" min="0" step=${step} max=${status.ceilings[key]}
+        <label for=${`limit-${key}`}>${label} <span class="hint">${hint}</span></label>
+        <input id=${`limit-${key}`} type="number" min="0" step=${step}
           value=${limits[key]} onInput=${(e) => set(key, e.currentTarget.value)} /></div>`)}
       <div class="field"><label for="limit-region">Region <span class="hint">DigitalOcean's slug, e.g. fra1, ams3, nyc3</span></label>
         <input id="limit-region" value=${limits.region} onInput=${(e) => set("region", e.currentTarget.value.trim())} /></div>

@@ -56,9 +56,7 @@ def lab(db_file, tmp_path):
     clock = Clock()
     fleet = Fleet(state_dir=tmp_path / "fleet", docker_certs_dir=tmp_path / "dc",
                   uplink_certs_dir=tmp_path / "uc", control_ip="198.51.100.7", db_path=db_file,
-                  provider_factory=lambda token: provider, clock=clock,
-                  ceilings={"max_workers": 2, "max_price_hourly": 1, "max_hours": 6,
-                            "max_usd_per_experiment": 5, "max_usd_per_month": 20})  # fmt: skip
+                  provider_factory=lambda token: provider, clock=clock)  # fmt: skip
     fleet.set_token("dop_v1_" + "b" * 40)
     fleet.set_limits({"default_size": "s-2vcpu-4gb", "max_workers": 1})
     router = FakeRouter()
@@ -190,7 +188,7 @@ def test_the_admin_api_passes_worker_calls_to_the_fleet(lab):
         status = client.get("/api/fleet").json()
         assert status["enabled"] and status["local_agents"] is False and status["token"]["set"]
         assert (
-            client.put("/api/fleet/limits", json={"max_workers": 5}, headers=h).status_code == 422
+            client.put("/api/fleet/limits", json={"max_workers": -5}, headers=h).status_code == 422
         )
         assert (
             client.put("/api/fleet/limits", json={"max_workers": 2}, headers=h).json()["limits"][

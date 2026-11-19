@@ -66,10 +66,9 @@ computer with `./infra/deploy-vps.sh fishbowl@<vps>`.)
 
 Then in the UI, **Settings → Cloud workers**: paste a DigitalOcean token made for the lab
 (scopes: droplets, firewalls, tags; never your main account token), and check the limits.
-The limits can never be set above the ceilings in the server's `.env` (`control-setup.sh
---max-workers N --max-hours N --max-usd-per-month X …`); to raise a ceiling, edit the `.env`
-on the server and run `docker compose up -d fleet`. Also set a spending alert in
-DigitalOcean's billing settings.
+The limits are set there only (there are no ceilings in the server's `.env`). Also set a
+spending alert in DigitalOcean's billing settings: with no ceilings, it and DigitalOcean's
+own droplet limit per account are the only bounds outside the UI.
 
 How a worker is kept safe (PLAN.md, stage 11):
 - **Its firewall** (`worker-init.sh`, tested by `test-worker-firewall.sh`): inbound only the

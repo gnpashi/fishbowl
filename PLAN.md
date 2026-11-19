@@ -428,7 +428,7 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
     - the sizes allowed (from DigitalOcean's size list, with their hourly prices);
     - the most hours a worker may live;
     - the most machine cost per experiment and per month.
-  - **Ceilings, set at install only**, in the control server's `.env`: the highest values the UI may set. The UI can only set values up to them, so a compromised admin cannot raise the limits past what was installed. Raising a ceiling means editing `.env` on the server. DigitalOcean's own droplet limit per account is a third bound.
+  - **No ceilings at install** (the user's decision, Nov 19, 2026; they were first built as `FISHBOWL_FLEET_MAX_*` in the control server's `.env`, the highest values the UI may set, and removed): the limits are set in the UI only. Outside it, DigitalOcean's own droplet limit per account and a billing alert are the bounds.
   - Neither the cloud token nor the provider keys ever reach a worker.
 - **The tunnel.**
   - One WireGuard link per worker, with a key pair made for it and revoked when it is deleted. The control server is the side that connects.
@@ -476,7 +476,7 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
   - The run page shows the machine's cost next to the model cost.
   - An experiment can set a maximum machine cost.
 - **UI** (Admin API calls only, principle 4):
-  - Settings: the cloud token, stored like provider keys (mode 600, never returned, logged or exported); the limits (above), each shown with its ceiling; whether agents may run on the control server.
+  - Settings: the cloud token, stored like provider keys (mode 600, never returned, logged or exported); the limits (above); whether agents may run on the control server.
   - New experiment: "Where to run: this server / a cloud worker (type)", with an estimated machine cost.
   - A Workers page: state, age, cost, a Delete button.
   - The run page: the worker it ran on.
@@ -507,11 +507,10 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
     - the Admin API on a port given at install (`FISHBOWL_ADMIN_PORT`, e.g. `127.0.0.1:8100`, since 8000 is taken), used by compose, `vps-ui.sh` and the checks;
     - WireGuard, with nftables rules of its own table that only open the gateway's port to worker peers on the tunnel. No general input or forward policy: the owner's containers are left alone.
     - the UI through `tailscale serve` on a port of its own, so an existing serve configuration is kept;
-    - `.env` with the ceilings.
   - **Memory.** The admin and gateway need well under 1 GB; that fits in the free 3 GB.
 
 > **Status (Nov 18, 2026): built; the DoD on DigitalOcean is still to run.** One design change from the plan above: **no WireGuard**. The control server dials out to each worker instead (the worker's Docker API with TLS, and the relay's uplink port, which the gateway keeps a few TLS connections open to and the relay hands agent connections over). So the control server accepts no connection at all, nothing on its network or firewall changes, and nothing needs NET_ADMIN.
-> - **Built:** `lab/fleet` (the fleet service: DigitalOcean client, limits under ceilings, lifecycle, reaper, cost; two CAs per worker), `lab/runner/relay.py` and `lab/gateway/uplink.py`, `lab/runner/hosts.py` (routing, image copy, relay, escape checks on the worker), the manager's placement (runs wait for a worker, released after their evaluation, which runs on the worker), the admin API and UI (Settings → Cloud workers, the Workers page, Where to run in New experiment, the machine on the run page), `infra/worker-init.sh`, `infra/control-setup.sh` and `docker-compose.control.yml` (the admin gets a read-only Docker proxy on the control server), `lab.tools.control_check`.
+> - **Built:** `lab/fleet` (the fleet service: DigitalOcean client, limits set in the UI, lifecycle, reaper, cost; two CAs per worker), `lab/runner/relay.py` and `lab/gateway/uplink.py`, `lab/runner/hosts.py` (routing, image copy, relay, escape checks on the worker), the manager's placement (runs wait for a worker, released after their evaluation, which runs on the worker), the admin API and UI (Settings → Cloud workers, the Workers page, Where to run in New experiment, the machine on the run page), `infra/worker-init.sh`, `infra/control-setup.sh` and `docker-compose.control.yml` (the admin gets a read-only Docker proxy on the control server), `lab.tools.control_check`.
 > - **Tested here:** the worker path on real Docker (pinned TLS, a real relay container, the uplink, the full escape checks with the worker's extra ones; the gateway's key is refused by the worker's Docker), the worker firewall in network namespaces, the fleet and the manager with a fake provider, the UI in a browser. CI runs the stack with the control overlay.
 > - **Not yet:** a real DigitalOcean worker (its first boot script, its cloud firewall, the DoD below). That needs the user's control server and a DigitalOcean token.
 
@@ -519,7 +518,7 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
 1. **Remote runner and relay, on one machine.** The runner drives a second dockerd over TLS, and agents reach the gateway through the relay. Escape tests for the relay path.
 2. **The control server and the tunnel.** `infra/control-setup.sh` on the user's VPS; WireGuard between it and a worker created by hand, the gateway bound to the tunnel, nftables on both ends. A real run on the manual worker.
 3. **The worker image and checks.** `infra/worker-image.sh`, the checks before use, image digests.
-4. **The fleet service.** The DigitalOcean client, limits and ceilings, lifecycle, reaper, cost. Unit tests with the fake provider, including control-server crash and restart.
+4. **The fleet service.** The DigitalOcean client, limits, lifecycle, reaper, cost. Unit tests with the fake provider, including control-server crash and restart.
 5. **The UI and the Admin API** (including the limits), and the browser tests.
 6. **DoD.**
 
@@ -533,7 +532,7 @@ Run v3 §6 and write a report that includes negative results, costs and the limi
   - the run page shows both costs.
 - A 50-agent `mock-busy` scale test on a large worker.
 - The control server is killed during a run: on restart, the run is marked failed and the worker is deleted.
-- A limit set in the UI is enforced (one worker at most: a second experiment waits), and the UI cannot set a limit above its ceiling.
+- A limit set in the UI is enforced (one worker at most: a second experiment waits), and a negative limit is refused.
 - The escape tests pass for the worker path.
 - On the control server, the owner's existing containers ran throughout, unchanged, and no agent container was ever started there.
 

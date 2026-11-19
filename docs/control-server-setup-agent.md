@@ -102,9 +102,8 @@ It must show only these things:
 - the lines of `/home/fishbowl/fishbowl/.env`.
 
 If the public address is wrong, the owner gives the right one, and you add
-`--control-ip <address>` to both commands. The defaults for the limits' ceilings are 2
-workers, $0.50/h, 12 h, $5 per experiment and $30 a month. If the owner wants others, add
-`--max-workers`, `--max-hours`, `--max-usd-per-month` and so on; `--help` lists them.
+`--control-ip <address>` to both commands. The worker limits are set by the owner in the
+UI (Settings → Cloud workers), not here.
 
 After the owner says yes:
 

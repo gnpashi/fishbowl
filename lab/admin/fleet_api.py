@@ -1,6 +1,6 @@
 """Admin API for cloud workers (PLAN.md, stage 11): what the UI's Settings → Workers and
 Workers pages call. Each call is passed to the fleet service, which holds the cloud token
-and enforces the limits under their install-time ceilings; the admin never stores the
+and enforces the limits set in the UI; the admin never stores the
 token (it only passes it on once)."""
 
 from dataclasses import asdict, is_dataclass
@@ -55,9 +55,9 @@ async def remove_token(request: Request) -> dict[str, Any]:
 
 
 def _limits(fleet, got) -> dict[str, Any]:
-    """{limits, ceilings}: from the fleet's client as is, from a Fleet object (tests) too."""
+    """{limits}: from the fleet's client as is, from a Fleet object (tests) too."""
     if is_dataclass(got):
-        return {"limits": asdict(got), "ceilings": fleet.ceilings}
+        return {"limits": asdict(got)}
     return got
 
 

@@ -217,9 +217,7 @@ def workers_server(ui_server, tmp_path):
     cloud = FakeProvider()
     fleet = Fleet(state_dir=tmp_path / "fleet", docker_certs_dir=tmp_path / "dc",
                   uplink_certs_dir=tmp_path / "uc", control_ip="198.51.100.7",
-                  db_path=manager.db_path, provider_factory=lambda token: cloud,
-                  ceilings={"max_workers": 3, "max_price_hourly": 0.5, "max_hours": 12,
-                            "max_usd_per_experiment": 5, "max_usd_per_month": 30})  # fmt: skip
+                  db_path=manager.db_path, provider_factory=lambda token: cloud)  # fmt: skip
     fleet.set_token("dop_v1_" + "d" * 40)
     fleet.set_limits({"default_size": "s-2vcpu-4gb", "max_hours": 6})
     worker = fleet.request(run_id=run_id, experiment_id=manager.get_run(run_id)["experiment_id"])

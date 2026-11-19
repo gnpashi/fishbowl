@@ -35,7 +35,7 @@ try {
   await page.waitForSelector("#run-worker");
   check((await page.textContent("#run-worker")).includes("s-2vcpu-4gb"), "Run page: the machine it runs on");
 
-  // Settings: the token is never shown; limits save, and cannot pass their ceilings
+  // Settings: the token is never shown; limits save, and a bad one is refused
   await page.goto(`${base}/ui/#/settings`);
   await page.waitForSelector("#fleet-limits");
   check(!(await page.content()).includes("dop_v1_dddd"), "Settings: the cloud token is never shown");
@@ -44,10 +44,10 @@ try {
   await page.waitForSelector("text=Limits saved");
   const saved = await page.evaluate(async () => (await (await fetch("/api/fleet/limits")).json()).limits.max_workers);
   check(saved === 2, `Settings: a limit is saved (${saved})`);
-  await page.fill("#limit-max_workers", "9");
+  await page.fill("#limit-max_workers", "-1");
   await page.click("#fleet-limits-save");
-  await page.waitForSelector("text=ceiling");
-  check(true, "Settings: a limit above its ceiling is refused, and says why");
+  await page.waitForSelector("text=negative");
+  check(true, "Settings: a negative limit is refused, and says why");
 
   // New experiment: where to run, with an estimate; a run too long for a worker is flagged
   await page.goto(`${base}/ui/#/new`);

@@ -76,7 +76,7 @@ def main() -> int:
             "FISHBOWL_CONTROL_IP is set",
             str(status.get("control_ip")),
         )
-        print(f"      cloud token set: {status['token']['set']}; ceilings: {status['ceilings']}")
+        print(f"      cloud token set: {status['token']['set']}; limits: {status['limits']}")
     except Exception as exc:
         check(False, "the fleet service answers", str(exc)[:120])
 

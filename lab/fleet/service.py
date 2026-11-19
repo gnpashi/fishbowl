@@ -1,12 +1,9 @@
 """The fleet: cloud workers created for runs and deleted after them (PLAN.md, stage 11).
 
 It runs as a service of its own (lab/fleet/app.py). It is the only holder of the cloud
-token, and it checks every request against two layers of bounds:
-
-- **ceilings**, set at install in the control server's `.env` (FISHBOWL_FLEET_MAX_*):
-  the UI cannot set anything above them, so a compromised admin service cannot either;
-- **limits**, set in the UI (Settings → Workers) up to the ceilings, kept in the fleet's
-  own volume and recorded as `fleet.limits_changed` events.
+token, and it checks every request against the **limits**, set in the UI (Settings →
+Workers; the user's decision, Nov 19, 2026: no install-time ceilings above them), kept in
+the fleet's own volume and recorded as `fleet.limits_changed` events.
 
 A worker goes requested → booting → preparing → ready → busy → idle → deleting →
 destroyed (or failed → deleting → destroyed). The admin service prepares and checks a
@@ -72,30 +69,6 @@ class Limits:
     idle_minutes: float = 10  # an idle worker is kept this long for the next run
 
 
-CEILING_ENV = {
-    "max_workers": "FISHBOWL_FLEET_MAX_WORKERS",
-    "max_price_hourly": "FISHBOWL_FLEET_MAX_PRICE_HOURLY",
-    "max_hours": "FISHBOWL_FLEET_MAX_HOURS",
-    "max_usd_per_experiment": "FISHBOWL_FLEET_MAX_USD_PER_EXPERIMENT",
-    "max_usd_per_month": "FISHBOWL_FLEET_MAX_USD_PER_MONTH",
-}
-CEILING_DEFAULTS = {
-    "max_workers": 2,
-    "max_price_hourly": 0.5,
-    "max_hours": 12,
-    "max_usd_per_experiment": 5,
-    "max_usd_per_month": 30,
-}
-
-
-def ceilings_from_env() -> dict[str, float]:
-    out = {}
-    for key, var in CEILING_ENV.items():
-        raw = os.environ.get(var)
-        out[key] = float(raw) if raw else float(CEILING_DEFAULTS[key])
-    return out
-
-
 def _now_iso(t: float) -> str:
     return datetime.fromtimestamp(t, UTC).isoformat(timespec="seconds")
 
@@ -113,7 +86,6 @@ class Fleet:
         uplink_certs_dir: str | os.PathLike[str],
         control_ip: str | None,
         db_path=None,
-        ceilings: dict[str, float] | None = None,
         provider_factory: Callable[[str], Provider] = DigitalOcean,
         clock: Callable[[], float] = time.time,
     ) -> None:
@@ -122,7 +94,6 @@ class Fleet:
         self.uplink_certs_dir = Path(uplink_certs_dir)
         self.control_ip = control_ip
         self.db_path = db_path
-        self.ceilings = ceilings or ceilings_from_env()
         self.provider_factory = provider_factory
         self.clock = clock
         self.lock = threading.RLock()
@@ -177,11 +148,7 @@ class Fleet:
     def limits(self) -> Limits:
         path = self.state_dir / LIMITS_FILE
         data = json.loads(path.read_text()) if path.exists() else {}
-        limits = Limits(**{k: v for k, v in data.items() if k in Limits.__dataclass_fields__})
-        for key, ceiling in self.ceilings.items():  # a lowered ceiling wins over a stored limit
-            if getattr(limits, key) > ceiling:
-                setattr(limits, key, type(getattr(limits, key))(ceiling))
-        return limits
+        return Limits(**{k: v for k, v in data.items() if k in Limits.__dataclass_fields__})
 
     def set_limits(self, changes: dict[str, Any]) -> Limits:
         with self.lock:
@@ -194,16 +161,8 @@ class Fleet:
                     value = kind(value)
                 except (TypeError, ValueError) as exc:
                     raise FleetError(f"{key}: not a {kind.__name__}", 422) from exc
-                if kind in (int, float):
-                    if value < 0:
-                        raise FleetError(f"{key} cannot be negative", 422)
-                    ceiling = self.ceilings.get(key)
-                    if ceiling is not None and value > ceiling:
-                        raise FleetError(
-                            f"{key} = {value} is above its ceiling ({ceiling}), set at install"
-                            " in the control server's .env",
-                            422,
-                        )
+                if kind in (int, float) and value < 0:
+                    raise FleetError(f"{key} cannot be negative", 422)
                 setattr(limits, key, value)
             self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
             (self.state_dir / LIMITS_FILE).write_text(json.dumps(asdict(limits), indent=2))
@@ -611,7 +570,6 @@ class Fleet:
             "token": self.token_status(),
             "control_ip": self.control_ip,
             "limits": asdict(self.limits()),
-            "ceilings": self.ceilings,
             "spent_month_usd": self.spent(month=True),
             "live": len(self._live_rows()),
         }

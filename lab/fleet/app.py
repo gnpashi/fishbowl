@@ -118,7 +118,7 @@ def limits(request: Request) -> dict[str, Any]:
     fleet = _fleet(request)
     from dataclasses import asdict
 
-    return {"limits": asdict(fleet.limits()), "ceilings": fleet.ceilings}
+    return {"limits": asdict(fleet.limits())}
 
 
 @app.put("/limits")
@@ -126,7 +126,7 @@ def set_limits(body: dict[str, Any], request: Request) -> dict[str, Any]:
     from dataclasses import asdict
 
     fleet = _fleet(request)
-    return {"limits": asdict(fleet.set_limits(body)), "ceilings": fleet.ceilings}
+    return {"limits": asdict(fleet.set_limits(body))}
 
 
 @app.get("/sizes")

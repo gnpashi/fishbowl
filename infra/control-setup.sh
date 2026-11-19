@@ -9,17 +9,12 @@
 # Options:
 #   --admin-port N        the Admin API's port on 127.0.0.1 (default: 8100; 8000 is often taken)
 #   --user NAME           the account that runs the lab (default: fishbowl)
-#   --max-workers N       ceilings, the highest values the UI may set (defaults: 2,
-#   --max-price-hourly X    $0.50/h for one worker, 12 h, $5 per experiment, $30 a month)
-#   --max-hours N
-#   --max-usd-per-experiment X
-#   --max-usd-per-month X
 #   --control-ip ADDR     this machine's public IPv4 (default: found from its routes)
 #
 # What it changes, and what it does not:
 #   - creates the account that runs the lab (in the docker group, to run compose);
 #   - writes the lab's .env: the port, FISHBOWL_LOCAL_AGENTS=0, the public address
-#     workers accept connections from, the ceilings, and COMPOSE_FILE with the control
+#     workers accept connections from, and COMPOSE_FILE with the control
 #     overlay (docker-compose.control.yml: the admin gets a read-only Docker proxy, never
 #     the socket);
 #   - nothing else. Docker's data, /etc/docker/daemon.json, the firewall and the running
@@ -32,11 +27,6 @@ DRY=0
 ADMIN_PORT=8100
 SERVICE_USER=fishbowl
 CONTROL_IP=""
-MAX_WORKERS=2
-MAX_PRICE=0.5
-MAX_HOURS=12
-MAX_EXP=5
-MAX_MONTH=30
 
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 while [[ $# -gt 0 ]]; do
@@ -45,11 +35,6 @@ while [[ $# -gt 0 ]]; do
         --admin-port) ADMIN_PORT="${2:?}"; shift ;;
         --user) SERVICE_USER="${2:?}"; shift ;;
         --control-ip) CONTROL_IP="${2:?}"; shift ;;
-        --max-workers) MAX_WORKERS="${2:?}"; shift ;;
-        --max-price-hourly) MAX_PRICE="${2:?}"; shift ;;
-        --max-hours) MAX_HOURS="${2:?}"; shift ;;
-        --max-usd-per-experiment) MAX_EXP="${2:?}"; shift ;;
-        --max-usd-per-month) MAX_MONTH="${2:?}"; shift ;;
         -h | --help) usage; exit 0 ;;
         *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
@@ -64,9 +49,6 @@ run() { if ((DRY)); then printf '+ %s\n' "$*"; else "$@"; fi; }
 if ! [[ "$ADMIN_PORT" =~ ^[0-9]+$ ]] || ((ADMIN_PORT < 1024 || ADMIN_PORT > 65535)); then
     die "--admin-port: 1024-65535"
 fi
-for v in "$MAX_WORKERS" "$MAX_PRICE" "$MAX_HOURS" "$MAX_EXP" "$MAX_MONTH"; do
-    [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "ceilings are numbers, not '$v'"
-done
 
 # --- the machine ---------------------------------------------------------------------
 say "Checking the machine"
@@ -129,11 +111,6 @@ settings=(
     "FISHBOWL_ADMIN_PORT=$ADMIN_PORT"
     "FISHBOWL_LOCAL_AGENTS=0"
     "FISHBOWL_CONTROL_IP=$CONTROL_IP"
-    "FISHBOWL_FLEET_MAX_WORKERS=$MAX_WORKERS"
-    "FISHBOWL_FLEET_MAX_PRICE_HOURLY=$MAX_PRICE"
-    "FISHBOWL_FLEET_MAX_HOURS=$MAX_HOURS"
-    "FISHBOWL_FLEET_MAX_USD_PER_EXPERIMENT=$MAX_EXP"
-    "FISHBOWL_FLEET_MAX_USD_PER_MONTH=$MAX_MONTH"
 )
 if ((DRY)); then
     printf '+ in %s/.env:\n' "$lab"

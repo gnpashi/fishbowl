@@ -1,4 +1,4 @@
-"""The fleet service with a fake provider: lifecycle, limits under ceilings, reaper, cost."""
+"""The fleet service with a fake provider: lifecycle, limits, reaper, cost."""
 
 import json
 
@@ -25,11 +25,10 @@ def setup(db_file, tmp_path):
     clock = Clock()
     fleet = Fleet(state_dir=tmp_path / "fleet", docker_certs_dir=tmp_path / "docker-certs",
                   uplink_certs_dir=tmp_path / "uplink-certs", control_ip="198.51.100.7",
-                  db_path=db_file, provider_factory=lambda token: provider, clock=clock,
-                  ceilings={"max_workers": 2, "max_price_hourly": 0.3, "max_hours": 4,
-                            "max_usd_per_experiment": 3, "max_usd_per_month": 10})  # fmt: skip
+                  db_path=db_file, provider_factory=lambda token: provider, clock=clock)  # fmt: skip
     fleet.set_token(TOKEN)
-    fleet.set_limits({"default_size": "s-2vcpu-4gb", "max_workers": 1})
+    fleet.set_limits({"default_size": "s-2vcpu-4gb", "max_workers": 1, "max_price_hourly": 0.3,
+                      "max_hours": 4, "max_usd_per_month": 10})  # fmt: skip
     return fleet, provider, clock
 
 
@@ -95,18 +94,18 @@ def test_the_most_workers_at_once(setup):
     assert len(provider.created) == 1
 
 
-def test_limits_cannot_pass_their_ceilings(setup, db_file):
+def test_limits_are_set_in_the_ui_only(setup, db_file):
+    """No install-time ceilings (the user's decision, Nov 19, 2026): any non-negative
+    value is taken, and recorded."""
     fleet, _, _ = setup
-    with pytest.raises(FleetError, match="ceiling"):
-        fleet.set_limits({"max_workers": 3})
-    with pytest.raises(FleetError, match="ceiling"):
-        fleet.set_limits({"max_usd_per_month": 100})
-    limits = fleet.set_limits({"max_workers": 2, "max_hours": 2})
-    assert limits.max_workers == 2 and limits.max_hours == 2
-    assert _events(db_file, "fleet.limits_changed")[-1].payload["limits"]["max_workers"] == 2
-    # A ceiling lowered at install wins over a limit stored before.
-    fleet.ceilings["max_workers"] = 1
-    assert fleet.limits().max_workers == 1
+    limits = fleet.set_limits({"max_workers": 30, "max_usd_per_month": 1000, "max_hours": 2})
+    assert limits.max_workers == 30 and limits.max_usd_per_month == 1000
+    assert fleet.limits().max_workers == 30  # stored, not cut down
+    assert _events(db_file, "fleet.limits_changed")[-1].payload["limits"]["max_workers"] == 30
+    with pytest.raises(FleetError, match="negative"):
+        fleet.set_limits({"max_workers": -1})
+    with pytest.raises(FleetError, match="unknown limit"):
+        fleet.set_limits({"max_gpus": 1})
 
 
 def test_sizes_over_the_price_limit_are_refused(setup):
@@ -198,8 +197,8 @@ def test_the_admin_client_and_the_api_agree(setup):
     assert w["state"] == "booting"
     with pytest.raises(FleetBusy):
         client.request(run_id="run-2", experiment_id="exp-1")
-    with pytest.raises(FleetError, match="ceiling"):
-        client.set_limits({"max_workers": 9})
+    with pytest.raises(FleetError, match="negative"):
+        client.set_limits({"max_workers": -1})
     fleet.tick()
     assert client.get(w["id"])["state"] == "preparing"
     assert set(client.relay_files(w["id"])) == {"ca.pem", "server-cert.pem", "server-key.pem"}

@@ -95,12 +95,6 @@ services:
     environment:
       # The control server's public address: workers accept connections from it only.
       FISHBOWL_CONTROL_IP: "${FISHBOWL_CONTROL_IP:-}"
-      # Ceilings, set at install: the UI can set limits up to these, never above.
-      FISHBOWL_FLEET_MAX_WORKERS: "${FISHBOWL_FLEET_MAX_WORKERS:-2}"
-      FISHBOWL_FLEET_MAX_PRICE_HOURLY: "${FISHBOWL_FLEET_MAX_PRICE_HOURLY:-0.5}"
-      FISHBOWL_FLEET_MAX_HOURS: "${FISHBOWL_FLEET_MAX_HOURS:-12}"
-      FISHBOWL_FLEET_MAX_USD_PER_EXPERIMENT: "${FISHBOWL_FLEET_MAX_USD_PER_EXPERIMENT:-5}"
-      FISHBOWL_FLEET_MAX_USD_PER_MONTH: "${FISHBOWL_FLEET_MAX_USD_PER_MONTH:-30}"
     mem_limit: 128m
     oom_score_adj: -500
     healthcheck:

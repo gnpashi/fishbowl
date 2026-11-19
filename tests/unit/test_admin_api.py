@@ -1,4 +1,4 @@
-def test_the_ui_is_always_revalidated_so_a_deploy_is_seen():
+def test_the_ui_is_always_revalidated_so_a_deploy_is_seen(db_file):
     from fastapi.testclient import TestClient
 
     from lab.admin.app import app
@@ -9,7 +9,7 @@ def test_the_ui_is_always_revalidated_so_a_deploy_is_seen():
             assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
 
 
-def test_health_says_which_commit_is_deployed(monkeypatch):
+def test_health_says_which_commit_is_deployed(db_file, monkeypatch):
     from fastapi.testclient import TestClient
 
     from lab.admin.app import app

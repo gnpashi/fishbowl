@@ -4,6 +4,7 @@ import { usd } from "../lib/format.js";
 
 const ICONS = {
   download: "M8 1.5v8.5M4.5 6.5 8 10l3.5-3.5M2 12.5v1.5h12v-1.5",
+  upload: "M8 10V1.5M4.5 5 8 1.5 11.5 5M2 12.5v1.5h12v-1.5",
   trash: "M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 6.5v5M9.5 6.5v5",
   plus: "M8 3v10M3 8h10",
   chevron: "M6 3.5 10.5 8 6 12.5",

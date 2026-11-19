@@ -409,6 +409,12 @@ try {
   check(await page.inputValue("#g0-count") === "3" && await page.inputValue("#f-name") === "yaml round trip",
         "YAML: an edit opens back in the form");
   await page.click("#mode-yaml");
+  // A YAML file from this computer: into the editor, checked at once
+  await page.setInputFiles("#design-upload", { name: "mine.yaml", mimeType: "application/yaml",
+    buffer: Buffer.from("name: from a file\nduration: 2m\nbudget_usd: 0.05\ngroups:\n  - count: 2\n    model: mock-model\n    goal: say hi\n") });
+  await page.waitForFunction(() => document.querySelector("#design-yaml").value.includes("from a file"));
+  await page.waitForSelector("#design-errors .eval-ok");
+  check((await page.textContent("#design-errors")).includes("Valid: 2 agents"), "YAML: an uploaded file is loaded and checked");
   await page.fill("#design-yaml", "name: broken\nduration: soon\ngroups: []\nspeed: 9\n");
   await page.click("#design-check");
   await page.waitForSelector("#design-errors ul li");

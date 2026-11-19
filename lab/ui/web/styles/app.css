@@ -441,3 +441,5 @@ textarea.yaml { font-family: var(--mono); font-size: 13px; min-height: 460px; li
 .clip-text { max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a .mono { color: inherit; }
 input[type="radio"] { min-height: 0; width: 15px; height: 15px; padding: 0; accent-color: var(--accent); }
+textarea.yaml.dragging { border-color: var(--accent); background: var(--accent-soft); }
+label.button { cursor: pointer; }

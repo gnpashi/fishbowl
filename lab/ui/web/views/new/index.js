@@ -358,6 +358,15 @@ function YamlPanel({ text, setText, onForm }) {
     return r;
   };
   useEffect(() => { if (text) check(); }, []);
+  const [dragging, setDragging] = useState(false);
+  // A YAML file from this computer, read here in the browser: into the editor, then checked
+  // by the Admin API like anything typed (the server's limit is 200 kB).
+  const upload = (file) => {
+    if (!file) return;
+    if (file.size > 200_000) { setResult({ errors: [`${file.name} is ${Math.round(file.size / 1000)} kB; a design is at most 200 kB`] }); return; }
+    file.text().then((content) => { setText(content); check(content); toast(`Loaded ${file.name}`); },
+      (err) => setResult({ errors: [`Cannot read ${file.name}: ${err.message}`] }));
+  };
   const download = () => {
     const url = URL.createObjectURL(new Blob([text], { type: "application/yaml" }));
     const a = document.createElement("a");
@@ -369,8 +378,8 @@ function YamlPanel({ text, setText, onForm }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return html`<div class="yaml-panel new-run stack">
-    <p class="muted">The experiment as YAML: every setting in one document you can save, share and edit. Start from an example or
-      from the form (Show as YAML).</p>
+    <p class="muted">The experiment as YAML: every setting in one document you can save, share and edit. Start from an example,
+      from the form (Show as YAML), or a file of yours (Upload, or drop it on the editor).</p>
     <div class="filters">
       <select id="design-example" ref=${exampleRef} aria-label="Load an example" value=""
         onChange=${(e) => { const v = e.currentTarget.value; if (v) { setText(v); check(v); } e.currentTarget.value = ""; }}>
@@ -379,6 +388,10 @@ function YamlPanel({ text, setText, onForm }) {
       </select>
       <button type="button" id="design-check" onClick=${() => check()}>Check</button>
       <button type="button" id="design-to-form" onClick=${async () => { const r = await check(); if (r.ok) onForm(r.design); }}>Open in form</button>
+      <label class="button" for="design-upload" title="Open a .yaml file from this computer">
+        <${Icon} name="upload" /> Upload</label>
+      <input type="file" id="design-upload" class="sr-only" accept=".yaml,.yml,text/yaml,application/yaml"
+        onChange=${(e) => { upload(e.currentTarget.files[0]); e.currentTarget.value = ""; }} />
       <button type="button" onClick=${download}><${Icon} name="download" /> Download</button>
       <button type="button" class="primary" id="design-start" onClick=${async () => {
         const r = await check();
@@ -386,7 +399,10 @@ function YamlPanel({ text, setText, onForm }) {
         try { await startDesign({ yaml: text }); } catch (err) { setResult({ errors: [err.message] }); }
       }}><${Icon} name="play" size=${12} /> Start</button>
     </div>
-    <textarea id="design-yaml" class="yaml" spellcheck="false" value=${text} onInput=${(e) => setText(e.currentTarget.value)}
+    <textarea id="design-yaml" class=${`yaml${dragging ? " dragging" : ""}`} spellcheck="false" value=${text}
+      onInput=${(e) => setText(e.currentTarget.value)}
+      onDragOver=${(e) => { e.preventDefault(); setDragging(true); }} onDragLeave=${() => setDragging(false)}
+      onDrop=${(e) => { e.preventDefault(); setDragging(false); upload(e.dataTransfer.files[0]); }}
       placeholder=${"name: my experiment\nduration: 10m\nbudget_usd: 0.3\ngroups:\n  - count: 1\n    goal: ..."}></textarea>
     <div id="design-errors">${result ? (result.ok ? html`<div class="eval-ok">${result.ok}</div>`
       : html`<ul class="error">${result.errors.map((e) => html`<li>${e}</li>`)}</ul>`) : null}</div>

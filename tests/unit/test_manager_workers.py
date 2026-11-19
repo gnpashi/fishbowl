@@ -208,3 +208,42 @@ def test_the_admin_api_passes_worker_calls_to_the_fleet(lab):
             == "deleting"
         )
         assert client.put("/api/fleet/token", json={"token": "short"}, headers=h).status_code == 422
+
+
+def _running_on_a_worker(lab):
+    manager, fleet, _, _, _, exp = lab
+    run = manager.create_run(exp["id"])
+    manager.tick()
+    fleet.tick()
+    worker_id = manager.get_run(run["id"])["worker"]["id"]
+    assert _until(lambda: manager.get_run(run["id"])["state"] == "running", manager.tick)
+    return run, worker_id
+
+
+def test_a_killed_run_deletes_its_worker_at_once(lab):
+    manager, fleet, provider, router, _, _ = lab
+    run, worker_id = _running_on_a_worker(lab)
+    manager.stop(run["id"], "operator_kill", kill=True)
+    assert fleet.get(worker_id)["state"] in ("deleting", "destroyed")  # no tick needed
+    assert worker_id not in router.hosts
+    fleet.tick()
+    assert not provider.machines
+
+
+def test_a_stopped_run_deletes_its_worker_instead_of_keeping_it_idle(lab):
+    manager, fleet, provider, _, _, _ = lab
+    run, worker_id = _running_on_a_worker(lab)
+    manager.stop(run["id"])
+    manager.tick()
+    assert fleet.get(worker_id)["state"] in ("deleting", "destroyed")
+    fleet.tick()
+    assert not provider.machines
+
+
+def test_a_run_that_ends_by_itself_keeps_its_worker_idle_for_the_next(lab):
+    manager, fleet, _, router, _, _ = lab
+    run, worker_id = _running_on_a_worker(lab)
+    router.exit(run["id"], "a", 0)
+    manager.tick()
+    manager.tick()
+    assert fleet.get(worker_id)["state"] == "idle"

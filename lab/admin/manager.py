@@ -59,6 +59,8 @@ BUDGET_STOP_FRACTION = 0.01  # stop a run when less than 1% of its budget is lef
 
 CHANNEL_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 WORKER_SIZE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+# Runs ended by hand: their worker is deleted (after the evaluation, if any), not kept idle.
+OPERATOR_ENDS = ("operator_stop", "operator_kill", "cancelled", "kill_switch")
 WORKER_BOOT_WAIT_S = 900  # a worker's Docker must answer within this after it boots
 
 TRANSITIONS = {
@@ -905,7 +907,26 @@ class Manager:
                 return self.get_run(run_id)
             self._require_state(run, {"starting", "running", "paused"}, "stop")
             self._stop_run(run, reason, kill=kill)
+            if kill:  # killed: its machine goes now (stopped: once evaluated; see below)
+                self._delete_worker_of(run_id, reason)
         return self.get_run(run_id)
+
+    def _delete_worker_of(self, run_id: str, reason: str) -> None:
+        if self.fleet is None:
+            return
+        worker_id = self._run_row(run_id)["worker_id"]
+        if not worker_id:
+            return
+        try:
+            worker = self.fleet.get(worker_id)
+            if worker["run_id"] == run_id and worker["state"] not in ("deleting", "destroyed"):
+                self.fleet.delete(worker_id, reason)
+            if hasattr(self.runner, "detach"):
+                self.runner.detach(worker_id)
+        except Exception:
+            logger.exception("deleting worker %s of %s failed", worker_id, run_id)
+            return
+        self._released.add(run_id)
 
     def kill_all(self) -> list[str]:
         """Emergency stop: kill every active run now."""
@@ -1229,7 +1250,7 @@ class Manager:
         conn = self._db()
         try:
             rows = conn.execute(
-                "SELECT id, worker_id FROM runs WHERE worker_id IS NOT NULL"
+                "SELECT id, worker_id, end_reason FROM runs WHERE worker_id IS NOT NULL"
                 " AND state IN ('finished', 'failed')"
             ).fetchall()
         finally:
@@ -1239,6 +1260,9 @@ class Manager:
             if run_id in self._released or run_id in self._evaluating:
                 continue
             if self._awaits_evaluation(run_id):
+                continue
+            if row["end_reason"] in OPERATOR_ENDS:  # stopped by hand: no idle wait for it
+                self._delete_worker_of(run_id, row["end_reason"])
                 continue
             try:
                 worker = self.fleet.get(worker_id)

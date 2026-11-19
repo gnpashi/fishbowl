@@ -70,9 +70,13 @@ class Relay:
             asyncio.Queue()
         )
         self.handed = 0
+        self.uplinked = False
 
     async def on_uplink(self, reader, writer) -> None:
         """A connection from the control server: idle until an agent needs it."""
+        if not self.uplinked:  # the lab waits for this line before it checks the worker
+            self.uplinked = True
+            print("relay: uplink connected", flush=True)
         await self.idle.put((reader, writer))
 
     async def pinger(self) -> None:

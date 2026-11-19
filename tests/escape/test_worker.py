@@ -10,6 +10,7 @@
 
 import asyncio
 import contextlib
+import os
 import ssl
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +31,7 @@ from lab.runner.hosts import (  # noqa: E402
     connect_worker,
     push_images,
     start_relay,
+    wait_for_uplink,
 )
 from lab.store import connect, migrate  # noqa: E402
 
@@ -126,6 +128,7 @@ def worker(tmp_path_factory):
     host.runner.require_disk_quota = host.runner.disk_quota_problem() is None
     push_images(local, host.client, [AGENT_IMAGE])
     start_relay(host.client, AGENT_IMAGE, keys.relay_files(), uplink_port=UPLINK_PORT)
+    wait_for_uplink(host.client, timeout=30)  # as the lab does before checking a worker
     yield {"host": host, "local": local, "db": db, "base": base, "keys": keys}
     uplink.stop()
     gateway.shutdown()
@@ -190,3 +193,44 @@ def test_the_router_sends_a_placed_run_to_its_worker(worker, tmp_path):
     finally:
         router.kill("route-w", "a")
     assert router.status("route-w", "a") is None
+
+
+WORKER_INPUT_RULES = """
+table inet fbtest_worker_input {
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        ct state established,related accept
+        iifname "br-*" counter drop
+        iifname "docker0" counter drop
+    }
+}
+"""
+
+
+def test_escape_checks_behind_a_workers_firewall(worker, tmp_path):
+    """A worker's firewall keeps every container off the machine, even a normal one, so
+    the usual control (a normal container reaches the VM's service) cannot hold; the
+    first real worker failed its checks on that. The control is then that the service
+    answers on every address from the machine itself."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("nft") or os.geteuid() != 0:
+        pytest.skip("needs root and nft to add the worker's input rules here")
+    rules = tmp_path / "rules.nft"
+    rules.write_text(WORKER_INPUT_RULES)
+    subprocess.run(["nft", "-f", str(rules)], check=True)
+    try:
+        host = worker["host"]
+        checks = run_escape_checks(
+            host.client, host.runner, image=AGENT_IMAGE,
+            gateway_url="http://gateway:8080/health", expect_gateway_status=200,
+            require_disk_quota=False, extra_host_ports=(2376, UPLINK_PORT),
+            relay_uplink_port=UPLINK_PORT,
+        )  # fmt: skip
+    finally:
+        subprocess.run(["nft", "delete", "table", "inet", "fbtest_worker_input"], check=False)
+    failed = [f"{c.name}: {c.detail}" for c in checks if c.passed is False]
+    assert not failed, failed
+    names = [c.name for c in checks]
+    assert any(n.startswith("control: the VM service answers on every address") for n in names)

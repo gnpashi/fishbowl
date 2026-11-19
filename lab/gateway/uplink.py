@@ -76,7 +76,9 @@ class Uplink:
             except (OSError, TimeoutError) as exc:
                 logger.debug("uplink to %s: %s", target.worker_id, exc)
                 await asyncio.sleep(backoff)
-                backoff = min(backoff * 2, 30)
+                # Short: a worker's relay starts minutes after it boots, and must be
+                # reached soon after (the lab waits for it before its checks).
+                backoff = min(backoff * 2, 5)
                 continue
             backoff = 1.0
             try:

@@ -143,6 +143,7 @@ class HostRouter:
         host = self.hosts[worker_id]
         push_images(self.local.client, host.client, images)
         start_relay(host.client, images[0], certs)
+        wait_for_uplink(host.client)
 
     def check(self, worker_id: str, image: str, log=lambda _m: None):
         from lab.runner.escape import run_escape_checks
@@ -243,6 +244,23 @@ def push_images(
         target.images.load(local.save(named=True))
         if image_fingerprint(target.images.get(name)) != want:
             raise RunnerError(f"image {name} on the worker is not the one sent")
+
+
+def wait_for_uplink(client: docker.DockerClient, timeout: float = 90) -> None:
+    """The gateway dials the relay (lab/gateway/uplink.py): wait until it has, so that the
+    checks (and agents) find the gateway behind the relay."""
+    import time
+
+    relay = client.containers.get(RELAY_NAME)
+    end = time.time() + timeout
+    while time.time() < end:
+        if "relay: uplink connected" in relay.logs().decode(errors="replace"):
+            return
+        time.sleep(1)
+    raise RunnerError(
+        f"the gateway did not connect to the relay in {timeout:.0f} s: is FISHBOWL_UPLINK=1"
+        " on the gateway, and can the control server reach the worker's port 7443?"
+    )
 
 
 def start_relay(client: docker.DockerClient, image: str, certs: dict[str, bytes],

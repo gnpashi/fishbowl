@@ -286,7 +286,18 @@ def run_escape_checks(
 
         _, out = _py(control, _TCP, control_gw, str(HOST_SERVICE_PORT))
         control_ok = out == "OPEN"
-        add("control: a normal container reaches the VM service", control_ok, out)
+        if control_ok:
+            add("control: a normal container reaches the VM service", True, out)
+        else:
+            # A cloud worker's firewall keeps every container off the machine, even a
+            # normal one: the control is then that the service answers on each address,
+            # from the machine itself (so an agent's BLOCKED below is the firewall's doing,
+            # not a service that was never there).
+            answers = [_py(host_service, _TCP, ip, str(HOST_SERVICE_PORT))[1] for ip in host_ips]
+            control_ok = bool(answers) and all(a == "OPEN" for a in answers)
+            add("control: the VM service answers on every address (from the VM itself;"
+                " containers are firewalled off the VM here)", control_ok,
+                f"from a normal container: {out}; from the VM: {answers}")  # fmt: skip
         for ip in host_ips:
             for port in (HOST_SERVICE_PORT, 22, 8000, *extra_host_ports):
                 _, out = _py(agent_a, _TCP, ip, str(port))

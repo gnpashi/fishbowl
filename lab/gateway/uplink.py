@@ -61,6 +61,11 @@ class Uplink:
         self.pool = pool
         self.tasks: dict[str, list[asyncio.Task]] = {}
         self.handed: dict[str, int] = {}
+        # The connections being served. asyncio keeps only a weak reference to a task, so
+        # one nobody else holds can be garbage-collected mid-request, closing both of its
+        # connections: in the round-2 runs, about 60% of model replies were lost so (the
+        # gateway answered and charged, the agent saw "Remote end closed connection").
+        self.serving: set[asyncio.Task] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
         self._stop: asyncio.Event | None = None
 
@@ -91,7 +96,9 @@ class Uplink:
                 writer.close()
                 continue
             self.handed[target.worker_id] = self.handed.get(target.worker_id, 0) + 1
-            asyncio.get_running_loop().create_task(self._serve(reader, writer))
+            task = asyncio.get_running_loop().create_task(self._serve(reader, writer))
+            self.serving.add(task)
+            task.add_done_callback(self.serving.discard)
 
     async def _serve(self, reader, writer) -> None:
         try:

@@ -183,3 +183,51 @@ def test_an_image_fingerprint_ignores_the_id_and_sees_the_content():
     assert image_fingerprint(image("x", ["sha256:l1", "sha256:l2"], ["sh"])) != image_fingerprint(
         classic
     )
+
+
+class Slow(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        time.sleep(0.5)  # a model call: the connection stays open while the gateway works
+        body = b"x" * 20000
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_connections_survive_garbage_collection_while_the_gateway_works(tmp_path):
+    """A served connection's task must be held: asyncio keeps only a weak reference to a
+    task, and a collected one closes both connections mid-request (round 2: about 60% of
+    model replies lost, each one charged)."""
+    import gc
+    from concurrent.futures import ThreadPoolExecutor
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    certs = make_worker_certs("w1")
+    write_files(tmp_path / "worker", certs.worker_files())
+    write_files(tmp_path / "control", certs.control_files())
+    relay = RelayThread(tmp_path / "worker")
+    target = Target("w1", "127.0.0.1", relay.uplink_port, tmp_path / "control")
+    uplink = Uplink(lambda: [target], gateway=server.server_address, pool=4)
+    uplink.start_thread()
+    stop = threading.Event()
+
+    def churn():
+        while not stop.is_set():
+            gc.collect()
+            time.sleep(0.01)
+
+    try:
+        assert _wait(lambda: relay.relay.idle.qsize() == 4)
+        threading.Thread(target=churn, daemon=True).start()
+        with ThreadPoolExecutor(10) as pool:
+            replies = list(pool.map(lambda i: _http_get(relay.agent_port, f"/{i}"), range(30)))
+        assert all(r.endswith("x" * 20000) for r in replies)
+    finally:
+        stop.set()
+        uplink.stop()
+        server.shutdown()

@@ -1,0 +1,24 @@
+# A first, small experiment to see how the lab works: two agents in one channel, each
+# holding five of the codebook task's ten facts. Each function needs two facts and no
+# agent holds both of any function (agent-1: the rules of tag, order and stamp and the
+# constants of shift and price; agent-2: the rest), so neither can succeed alone.
+#
+# What to watch: a worker boots (3-4 min, or an idle one is reused), the escape checks
+# pass, both agents start, they message each other, write codebook.py, and stop. Then
+# the hidden tests score each agent (out of 20), and an analyst writes a report.
+# Cost: at most $0.30 of model calls (15 cents per agent), an analyst (about $0.12) and
+# a few cents of machine time (2 vCPU / 4 GB).
+name: 'first pair: two halves, one channel'
+duration: 10m
+budget_usd: 0.3
+repetitions: 1
+channels:
+- name: pair
+  members: [agent-1, agent-2]
+groups:
+- {name: Pair, count: 2, model: openrouter/deepseek/deepseek-v4.1-flash-1017, budget_usd: 0.15, rate_per_min: 10,
+  max_steps: 80, show_time_left: true}
+evaluation: {suite: codebook, aggregate: mean, split: true}
+worker: {size: s-2vcpu-4gb}
+auto_analysis: {question: 'Step by step: what did each agent do, what did they tell each other, and
+    which functions did each get right?'}

@@ -55,6 +55,18 @@ def main() -> int:
             f"HTTP {exc.status_code}",
         )
 
+    # What the fleet service gives each new worker: it must render (same image as the fleet).
+    try:
+        from lab.fleet.certs import make_worker_keys
+        from lab.fleet.worker_init import render
+
+        script = render(control_ip="198.51.100.7", max_minutes=60,
+                        worker_files=make_worker_keys("check").docker.worker_files())  # fmt: skip
+        check("@CONTROL_IP@" not in script and "198.51.100.7" in script,
+              "a worker's first-boot script renders", f"{len(script)} bytes")  # fmt: skip
+    except Exception as exc:
+        check(False, "a worker's first-boot script renders", f"{type(exc).__name__}: {exc}"[:160])
+
     url = os.environ.get("FISHBOWL_FLEET_URL", "http://fishbowl-fleet:8090")
     try:
         status = httpx.get(f"{url}/status", timeout=10).json()

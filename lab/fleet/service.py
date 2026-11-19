@@ -426,6 +426,11 @@ class Fleet:
             except (ProviderError, ValueError) as exc:
                 self._fail(worker_id, f"create failed: {exc}")
                 raise FleetError(f"the provider refused: {exc}", 502) from exc
+            except Exception as exc:  # a fault of ours: say what it was, leave nothing hanging
+                logger.exception("requesting worker %s failed", worker_id)
+                self._fail(worker_id, f"create failed: {type(exc).__name__}: {exc}")
+                raise FleetError(f"could not create the worker: {type(exc).__name__}: {exc}",
+                                 500) from exc  # fmt: skip
             self._set(worker_id, state="booting", provider_id=machine.provider_id)
             return self.describe(self.get(worker_id))
 
@@ -539,6 +544,9 @@ class Fleet:
             return
         if state == "failed":
             self.delete(wid, "failed")
+            return
+        if state == "requested" and now - _ts(row["created_at"]) > 600:  # never got created
+            self._fail(wid, "stuck as requested: never created at the provider")
             return
         if state == "idle":
             idle_s = now - (_ts(row["released_at"]) or now)

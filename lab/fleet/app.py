@@ -60,6 +60,13 @@ app = FastAPI(title="Fishbowl fleet", lifespan=lifespan, docs_url=None, redoc_ur
               openapi_url=None)  # fmt: skip
 
 
+@app.exception_handler(Exception)
+async def unexpected(_request: Request, exc: Exception):  # the admin shows this: say what
+    logger.exception("fleet request failed")
+    return JSONResponse({"detail": f"fleet service error: {type(exc).__name__}: {exc}"[:500]},
+                        status_code=500)  # fmt: skip
+
+
 @app.exception_handler(FleetError)
 async def fleet_error(_request: Request, exc: FleetError):
     return JSONResponse({"detail": str(exc), "busy": isinstance(exc, FleetBusy)},

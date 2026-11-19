@@ -18,6 +18,8 @@ COPY providers.yaml ./providers.yaml
 COPY eval_suites ./eval_suites
 # Example experiment designs (YAML), offered in New run.
 COPY designs ./designs
+# A cloud worker's first-boot script: the fleet service fills it in (lab/fleet/worker_init.py).
+COPY infra/worker-init.sh ./infra/worker-init.sh
 RUN uv sync --frozen --no-dev
 
 # /fleet and /worker-certs: the fleet service's volumes (owned by the lab user when first made)

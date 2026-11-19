@@ -214,3 +214,52 @@ def test_a_run_longer_than_a_workers_lifetime_is_refused_not_cut_short(setup):
     with pytest.raises(FleetError, match="over the limit of 4 h"):
         fleet.request(run_id="run-1", experiment_id="exp-1", hours=24.75)
     assert not provider.created
+
+
+def test_an_unexpected_fault_fails_the_worker_and_says_what_it_was(setup, monkeypatch):
+    """The first real run: the boot script was not in the image (FileNotFoundError), the
+    admin only saw 'Internal Server Error' and the worker row stayed 'requested'."""
+    from lab.fleet import service
+
+    fleet, provider, _ = setup
+
+    def missing(**kw):
+        raise FileNotFoundError("/app/infra/worker-init.sh")
+
+    monkeypatch.setattr(service, "render", missing)
+    with pytest.raises(FleetError, match="FileNotFoundError: /app/infra/worker-init.sh"):
+        fleet.request(run_id="run-1", experiment_id="exp-1")
+    row = fleet.list_workers()[0]
+    assert row["state"] == "failed" and "FileNotFoundError" in row["detail"]
+    assert not provider.created
+
+
+def test_a_worker_stuck_as_requested_is_failed_then_cleaned_up(setup, db_file):
+    fleet, _, clock = setup
+    conn = connect(db_file)
+    conn.execute(
+        "INSERT INTO workers (id, provider, size, region, state, created_at, deadline)"
+        " VALUES ('wkr-stuck', 'fake', 's-2vcpu-4gb', 'fra1', 'requested', ?, ?)",
+        ("2027-01-15T08:00:00+00:00", int(clock()) + 99999),
+    )
+    conn.commit()
+    conn.close()
+    clock.t = 1_800_000_000.0 + 700
+    import datetime as dt
+
+    conn = connect(db_file)
+    conn.execute("UPDATE workers SET created_at = ? WHERE id = 'wkr-stuck'",
+                 (dt.datetime.fromtimestamp(1_800_000_000, dt.UTC).isoformat(),))  # fmt: skip
+    conn.commit()
+    conn.close()
+    fleet.tick()
+    assert fleet.get("wkr-stuck")["state"] == "failed"
+    fleet.tick()
+    assert fleet.get("wkr-stuck")["state"] == "destroyed"
+
+
+def test_the_lab_image_holds_the_workers_boot_script():
+    from pathlib import Path
+
+    dockerfile = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text()
+    assert "COPY infra/worker-init.sh ./infra/worker-init.sh" in dockerfile

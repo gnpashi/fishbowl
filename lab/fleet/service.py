@@ -340,17 +340,31 @@ class Fleet:
             if not self.control_ip:
                 raise FleetError("FISHBOWL_CONTROL_IP is not set on the control server", 409)
             if len(self._live_rows()) >= limits.max_workers:
-                # At the limit, an idle worker of another size beats waiting for it to be
-                # deleted and a new one to boot (an analysis queued after a big run did).
+                # At the limit, an idle worker beats waiting for it to be deleted and a new
+                # one to boot (an analysis queued after a big run did): taken if it is at
+                # least as big as the size asked for; a smaller one is deleted now, to make
+                # room for the right size.
+                catalog = {s["slug"]: s for s in self.sizes()}
+                want = catalog.get(size)
+
+                def fits(row) -> bool:
+                    have = catalog.get(row["size"])
+                    return bool(want and have and have["vcpus"] >= want["vcpus"]
+                                and have["memory_mb"] >= want["memory_mb"])  # fmt: skip
+
                 idle = [r for r in self._live_rows() if r["state"] == "idle"]
-                if idle:
-                    row = idle[0]
+                bigger = [r for r in idle if fits(r)]
+                if bigger:
+                    row = min(bigger, key=lambda r: r["price_hourly"])  # the cheapest that fits
                     self._set(row["id"], state="busy", run_id=run_id, experiment_id=experiment_id,
                               released_at=None)  # fmt: skip
                     reuse = {"run_id": run_id, "asked_size": size, "size": row["size"]}
                     self._event(row["id"], "worker.reused", reuse)
                     return self.describe(self.get(row["id"]))
-                raise FleetBusy(f"the most workers at once ({limits.max_workers}) are in use")
+                for row in idle:  # too small for this run: make room for the right one
+                    self.delete(row["id"], f"too small for {run_id} ({size})")
+                if len(self._live_rows()) >= limits.max_workers:
+                    raise FleetBusy(f"the most workers at once ({limits.max_workers}) are in use")
             sizes = {s["slug"]: s for s in self.sizes()}
             if size not in sizes:
                 raise FleetError(f"unknown size {size!r}", 422)

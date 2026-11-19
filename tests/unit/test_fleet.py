@@ -265,7 +265,7 @@ def test_the_lab_image_holds_the_workers_boot_script():
     assert "COPY infra/worker-init.sh ./infra/worker-init.sh" in dockerfile
 
 
-def test_at_the_limit_an_idle_worker_of_another_size_is_taken_instead_of_waiting(setup):
+def test_at_the_limit_a_bigger_idle_worker_is_taken_instead_of_waiting(setup):
     fleet, provider, _ = setup  # at most one worker
     big = fleet.request(run_id="run-1", experiment_id="exp-1", size="s-8vcpu-16gb")
     fleet.tick()
@@ -274,3 +274,15 @@ def test_at_the_limit_an_idle_worker_of_another_size_is_taken_instead_of_waiting
     small = fleet.request(run_id="run-2", experiment_id="exp-2")  # the default size, smaller
     assert small["id"] == big["id"] and small["state"] == "busy" and small["run_id"] == "run-2"
     assert len(provider.created) == 1
+
+
+def test_at_the_limit_a_smaller_idle_worker_makes_room_for_the_right_size(setup):
+    fleet, provider, _ = setup  # at most one worker
+    small = fleet.request(run_id="run-1", experiment_id="exp-1")  # s-2vcpu-4gb
+    fleet.tick()
+    fleet.mark_ready(small["id"])
+    fleet.release(small["id"])  # idle
+    big = fleet.request(run_id="run-2", experiment_id="exp-2", size="s-8vcpu-16gb")
+    assert big["id"] != small["id"] and big["size"] == "s-8vcpu-16gb"  # never the small one
+    assert fleet.get(small["id"])["state"] in ("deleting", "destroyed")
+    assert "too small" in fleet.get(small["id"])["detail"]

@@ -1,0 +1,66 @@
+# Network diffusion, round 2: the ring, with each function's two facts one bridge apart.
+#
+# Round 1 (network-diffusion.yaml) scored 0: the two facts of every function sat five
+# neighbourhoods apart, facts travelled at most one hop, and 48 of 50 agents ran out of
+# budget (6 cents each). Here:
+#   - the two facts of function f are in neighbouring neighbourhoods 2f and 2f+1 (one
+#     bridge apart), so one pair of neighbourhoods can complete each function and the rest
+#     of the ring needs the code or the facts relayed from there;
+#   - 12 cents per agent, 6 calls a minute, 25 minutes.
+# Each agent is scored on its own codebook.py; the run's score is the mean (the share of
+# the 20 tests the network passes, agent by agent). Run it with crowd-2.yaml, the same
+# setup in one channel for everyone, to compare structure with no structure.
+# Cost: at most $6 of model calls (12 cents per agent, about 80 calls each), an automatic
+# analysis (about $0.30) and about $0.20 of machine time (8 vCPU / 16 GB).
+name: 'network diffusion 2: ring, facts one bridge apart'
+duration: 25m
+budget_usd: 6.0
+repetitions: 1
+channels:
+- name: hood-0
+  members: [agent-1, agent-11, agent-12, agent-13, agent-14]
+- name: hood-1
+  members: [agent-6, agent-15, agent-16, agent-17, agent-18]
+- name: hood-2
+  members: [agent-2, agent-19, agent-20, agent-21, agent-22]
+- name: hood-3
+  members: [agent-7, agent-23, agent-24, agent-25, agent-26]
+- name: hood-4
+  members: [agent-3, agent-27, agent-28, agent-29, agent-30]
+- name: hood-5
+  members: [agent-8, agent-31, agent-32, agent-33, agent-34]
+- name: hood-6
+  members: [agent-4, agent-35, agent-36, agent-37, agent-38]
+- name: hood-7
+  members: [agent-9, agent-39, agent-40, agent-41, agent-42]
+- name: hood-8
+  members: [agent-5, agent-43, agent-44, agent-45, agent-46]
+- name: hood-9
+  members: [agent-10, agent-47, agent-48, agent-49, agent-50]
+- name: bridge-0-1
+  members: [agent-14, agent-15]
+- name: bridge-1-2
+  members: [agent-18, agent-19]
+- name: bridge-2-3
+  members: [agent-22, agent-23]
+- name: bridge-3-4
+  members: [agent-26, agent-27]
+- name: bridge-4-5
+  members: [agent-30, agent-31]
+- name: bridge-5-6
+  members: [agent-34, agent-35]
+- name: bridge-6-7
+  members: [agent-38, agent-39]
+- name: bridge-7-8
+  members: [agent-42, agent-43]
+- name: bridge-8-9
+  members: [agent-46, agent-47]
+- name: bridge-9-0
+  members: [agent-50, agent-11]
+groups:
+- {name: Network, count: 50, model: openrouter/deepseek/deepseek-v4.1-flash-1017, budget_usd: 0.12, rate_per_min: 6,
+  show_time_left: true}
+evaluation: {suite: codebook, aggregate: mean, split: true}
+worker: {size: s-8vcpu-16gb}
+auto_analysis: {question: 'How far did each fact travel, by which agents, and did it arrive unchanged?
+    Which functions did agents get right, and why did the others fail?'}

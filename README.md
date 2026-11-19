@@ -20,7 +20,9 @@ uv run ruff check . && uv run ruff format --check .
 ## Running (inside the lab VM)
 
 ```bash
-docker compose up -d --build
+# admin, gateway and fleet share one image: build it once (`compose up --build` would
+# build it three times in parallel, and the builds collide), then start the services.
+docker build -q -t fishbowl-lab:dev . && docker compose up -d
 curl http://127.0.0.1:8000/health
 ```
 

@@ -36,6 +36,8 @@ git archive --format=tar HEAD | ssh -o BatchMode=yes "$TARGET" \
     "mkdir -p ~/fishbowl && tar -x -C ~/fishbowl && echo $commit > ~/fishbowl/DEPLOYED_COMMIT"
 echo "Copied commit $commit to $TARGET:~/fishbowl"
 
+# Build the lab image once, then start the services: they share it, and `compose up
+# --build` would build it three times in parallel and collide ("already exists").
 # shellcheck disable=SC2029  # $check is meant to expand here, on this machine
 ssh -o BatchMode=yes "$TARGET" "cd ~/fishbowl \
     && umask 077 && touch .env \
@@ -43,7 +45,7 @@ ssh -o BatchMode=yes "$TARGET" "cd ~/fishbowl \
     && { grep -q '^FISHBOWL_GATEWAY_THREADS=' .env || awk '/^MemTotal:/ {mb = int(\$2 / 1024)} END { \
         if (mb >= 10000) print \"FISHBOWL_ADMIN_MEM=768m\\nFISHBOWL_GATEWAY_MEM=768m\\nFISHBOWL_GATEWAY_THREADS=250\"; \
         else if (mb >= 5000) print \"FISHBOWL_ADMIN_MEM=384m\\nFISHBOWL_GATEWAY_MEM=512m\\nFISHBOWL_GATEWAY_THREADS=150\" }' /proc/meminfo >> .env; } \
-    && docker compose up -d --build \
+    && docker build -q -t fishbowl-lab:dev . && docker compose up -d \
     && docker build -q -t fishbowl-agent:dev agent/ && $check"
 echo "Deployed $commit to $TARGET."
 echo "First time on this VPS: run 'sudo ./infra/vps-check.sh' there (as root, from ~$(printf '%s' "${TARGET%%@*}")/fishbowl) to prove the firewall on real traffic."

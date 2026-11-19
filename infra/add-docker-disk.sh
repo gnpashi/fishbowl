@@ -4,7 +4,7 @@
 #
 # Usage: sudo ./add-docker-disk.sh
 # Inside the VM this discards Docker's current data (images, containers, the lab
-# DB volume). Rebuild afterwards with `docker compose up -d --build`; .env stays.
+# DB volume). Rebuild afterwards with ./deploy.sh; .env stays.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -52,5 +52,5 @@ sudo -u "$user" ssh "$VM_USER@$VM_IP" "sudo bash /tmp/vm-docker-disk.sh"
 
 cat <<DONE
 
-Done. Inside the VM, rebuild the lab: cd ~/fishbowl && docker compose up -d --build
+Done. Inside the VM, rebuild the lab: cd ~/fishbowl && docker build -q -t fishbowl-lab:dev . && docker compose up -d
 DONE

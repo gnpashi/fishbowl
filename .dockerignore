@@ -7,6 +7,8 @@ __pycache__
 .ruff_cache
 data
 infra
+# ... except a cloud worker's first-boot script: the fleet service fills it in
+!infra/worker-init.sh
 docs
 tests
 *.md

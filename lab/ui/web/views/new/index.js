@@ -363,8 +363,13 @@ function YamlPanel({ text, setText, onForm }) {
   const examples = useApi("/api/designs/examples", { maxAge: 60000 });
   const [result, setResult] = useState(null);  // {ok, text} | {errors}
   const exampleRef = useRef(null);
+  // Only the latest check may show: an earlier one answered late (the check of the text
+  // the panel opened with, say) must not overwrite the check of what is there now.
+  const latest = useRef(0);
   const check = async (yaml = text) => {
+    const n = ++latest.current;
     const r = await post("/api/designs/check", { yaml });
+    if (n !== latest.current) return r;
     if (r.ok) {
       const n = r.design.groups.reduce((k, g) => k + g.count, 0);
       setResult({ ok: `Valid: ${plural(n, "agent")}, ${fmtDuration(r.design.duration_s)}, $${r.design.budget_usd}, ${plural(r.design.repetitions, "run")}.` });

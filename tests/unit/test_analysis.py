@@ -365,3 +365,24 @@ def test_an_automatic_analysis_that_cannot_start_says_why(db_file, tmp_path, mon
     with pytest.raises(ManagerError):
         manager.create_experiment("e2", [{"agent_id": "a1", "spec_id": spec}], 60, 1.0,
                                   auto_analysis={"budget_usd": 50})  # fmt: skip
+
+
+def test_a_run_is_analysed_only_once_its_evaluation_is_done(db_file, tmp_path, monkeypatch):
+    """The analysis gets a copy of the run made when it is queued: before the evaluation
+    is done, it would miss the scores."""
+    monkeypatch.setenv("FISHBOWL_ARTIFACTS", str(tmp_path / "artifacts"))
+    runner = FakeRunner()
+    manager = Manager(runner, db_path=db_file, background_eval=False)
+    spec = manager.create_spec("w", {"goal": "x", "model": "mock-model"})["id"]
+    exp = manager.create_experiment("e", [{"agent_id": "a1", "spec_id": spec}], 60, 1.0,
+                                    evaluation={"suite": "smoke", "aggregate": "any"})  # fmt: skip
+    run = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    runner.exit(run, "a1", 0)
+    manager.background_eval = True  # the evaluation runs in a thread: not done yet
+    monkeypatch.setattr(manager, "_evaluate", lambda run_id: None)
+    manager.tick()
+    manager.tick()
+    assert manager.get_run(run)["state"] == "finished"
+    with pytest.raises(ManagerError, match="still being evaluated"):
+        manager.create_analysis(run, model="mock-model")

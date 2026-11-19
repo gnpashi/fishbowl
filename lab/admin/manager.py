@@ -1656,6 +1656,12 @@ class Manager:
             raise ManagerError("a run can be analysed once it has ended", 409)
         if source.get("analysis_of") or source.get("analysis_of_experiment"):
             raise ManagerError("this run is itself an analysis", 422)
+        if run_id in self._evaluating or self._awaits_evaluation(run_id):
+            # Its input is a copy of the run made now: it would miss the scores (an analysis
+            # of the 50-agent run, started a few seconds early, saw 37 of 50 results).
+            raise ManagerError(
+                "the run is still being evaluated: analyse it once that is done", 409
+            )
         model, budget_usd, duration_s = self._analysis_settings(model, budget_usd, duration_s)
         question = (question or "").strip()[:2000] or None
         return self._start_analysis(

@@ -694,6 +694,57 @@ def analysis_report_markdown(run_id: str, manager: Mgr) -> Response:
     return Response(got["report"], media_type="text/markdown; charset=utf-8")
 
 
+class PlanIn(BaseModel):
+    request: str | None = Field(default=None, max_length=20_000)
+    reports: list[str] | None = Field(default=None, max_length=10)
+    model: str | None = None
+    budget_usd: float | None = None
+    duration_s: int | None = None
+    revise_of: str | None = None
+    feedback: str | None = Field(default=None, max_length=10_000)
+
+
+@app.post("/api/plans", status_code=201)
+def create_plan(body: PlanIn, manager: Mgr) -> dict[str, Any]:
+    """Start a planner: an agent in a run of its own that turns a request written in plain
+    words (and any analysts' reports chosen) into a design (YAML). It never creates or
+    starts an experiment: open its design in New run (lab.admin.planner)."""
+    return _call(manager.create_plan, **body.model_dump())
+
+
+@app.get("/api/plans")
+def list_plans(manager: Mgr) -> list[dict[str, Any]]:
+    """Planner runs, newest first (state and request; the design is on each one's page)."""
+    out = []
+    for run in reversed(manager.list_runs()):
+        if run.get("plan"):
+            config = _call(manager.get_experiment, run["experiment_id"])["config"]["planning"]
+            out.append({
+                "id": run["id"], "state": run["state"], "created_at": run["created_at"],
+                "request": config["request"][:300], "revise_of": config.get("revise_of"),
+            })  # fmt: skip
+    return out
+
+
+@app.get("/api/runs/{run_id}/plan")
+def plan_result(run_id: str, manager: Mgr) -> dict[str, Any]:
+    """A planner run's design.yaml and notes.md as they are now (live while it works),
+    with the lab's check of the design. 404 for a run that is not a planner."""
+    return _call(manager.plan_result, run_id)
+
+
+@app.get("/api/reports")
+def analysis_reports(manager: Mgr) -> list[dict[str, Any]]:
+    """Ended analysis runs, newest first: the reports a planner can be given."""
+    return [
+        {"id": r["id"], "experiment_name": r["experiment_name"], "ended_at": r["ended_at"],
+         "of": r.get("analysis_of"), "of_experiment": r.get("analysis_of_experiment")}
+        for r in reversed(manager.list_runs())
+        if (r.get("analysis_of") or r.get("analysis_of_experiment"))
+        and r["state"] in ("finished", "failed")
+    ]  # fmt: skip
+
+
 @app.get("/api/comparison")
 def comparison(manager: Mgr, experiments: str = "", tests: bool = False):
     """Experiments side by side: each one's finished runs and the mean, standard
@@ -709,7 +760,8 @@ def comparison(manager: Mgr, experiments: str = "", tests: bool = False):
     else:
         with_runs = {r["experiment_id"] for r in all_runs if r["state"] == "finished"}
         chosen = [e for e in manager.list_experiments()
-                  if e["id"] in with_runs and not e["config"].get("analysis")]  # fmt: skip
+                  if e["id"] in with_runs and not e["config"].get("analysis")
+                  and not e["config"].get("planning")]  # fmt: skip
     rows = compare_experiments(
         chosen,
         lambda exp_id: [r for r in all_runs if r["experiment_id"] == exp_id],

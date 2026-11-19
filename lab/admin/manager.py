@@ -169,6 +169,7 @@ class Manager:
         self.providers_path = providers_path
         self.lock = threading.RLock()
         self._last_sample: dict[str, float] = {}
+        self._plan_seen: dict[str, tuple[str | None, float]] = {}  # run: (digest, checked at)
         self._thread: threading.Thread | None = None
         self._stop_loop = threading.Event()
 
@@ -259,6 +260,7 @@ class Manager:
         analysis: dict[str, Any] | None = None,
         worker: dict[str, Any] | None = None,
         auto_analysis: dict[str, Any] | None = None,
+        planning: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`channels`: [{"name", "members": [agent ids]}]. No channels = isolated agents.
         `dm_policy`: "shared_channel" (direct messages between agents sharing a channel)
@@ -340,6 +342,8 @@ class Manager:
             config["cloned_from"] = cloned_from
         if analysis:  # set only by create_analysis
             config["analysis"] = analysis
+        if planning:  # set only by create_plan
+            config["planning"] = planning
         if worker:
             config["worker"] = self._check_worker(worker)
         if auto_analysis is not None and auto_analysis is not False:
@@ -641,6 +645,7 @@ class Manager:
             "analysis_of_experiment": (snap["experiment"]["config"].get("analysis") or {}).get(
                 "of_experiment"
             ),
+            "plan": bool(snap["experiment"]["config"].get("planning")),
             "state": row["state"],
             "end_reason": row["end_reason"],
             "created_at": row["created_at"],
@@ -712,7 +717,9 @@ class Manager:
                 " json_extract(snapshot, '$.experiment.config.evaluation') AS evaluation,"
                 " json_extract(snapshot, '$.experiment.config.analysis.of') AS analysis_of,"
                 " json_extract(snapshot, '$.experiment.config.analysis.of_experiment')"
-                "   AS analysis_of_experiment"
+                "   AS analysis_of_experiment,"
+                " json_extract(snapshot, '$.experiment.config.planning.input') IS NOT NULL"
+                "   AS is_plan"
                 f" FROM runs WHERE id {GONE} ORDER BY created_at"
             ).fetchall()
             agents: dict[str, list[int]] = {}
@@ -773,6 +780,7 @@ class Manager:
             "budget": budget, "evaluation": evaluation,
             "analysis_of": row["analysis_of"],
             "analysis_of_experiment": row["analysis_of_experiment"],
+            "plan": bool(row["is_plan"]),
         }  # fmt: skip
 
     def list_runs(self, state: str | None = None) -> list[dict[str, Any]]:
@@ -868,8 +876,9 @@ class Manager:
                 experiments += [
                     r[0]
                     for r in conn.execute(
-                        f"SELECT id FROM experiments WHERE json_extract(config, '$.analysis')"
-                        f" IS NOT NULL AND id IN ({','.join('?' * len(own)) or 'NULL'})",
+                        f"SELECT id FROM experiments WHERE (json_extract(config, '$.analysis')"
+                        " IS NOT NULL OR json_extract(config, '$.planning') IS NOT NULL)"
+                        f" AND id IN ({','.join('?' * len(own)) or 'NULL'})",
                         own,
                     )  # fmt: skip
                 ]
@@ -990,6 +999,11 @@ class Manager:
             self._start_evaluations()
             self._start_auto_analyses()
             self._release_workers()
+        # Outside the lock: it reads files from the planners' containers (on workers).
+        try:
+            self._check_plans()
+        except Exception:
+            logger.exception("checking the planners' designs failed")
 
     def recover_on_start(self) -> list[str]:
         """After an admin restart nothing supervises old runs: end them all.
@@ -1576,6 +1590,8 @@ class Manager:
         inputs: tuple[tuple[str, str], ...] = ()
         if config.get("analysis"):  # the studied run(s)' export, unpacked at /workspace
             inputs = (("/", config["analysis"]["input"]),)
+        if config.get("planning"):  # the planner's brief, unpacked at /workspace/brief
+            inputs = (("/", config["planning"]["input"]),)
         inherited = getattr(self, "_inherited", {}).get(run["id"])
         if inherited is not None:  # a later generation: start from what was left
             task["goal"] = f"{task.get('goal', '')}\n\n{INHERIT_NOTE}".strip()
@@ -1712,6 +1728,169 @@ class Manager:
             {"of_experiment": experiment_id, "question": question,
              "runs": [r["id"] for r in runs]},
         )  # fmt: skip
+
+    # --- the planner -------------------------------------------------------------------
+
+    def create_plan(
+        self,
+        request: str | None = None,
+        reports: list[str] | None = None,
+        model: str | None = None,
+        budget_usd: float | None = None,
+        duration_s: int | None = None,
+        revise_of: str | None = None,
+        feedback: str | None = None,
+    ) -> dict[str, Any]:
+        """Queue a planner (lab.admin.planner): a run of its own whose one agent turns the
+        researcher's request into a design (YAML). It never creates or starts anything:
+        the researcher opens its design in New run. `reports`: analysis runs whose
+        report.md it gets. `revise_of`: an ended planner run whose design it revises, with
+        `feedback`."""
+        from lab.admin import planner
+
+        request = (request or "").strip()
+        previous = None
+        if revise_of:
+            before = self.plan_result(revise_of)
+            if before["live"]:
+                raise ManagerError(
+                    "that planner is still working: revise it once it has ended", 409
+                )
+            previous = {
+                "design": before["design"], "check": before["check"], "notes": before["notes"],
+                "feedback": (feedback or "").strip() or None,
+            }  # fmt: skip
+            request = request or before["request"]
+            if reports is None:
+                reports = before["reports"]
+        if not request:
+            raise ManagerError("say what the experiment should be (the request is empty)", 422)
+        if len(request) > planner.MAX_REQUEST_CHARS:
+            raise ManagerError(f"the request is over {planner.MAX_REQUEST_CHARS} characters", 422)
+        reports = list(dict.fromkeys(reports or []))
+        if len(reports) > planner.MAX_REPORTS:
+            raise ManagerError(f"at most {planner.MAX_REPORTS} reports", 422)
+        texts = []
+        for report_run in reports:
+            got = self.analysis_report(report_run)  # 404 for a run that is not an analysis
+            if got["live"] or not got["report"]:
+                raise ManagerError(f"{report_run} has no finished report", 422)
+            texts.append((report_run, got["report"]))
+        model, budget_usd, duration_s = self._analysis_settings(
+            model,
+            planner.DEFAULTS["budget_usd"] if budget_usd is None else budget_usd,
+            planner.DEFAULTS["duration_s"] if duration_s is None else duration_s,
+        )
+        artifacts_root = Path(os.environ.get("FISHBOWL_ARTIFACTS", "/data/artifacts")).resolve()
+        path = artifacts_root / "plan-inputs" / f"{_new_id('input')}.tar"
+        size = planner.build_input(path, request, reports=texts, previous=previous)
+        spec = self.create_spec(planner.PLANNER_ID, {
+            "goal": planner.GOAL, "model": model, "budget_usd": budget_usd,
+            "max_tokens": 8192, "max_steps": 150, "rate_per_min": 20,
+            "show_time_left": True, "show_budget_left": True, "allow_finish": True,
+        })  # fmt: skip
+        title = request.splitlines()[0][:60].strip() or "experiment"
+        experiment = self.create_experiment(
+            f"plan: {title}" + (" (revised)" if revise_of else ""),
+            [{"agent_id": planner.PLANNER_ID, "spec_id": spec["id"]}],
+            duration_s,
+            budget_usd,
+            planning={
+                "request": request,
+                "reports": reports,
+                "revise_of": revise_of,
+                "feedback": (previous or {}).get("feedback"),
+                "input": str(path),
+                "input_bytes": size,
+            },  # fmt: skip
+        )
+        return self.create_run(experiment["id"])
+
+    def plan_result(self, run_id: str) -> dict[str, Any]:
+        """A planner run's design.yaml and notes.md as they are now (read from its
+        container while it works, from its collected workspace once it has ended), with
+        the lab's check of the design."""
+        from lab.admin import planner
+
+        run = self.get_run(run_id)
+        config = self.get_experiment(run["experiment_id"])["config"].get("planning")
+        if not config:
+            raise ManagerError("this run is not a planner", 404)
+        over = run["state"] in ("finished", "failed")
+        files: dict[str, str | None] = {}
+        if over:
+            conn = self._db()
+            try:
+                workspace = self._workspaces(conn, run_id).get(planner.PLANNER_ID)
+            finally:
+                conn.close()
+            for name in (planner.DESIGN_FILE, planner.NOTES_FILE):
+                files[name] = planner.read_from_workspace(workspace, name)
+        else:
+            for name in (planner.DESIGN_FILE, planner.NOTES_FILE):
+                try:
+                    data = self.runner.read_file(run_id, planner.PLANNER_ID, f"/workspace/{name}")
+                except Exception:  # a container that is just starting or stopping
+                    data = None
+                files[name] = planner.from_tar_bytes(data, name)
+        design = files[planner.DESIGN_FILE]
+        return {
+            "run_id": run_id, "state": run["state"], "end_reason": run["end_reason"],
+            "live": not over, "request": config["request"], "reports": config.get("reports") or [],
+            "revise_of": config.get("revise_of"), "feedback": config.get("feedback"),
+            "design": design, "notes": files[planner.NOTES_FILE], "check": planner.check(design),
+        }  # fmt: skip
+
+    def _check_plans(self) -> None:
+        """While a planner works, check its design.yaml whenever it changes and send it
+        the result as a message from "system" (recorded as plan.checked)."""
+        from lab.admin import planner
+
+        conn = self._db()
+        try:
+            rows = conn.execute(
+                "SELECT id, experiment_id FROM runs WHERE state = 'running'"
+                " AND json_extract(snapshot, '$.experiment.config.planning') IS NOT NULL"
+            ).fetchall()
+        finally:
+            conn.close()
+        running = {r["id"] for r in rows}
+        for gone in set(self._plan_seen) - running:
+            del self._plan_seen[gone]
+        now = time.time()
+        for row in rows:
+            seen, at = self._plan_seen.get(row["id"], (None, 0.0))
+            if now - at < planner.CHECK_EVERY_S:
+                continue
+            self._plan_seen[row["id"]] = (seen, now)
+            try:
+                data = self.runner.read_file(
+                    row["id"], planner.PLANNER_ID, f"/workspace/{planner.DESIGN_FILE}"
+                )
+            except Exception:
+                continue
+            text = planner.from_tar_bytes(data, planner.DESIGN_FILE)
+            digest = planner.digest(text)
+            if text is None or digest == seen:
+                continue
+            self._plan_seen[row["id"]] = (digest, now)
+            result = planner.check(text)
+            message = planner.check_message(result)
+            conn = self._db()
+            try:
+                cur = conn.execute(
+                    "INSERT INTO messages (run_id, sender, channel, recipient, text, created_at)"
+                    " VALUES (?, 'system', NULL, ?, ?, ?)",
+                    (row["id"], planner.PLANNER_ID, message, utc_now()),
+                )
+                self._event(conn, row["experiment_id"], row["id"], "message.sent",
+                            {"message_ids": [cur.lastrowid], "from": "system",
+                             "to": [planner.PLANNER_ID], "text": message})  # fmt: skip
+                self._event(conn, row["experiment_id"], row["id"], "plan.checked",
+                            {"ok": result["ok"], "errors": result["errors"][:40],
+                             "sha256": digest})  # fmt: skip
+            finally:
+                conn.close()
 
     def list_analyses(self, run_id: str) -> list[dict[str, Any]]:
         """The analyses of a run, newest first: state, cost, the report (once the agent's

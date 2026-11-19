@@ -8,6 +8,7 @@ import { ExperimentsView } from "./views/experiments.js";
 import { ExperimentView } from "./views/experiment.js";
 import { RunView } from "./views/run/index.js";
 import { NewView } from "./views/new/index.js";
+import { PlanView } from "./views/plan.js";
 import { CompareView } from "./views/compare.js";
 import { SettingsView } from "./views/settings.js";
 import { WorkersView } from "./views/workers.js";
@@ -18,6 +19,7 @@ const VIEWS = {
   run: RunView,
   compare: CompareView,
   new: NewView,
+  plan: PlanView,
   settings: SettingsView,
   workers: WorkersView,
 };

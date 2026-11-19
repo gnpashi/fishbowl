@@ -6,7 +6,7 @@ import { usd } from "../lib/format.js";
 import { CitationCheck, Report } from "./markdown.js";
 import { attempt, Card, Empty, Mono, StateBadge } from "./ui.js";
 
-function ModelSelect({ value, onChange, id }) {
+export function ModelSelect({ value, onChange, id }) {
   const { data } = useApi("/api/models", { maxAge: 60000 });
   return html`<select id=${id} value=${value} onChange=${(e) => onChange(e.currentTarget.value)}>
     ${(data || []).map((m) => html`<option value=${m.name}>${m.name} ($${m.price_in_per_m}/$${m.price_out_per_m} per M)</option>`)}

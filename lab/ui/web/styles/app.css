@@ -447,3 +447,9 @@ label.button { cursor: pointer; }
 @media (max-width: 860px) { .version { display: none; } }
 details.run-details > summary { cursor: pointer; list-style: revert; }
 details.run-details[open] > summary { margin-bottom: 4px; }
+
+/* The planner */
+.plan-request { white-space: pre-wrap; background: var(--code); padding: 10px 12px; border-radius: 8px; margin: 0.5em 0; }
+.plan-yaml { background: var(--code); padding: 12px 14px; border-radius: 8px; overflow: auto; max-height: 520px; margin-top: 12px; }
+.report-picks { display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; }
+.plan-request-cell { max-width: 520px; overflow-wrap: anywhere; }

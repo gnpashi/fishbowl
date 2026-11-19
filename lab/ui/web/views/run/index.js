@@ -14,6 +14,7 @@ import { groupName } from "./common.js";
 import { Evaluation } from "./summary.js";
 import { EventsTab, SearchTab } from "./tabs.js";
 import { RunAnalysisTab, ReportTab } from "./report.js";
+import { PlanResult } from "../plan.js";
 
 const CONTROLS = {
   queued: ["stop"], starting: ["stop", "kill"], running: ["pause", "stop", "kill"], paused: ["resume", "stop", "kill"],
@@ -143,7 +144,7 @@ export function RunView({ route }) {
   const live = run && !ended(run);
   const summary = useApi(run ? `/api/runs/${id}/summary` : null, { interval: live ? 10000 : 0 });
   const notes = useApi(`/api/runs/${id}/annotations`);
-  const analyses = useApi(run && !run.analysis_of && !run.analysis_of_experiment ? `/api/runs/${id}/analyses` : null, { interval: 10000 });
+  const analyses = useApi(run && !run.analysis_of && !run.analysis_of_experiment && !run.plan ? `/api/runs/${id}/analyses` : null, { interval: 10000 });
 
   const isAnalysis = !!(run && (run.analysis_of || run.analysis_of_experiment));
   const [panel, setPanel] = useState(null);
@@ -230,9 +231,11 @@ export function RunView({ route }) {
     </div>
     ${run.evaluation ? html`<${Evaluation} run=${run} />` : null}
     <${AgentsTable} run=${run} />
-    <div class="section-title"><h2>${isAnalysis ? "Report" : "Analysis"}</h2>
+    ${run.plan ? html`<div class="section-title"><h2>Design</h2>
+      <span class="muted small">what the planner wrote, and the lab's check of it</span></div>
+      <${PlanResult} run=${run} />` : html`<div class="section-title"><h2>${isAnalysis ? "Report" : "Analysis"}</h2>
       <span class="muted small">${isAnalysis ? "what the analysis agent wrote" : "an analysis agent studies the run and writes a report citing its events"}</span></div>
-    ${isAnalysis ? html`<${ReportTab} ...${ctx} />` : html`<${RunAnalysisTab} ...${ctx} />`}
+    ${isAnalysis ? html`<${ReportTab} ...${ctx} />` : html`<${RunAnalysisTab} ...${ctx} />`}`}
     <details class="run-details card" id="run-details" ref=${detailsRef} open=${details}>
       <summary onClick=${(e) => { e.preventDefault(); setDetails(!details); }}><strong>Details</strong> <span class="muted small">every
         event of the run, and search · the whole record is also in the export (the download button above)</span></summary>

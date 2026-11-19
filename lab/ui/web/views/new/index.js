@@ -428,7 +428,7 @@ export function NewView({ route }) {
   const limits = useApi("/api/limits", { maxAge: 10000 });
   const suites = useApi("/api/eval-suites", { maxAge: 60000 });
   const [f, setF] = useState(null);
-  const [mode, setMode] = useState(route.yamlOf ? "yaml" : "form");
+  const [mode, setMode] = useState(route.yamlOf || route.planOf ? "yaml" : "form");
   const [yaml, setYaml] = useState("");
   const [error, setError] = useState(null);
   const [, rerender] = useState(0);
@@ -447,6 +447,12 @@ export function NewView({ route }) {
             const design = { ...got.design, name: `${got.design.name} (clone)`, cloned_from: route.yamlOf };
             setYaml((await post("/api/designs/render", { design })).yaml);
           }
+          if (route.planOf) {
+            // A planner's design, exactly as it wrote it (its comments included).
+            const got = await api(`/api/runs/${route.planOf}/plan`);
+            if (!got.design) throw new Error("The planner has not written a design yet.");
+            setYaml(got.design);
+          }
         }
       } catch (err) { setError(err); }
     })();
@@ -460,7 +466,7 @@ export function NewView({ route }) {
     </div>`} />`;
   const err = error || models.error || limits.error || suites.error;
   if (err) return html`${head}<${ErrorBox} error=${`Cannot load: ${err.message}`} />`;
-  if (!f || !models.data || !limits.data || !suites.data || (route.yamlOf && !yaml)) return html`${head}<${Loading} />`;
+  if (!f || !models.data || !limits.data || !suites.data || ((route.yamlOf || route.planOf) && !yaml)) return html`${head}<${Loading} />`;
   return html`${head}
     <div hidden=${mode !== "form"}>
       <${NewForm} f=${f} update=${update} models=${models.data} suites=${suites.data} limits=${limits.data}

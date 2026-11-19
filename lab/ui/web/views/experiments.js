@@ -11,7 +11,7 @@ const opened = new Set();
 const picked = new Set();
 
 function ExperimentRow({ group, rerender }) {
-  const { id, name, runs, isAnalysis } = group;
+  const { id, name, runs, isAnalysis, isPlan } = group;
   const open = opened.has(id);
   const sum = runsSummary(runs);
   const toggle = () => { open ? opened.delete(id) : opened.add(id); rerender(); };
@@ -28,6 +28,7 @@ function ExperimentRow({ group, rerender }) {
         <a class="exp-name" href=${`#/experiments/${id}`}>${name}</a>
         <div class="exp-meta">
           ${isAnalysis ? html`<${Badge} tone="accent">analysis</${Badge}>` : null}
+          ${isPlan ? html`<${Badge} tone="accent">plan</${Badge}>` : null}
           <span>${plural(sum.count, "run")}</span>
           ${group.agents ? html`<span>${plural(group.agents, "agent")} · ${duration(group.duration)}</span>` : null}
           ${group.suite ? html`<span>suite ${group.suite}</span>` : null}
@@ -38,7 +39,7 @@ function ExperimentRow({ group, rerender }) {
         </div>
       </div>
       <div class="exp-actions">
-        ${isAnalysis ? null : html`<button type="button" class="small add-run" title="Add one more run to this experiment"
+        ${isAnalysis || isPlan ? null : html`<button type="button" class="small add-run" title="Add one more run to this experiment"
           onClick=${() => addRuns(id)}><${Icon} name="plus" size=${13} /> Run</button>`}
         <button type="button" class="ghost icon small danger delete-experiment" title=${`Delete ${name}`}
           aria-label=${`Delete experiment ${name}`} onClick=${() => deleteExperiment(id, name)}><${Icon} name="trash" /></button>
@@ -61,7 +62,7 @@ export function ExperimentsView() {
   const groups = useMemo(() => {
     if (!Array.isArray(runs.data) || !Array.isArray(experiments.data)) return null;
     const byId = new Map(experiments.data.map((e) => [e.id, { id: e.id, name: e.name, created: e.created_at,
-      isAnalysis: !!e.config.analysis, agents: e.config.agents.length, duration: e.config.duration_s,
+      isAnalysis: !!e.config.analysis, isPlan: !!e.config.planning, agents: e.config.agents.length, duration: e.config.duration_s,
       suite: e.config.evaluation && e.config.evaluation.suite, runs: [] }]));
     for (const run of runs.data) {
       if (!byId.has(run.experiment_id)) {

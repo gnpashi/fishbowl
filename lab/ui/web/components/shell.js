@@ -7,6 +7,7 @@ import { attempt, Icon, Toasts } from "./ui.js";
 const NAV = [
   ["experiments", "#/", "list", "Experiments"],
   ["new", "#/new", "plus", "New experiment"],
+  ["plan", "#/plan", "flask", "Plan"],
   ["compare", "#/compare", "compare", "Compare"],
   ["workers", "#/workers", "server", "Workers"],
   ["settings", "#/settings", "gear", "Settings"],

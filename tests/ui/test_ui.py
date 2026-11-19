@@ -207,6 +207,45 @@ def test_the_analysis_report_in_a_browser(report_server):
 
 
 @pytest.fixture
+def plan_server(ui_server, tmp_path, monkeypatch):
+    """The UI server, plus a planner that is writing a valid design.yaml (and notes)."""
+    import io
+    import tarfile
+    from pathlib import Path
+
+    monkeypatch.setenv("FISHBOWL_ARTIFACTS", str(tmp_path / "artifacts"))
+    base, _ = ui_server
+    manager = admin_app.state.manager
+    plan = manager.create_plan("Fifty agents in one channel.", model="mock-model")
+    design = (Path(__file__).resolve().parents[2] / "designs" / "crowd-2.yaml").read_text()
+    notes = "## Why\n\nOne channel. <script>window.__owned = true</script>\n"
+
+    def tar_of(name, text):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as tar:
+            data = text.encode()
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        return buffer.getvalue()
+
+    manager.runner.files = {
+        (plan["id"], "planner", "/workspace/design.yaml"): tar_of("design.yaml", design),
+        (plan["id"], "planner", "/workspace/notes.md"): tar_of("notes.md", notes),
+    }
+    yield base, plan["id"]
+
+
+def test_the_planner_in_a_browser(plan_server):
+    base, plan_run = plan_server
+    env = {**os.environ, "BASE_URL": base, "PLAN_RUN_ID": plan_run}
+    done = subprocess.run(["node", str(CHECK.with_name("ui_plan_check.mjs"))], env=env,
+                          capture_output=True, text=True, timeout=120)  # fmt: skip
+    print(done.stdout)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.fixture
 def workers_server(ui_server, tmp_path):
     """The UI server with a fleet on a fake cloud: one busy worker serving a run."""
     from lab.fleet.providers import FakeProvider

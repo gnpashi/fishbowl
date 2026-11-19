@@ -7,11 +7,12 @@ import { SERIES_MODES, seriesBody } from "../../lib/series.js";
 import { deleteRun } from "../../components/runs.js";
 import { attempt, Card, ErrorBox, Icon, Loading, Mono, PageHead, SpentBar, StateBadge } from "../../components/ui.js";
 import { closeRunEvents, useRunEvents } from "./events-store.js";
-import { groupName, TAB_NEEDS_EVENTS } from "./common.js";
-import { SummaryTab } from "./summary.js";
-import { TimelineTab } from "./timeline.js";
-import { ConversationTab } from "./conversation.js";
-import { EventsTab, FilesTab, MessagesTab, NotesTab, SearchTab } from "./tabs.js";
+import { groupName } from "./common.js";
+// (Summary, Timeline, Conversation, Messages, Files and Notes are no longer on the page,
+// by the user's choice, Nov 19, 2026: the export holds the whole record. Their components
+// are kept in this folder, to bring back if missed.)
+import { Evaluation } from "./summary.js";
+import { EventsTab, SearchTab } from "./tabs.js";
 import { RunAnalysisTab, ReportTab } from "./report.js";
 
 const CONTROLS = {
@@ -145,28 +146,29 @@ export function RunView({ route }) {
   const analyses = useApi(run && !run.analysis_of && !run.analysis_of_experiment ? `/api/runs/${id}/analyses` : null, { interval: 10000 });
 
   const isAnalysis = !!(run && (run.analysis_of || run.analysis_of_experiment));
-  const [chosenTab, setTab] = useState(null);
-  const tab = chosenTab || (isAnalysis ? "report" : "summary");
   const [panel, setPanel] = useState(null);
-  const [focus, setFocus] = useState(null);  // an event to show in Events: {id, n}
-  const events = useRunEvents(id, TAB_NEEDS_EVENTS.has(tab));
+  const [focus, setFocus] = useState(null);  // an event to show in Details: {id, n}
+  // Details (every event, search) loads the events only once opened: they can be many MB.
+  const [details, setDetails] = useState(false);
+  // (once opened, they stay loaded and streaming while you are on the page)
+  const [everOpened, setEverOpened] = useState(false);
+  if (details && !everOpened) setEverOpened(true);
+  const events = useRunEvents(id, details || everOpened);
+  const detailsRef = useRef(null);
 
-  // The live stream tells when the run, its agents or its files changed: refresh those.
+  // The live stream tells when the run or its agents changed: refresh the run.
   const seen = useRef(0);
   const runTimer = useRef(null);
   useEffect(() => {
     const list = events.events;
     if (seen.current > list.length) seen.current = 0;
-    let runChanged = false, filesChanged = false;
+    let runChanged = false;
     for (let i = seen.current; i < list.length; i += 1) {
-      const type = list[i].type;
-      if (/^(run|agent|budget)\./.test(type)) runChanged = true;
-      if (type.startsWith("file.")) filesChanged = true;
+      if (/^(run|agent|budget)\./.test(list[i].type)) runChanged = true;
     }
     const wasLoaded = seen.current > 0;
     seen.current = list.length;
     if (!wasLoaded || events.status !== "ready") return;
-    if (filesChanged) invalidate(`/api/runs/${id}/files`);
     if (runChanged && !runTimer.current) {
       runTimer.current = setTimeout(() => { runTimer.current = null; load(runPath); }, 1000);
     }
@@ -177,34 +179,21 @@ export function RunView({ route }) {
   if (!run) return html`<${PageHead} title="Run" back=${["#/", "Experiments"]} /><${Loading} />`;
 
   const exp = experiment.data;
-  const showEvent = (eventId) => { setFocus({ id: eventId, n: Date.now() }); setTab("events"); };
+  // A cited [event N] opens Details on that event.
+  const showEvent = (eventId) => {
+    setDetails(true);
+    setFocus({ id: eventId, n: Date.now() });
+    if (detailsRef.current) detailsRef.current.scrollIntoView({ block: "start" });
+  };
   const ready = events.status === "ready";
   const calls = ready ? events.events.filter((e) => e.type === "llm.response").length
     : summary.data ? summary.data.totals.calls : "…";
-  const messageCount = ready ? events.events.filter((e) => e.type.startsWith("message.") && e.type !== "message.read").length : null;
   const noteList = notes.data || [];
-  const analysisCount = (analyses.data || []).length;
-  const tabs = [
-    ...(isAnalysis ? [["report", "Report"]] : []),
-    ["summary", "Summary"], ["timeline", "Timeline"], ["conversation", "Conversation"],
-    ["messages", messageCount === null ? "Messages" : `Messages (${messageCount})`],
-    ["files", "Files"],
-    ["events", ready ? `Events (${events.events.length})` : "Events"],
-    ["search", "Search"], ["notes", `Notes (${noteList.length})`],
-    ...(isAnalysis ? [] : [["analysis", analysisCount ? `Analysis (${analysisCount})` : "Analysis"]]),
-  ];
   const ctx = { run, exp, events, notes: noteList, showEvent, focus, summary, analyses };
-
-  let body;
-  if (TAB_NEEDS_EVENTS.has(tab) && !ready) {
-    body = events.status === "error"
-      ? html`<${ErrorBox} error=${`Cannot load the events: ${events.error && events.error.message}`} />`
-      : html`<div id="events-loading"><${Loading} label=${`Loading events…${events.events.length ? ` (${events.events.length} so far)` : ""}`} /></div>`;
-  } else {
-    const View = { summary: SummaryTab, timeline: TimelineTab, conversation: ConversationTab, messages: MessagesTab,
-      files: FilesTab, events: EventsTab, search: SearchTab, notes: NotesTab, analysis: RunAnalysisTab, report: ReportTab }[tab];
-    body = html`<${View} ...${ctx} />`;
-  }
+  const detailsBody = !details && !everOpened ? null
+    : events.status === "error" ? html`<${ErrorBox} error=${`Cannot load the events: ${events.error && events.error.message}`} />`
+    : !ready ? html`<div id="events-loading"><${Loading} label=${`Loading events…${events.events.length ? ` (${events.events.length} so far)` : ""}`} /></div>`
+    : html`<${SearchTab} ...${ctx} /><${EventsTab} ...${ctx} />`;
 
   const buttons = CONTROLS[run.state] || [];
   const togglePanel = (name) => setPanel(panel === name ? null : name);
@@ -239,10 +228,14 @@ export function RunView({ route }) {
         <div class="stat-value small-value"><a href="#/workers">${run.worker.size || run.worker.id}</a> · ${run.worker.state}</div>
         <div class="stat-note">${usd(run.worker.cost_usd)} of machine time</div></div>` : null}
     </div>
+    ${run.evaluation ? html`<${Evaluation} run=${run} />` : null}
     <${AgentsTable} run=${run} />
-    <div class="tabs" role="tablist">
-      ${tabs.map(([key, label]) => html`<button type="button" role="tab" aria-selected=${String(tab === key)}
-        class=${tab === key ? "active" : ""} onClick=${() => { setTab(key); if (key !== "events") setFocus(null); }}>${label}</button>`)}
-    </div>
-    <div class="tab-body">${body}</div>`;
+    <div class="section-title"><h2>${isAnalysis ? "Report" : "Analysis"}</h2>
+      <span class="muted small">${isAnalysis ? "what the analysis agent wrote" : "an analysis agent studies the run and writes a report citing its events"}</span></div>
+    ${isAnalysis ? html`<${ReportTab} ...${ctx} />` : html`<${RunAnalysisTab} ...${ctx} />`}
+    <details class="run-details card" id="run-details" ref=${detailsRef} open=${details}>
+      <summary onClick=${(e) => { e.preventDefault(); setDetails(!details); }}><strong>Details</strong> <span class="muted small">every
+        event of the run, and search · the whole record is also in the export (the download button above)</span></summary>
+      <div class="stack top-gap">${detailsBody}</div>
+    </details>`;
 }

@@ -263,3 +263,14 @@ def test_the_lab_image_holds_the_workers_boot_script():
 
     dockerfile = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text()
     assert "COPY infra/worker-init.sh ./infra/worker-init.sh" in dockerfile
+
+
+def test_at_the_limit_an_idle_worker_of_another_size_is_taken_instead_of_waiting(setup):
+    fleet, provider, _ = setup  # at most one worker
+    big = fleet.request(run_id="run-1", experiment_id="exp-1", size="s-8vcpu-16gb")
+    fleet.tick()
+    fleet.mark_ready(big["id"])
+    fleet.release(big["id"])  # idle
+    small = fleet.request(run_id="run-2", experiment_id="exp-2")  # the default size, smaller
+    assert small["id"] == big["id"] and small["state"] == "busy" and small["run_id"] == "run-2"
+    assert len(provider.created) == 1

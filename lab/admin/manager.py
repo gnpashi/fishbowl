@@ -155,6 +155,7 @@ class Manager:
         )  # fmt: skip
         self._preparing: set[str] = set()
         self._released: set[str] = set()
+        self._waiting: set[str] = set()
         self._compact_cache: dict[
             str, dict[str, Any]
         ] = {}  # ended, settled runs (see list_runs_compact)
@@ -255,6 +256,7 @@ class Manager:
         evaluation: dict[str, Any] | None = None,
         analysis: dict[str, Any] | None = None,
         worker: dict[str, Any] | None = None,
+        auto_analysis: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """`channels`: [{"name", "members": [agent ids]}]. No channels = isolated agents.
         `dm_policy`: "shared_channel" (direct messages between agents sharing a channel)
@@ -338,6 +340,8 @@ class Manager:
             config["analysis"] = analysis
         if worker:
             config["worker"] = self._check_worker(worker)
+        if auto_analysis is not None and auto_analysis is not False:
+            config["auto_analysis"] = self._check_auto_analysis(auto_analysis)
         conn = self._db()
         try:
             conn.execute(
@@ -358,7 +362,33 @@ class Manager:
         "world",
         "evaluation",
         "worker",
+        "auto_analysis",
     )
+
+    @staticmethod
+    def _check_auto_analysis(spec: Any) -> dict[str, Any]:
+        """An analysis agent for each run of the experiment, once it has ended (and been
+        evaluated): {question, model, budget_usd, minutes}, all optional; true: defaults."""
+        if spec is True:
+            spec = {}
+        if not isinstance(spec, dict) or set(spec) - {"question", "model", "budget_usd", "minutes"}:
+            raise ManagerError(
+                "auto_analysis: true, or {question, model, budget_usd, minutes}", 422
+            )
+        out: dict[str, Any] = {}
+        if spec.get("question"):
+            out["question"] = str(spec["question"]).strip()[:2000]
+        if spec.get("model"):
+            out["model"] = str(spec["model"])
+        if spec.get("budget_usd") is not None:
+            if not isinstance(spec["budget_usd"], int | float) or not 0 < spec["budget_usd"] <= 5:
+                raise ManagerError("auto_analysis.budget_usd must be in (0, 5]", 422)
+            out["budget_usd"] = float(spec["budget_usd"])
+        if spec.get("minutes") is not None:
+            if not isinstance(spec["minutes"], int | float) or not 1 <= spec["minutes"] <= 120:
+                raise ManagerError("auto_analysis.minutes must be 1-120", 422)
+            out["minutes"] = float(spec["minutes"])
+        return out
 
     @staticmethod
     def _check_worker(worker: dict[str, Any]) -> dict[str, Any]:
@@ -414,6 +444,7 @@ class Manager:
             world=config.get("world"),
             evaluation=config.get("evaluation"),
             worker=config.get("worker"),
+            auto_analysis=config.get("auto_analysis"),
         )
 
     def compare(self, a: str, b: str) -> dict[str, Any]:
@@ -955,6 +986,7 @@ class Manager:
                     logger.exception("checking run %s failed", run["id"])
             self._start_queued()
             self._start_evaluations()
+            self._start_auto_analyses()
             self._release_workers()
 
     def recover_on_start(self) -> list[str]:
@@ -1123,8 +1155,16 @@ class Manager:
             try:
                 worker = self.fleet.request(run_id=run["id"], experiment_id=run["experiment_id"],
                                             size=need.get("size"), hours=hours)  # fmt: skip
-            except FleetBusy:
-                return False  # a limit: wait for a worker to be free
+            except FleetBusy as exc:  # a limit: wait for a worker to be free, and say so once
+                if run["id"] not in self._waiting:
+                    self._waiting.add(run["id"])
+                    conn = self._db()
+                    try:
+                        self._event(conn, run["experiment_id"], run["id"], "run.waiting_for_worker",
+                                    {"reason": str(exc)})  # fmt: skip
+                    finally:
+                        conn.close()
+                return False
             except FleetError as exc:
                 self._fail_queued(run, f"worker: {exc}")
                 return False
@@ -1227,6 +1267,48 @@ class Manager:
         worker = self.fleet.get(worker_id)
         if worker["state"] in ("ready", "busy", "idle") and worker["address"]:
             self.runner.attach(worker_id, worker["address"])
+
+    def _start_auto_analyses(self) -> None:
+        """Runs whose experiment asks for an analysis of each run (auto_analysis), once the
+        run has ended and been evaluated, and that have none yet: queue one."""
+        conn = self._db()
+        try:
+            rows = conn.execute(
+                "SELECT id, snapshot FROM runs WHERE state IN ('finished', 'failed')"
+                " AND json_extract(snapshot, '$.experiment.config.auto_analysis') IS NOT NULL"
+                " AND id NOT IN (SELECT run_id FROM events WHERE type = 'run.auto_analysis')"
+            ).fetchall()
+        finally:
+            conn.close()
+        for row in rows:
+            if row["id"] in self._evaluating or self._awaits_evaluation(row["id"]):
+                continue
+            snapshot = json.loads(row["snapshot"])
+            config = snapshot["experiment"]["config"]
+            want = config["auto_analysis"]
+            first_spec = snapshot["specs"][config["agents"][0]["spec_id"]]["config"]
+            info: dict[str, Any] = {}
+            try:
+                analysis_run = self.create_analysis(
+                    row["id"], question=want.get("question"),
+                    model=want.get("model") or first_spec.get("model"),
+                    budget_usd=want.get("budget_usd"),
+                    duration_s=int(want["minutes"] * 60) if want.get("minutes") else None,
+                    worker=config.get("worker"),
+                )  # fmt: skip
+                info = {"analysis_run": analysis_run["id"]}
+            except ManagerError as exc:
+                info = {"error": str(exc)}
+            except Exception as exc:
+                logger.exception("automatic analysis of %s failed", row["id"])
+                info = {"error": f"{type(exc).__name__}: {exc}"[:500]}
+            conn = self._db()
+            try:  # recorded either way: one attempt per run, its outcome in the record
+                self._event(
+                    conn, snapshot["experiment"]["id"], row["id"], "run.auto_analysis", info
+                )
+            finally:
+                conn.close()
 
     def _release_workers(self) -> None:
         """A worker goes back to the fleet once its run is over and evaluated."""
@@ -1526,7 +1608,7 @@ class Manager:
         return model, budget_usd, duration_s
 
     def _start_analysis(self, name, runs, readme, readme_at, goal, model, budget_usd,
-                        duration_s, info) -> dict[str, Any]:  # fmt: skip
+                        duration_s, info, worker=None) -> dict[str, Any]:  # fmt: skip
         """Build the analysis agent's input from these (run, folder) pairs and queue its
         run: its own experiment, spec and budget."""
         from lab.admin import analysis
@@ -1551,6 +1633,7 @@ class Manager:
             duration_s,
             budget_usd,
             analysis={**info, "input": str(path), "input_bytes": size},
+            worker=worker,
         )
         return self.create_run(experiment["id"])
 
@@ -1561,9 +1644,11 @@ class Manager:
         model: str | None = None,
         budget_usd: float | None = None,
         duration_s: int | None = None,
+        worker: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Queue an analysis agent for an ended run: a run of its own, with one agent
-        that gets a copy of the run's export and writes a report (lab.admin.analysis)."""
+        that gets a copy of the run's export and writes a report (lab.admin.analysis).
+        `worker`: the machine for it (an automatic analysis takes the studied run's)."""
         from lab.admin import analysis
 
         source = self.get_run(run_id)
@@ -1577,7 +1662,7 @@ class Manager:
             f"analysis of {source['experiment_name']} ({run_id})",
             [(source, analysis.INPUT_FOLDER)], analysis.README, analysis.INPUT_FOLDER,
             analysis.goal(question), model, budget_usd, duration_s,
-            {"of": run_id, "question": question},
+            {"of": run_id, "question": question}, worker=worker,
         )  # fmt: skip
 
     def create_experiment_analysis(

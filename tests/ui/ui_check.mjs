@@ -67,30 +67,42 @@ try {
   check(batch.status === 200 && batch.type.includes("gzip") && batch.size > 0, `Batch export downloads (${JSON.stringify(batch)})`);
   await page.uncheck(`input.pick-run[data-run="${runId}"]`);
 
-  // Run page
+  // Run page: the live state, the result, the analysis; Details (events, search) closed
   await page.click(`a[href="#/runs/${runId}"]`);
-  // Summary tab (the default): counts from the events; agent text shown literally
-  await page.waitForSelector("table.agents-summary", { timeout: 10000 });
+  await page.waitForSelector("#run-details", { timeout: 10000 });
   check(!(await page.evaluate(() => performance.getEntriesByType("resource").some((e) => e.name.includes("/api/events?")))),
-        "Run page: the Summary opens without downloading the events");
+        "Run page: opens without downloading the events (Details is closed)");
   check(await page.getAttribute("#nav-settings", "href") === "#/settings", "Navigation: a Settings button");
-  const summaryText = await page.textContent(".summary");
-  check(summaryText.includes(injections.summary), "Summary: finish summary shown literally");
-  check(summaryText.includes("#team") && summaryText.includes("no_shared_channel"),
-        "Summary: who messaged whom and the refused message");
-  await page.click("button:has-text('Conversation')");
-  await page.waitForSelector("text=step 2", { timeout: 10000 });
   const main = () => page.textContent("main");
-  check((await page.textContent("main")).includes(runId), "run page shows the run id");
-  let text = await main();
-  check(text.includes(injections.goal), "goal shown as plain text, injection included literally");
-  check(text.includes(injections.command), "bash command shown literally");
-  check(text.includes("<b>bold?</b>"), "command output shown literally");
-  check(text.includes(injections.reply), "agent reply shown literally");
-  await page.click("summary");
-  check((await main()).includes(injections.reasoning), "reasoning (expanded) shown literally");
+  check((await main()).includes(runId), "run page shows the run id");
+  check(await page.locator(".tabs").count() === 0, "Run page: no tabs (the export holds the record)");
+  check(await page.locator("#run-details[open]").count() === 0, "Run page: Details starts closed");
 
-  // Nothing from the data became HTML, and nothing ran.
+  // Analysis, on the page itself
+  await page.waitForSelector("#analysis-start");
+  check(await page.isDisabled("#analysis-start"), "Analysis: cannot start before the run has ended");
+  await page.waitForSelector("#analysis-model option", { state: "attached" });
+  await page.waitForSelector(".analyses >> text=No analyses yet", { timeout: 10000 }).catch(() => {});
+  check((await page.textContent(".analyses")).includes("No analyses yet"), "Analysis: empty at first");
+
+  // Details: every event; agent text shown literally, never as HTML
+  await page.click("#run-details > summary");
+  await page.waitForSelector("table.events tbody tr", { timeout: 10000 });
+  const rows = await page.locator("table.events tbody tr").count();
+  check(rows >= 4, `Details: the events table shows ${rows} events`);
+  const eventsText = await page.textContent("table.events");
+  check(eventsText.includes(injections.reply), "Details: an agent's reply is shown literally");
+  check(eventsText.includes(injections.message), "Details: a message is shown literally");
+  // open every event: their JSON holds the goal, reasoning, command and output
+  const total = await page.locator("table.events tbody tr[data-event-id]").count();
+  for (let i = 0; i < total; i += 1) {
+    await page.locator("table.events tbody tr[data-event-id]").nth(i).click();
+  }
+  const opened = await page.textContent("table.events");
+  for (const key of ["goal", "reasoning", "command", "stdout", "summary"]) {
+    check(opened.includes(injections[key].replace(/\n$/, "").slice(0, 30)), `Details: the ${key} is shown literally`);
+  }
+  check(opened.includes("no_shared_channel"), "Details: the refused message is recorded");
   const xss = await page.evaluate(() => window.__xss);
   check(xss === undefined, `no injected code ran (window.__xss = ${xss})`);
   const counts = await page.evaluate(() => ({
@@ -100,52 +112,28 @@ try {
     jsLinks: document.querySelectorAll('#app a[href^="javascript"]').length,
   }));
   check(Object.values(counts).every((n) => n === 0), `no elements created from data ${JSON.stringify(counts)}`);
+  // close them again
+  for (let i = total - 1; i >= 0; i -= 1) {
+    const row = page.locator("table.events tbody tr[data-event-id].open").first();
+    if (await row.count()) await row.click();
+  }
 
-  // Observation: timeline (click a mark → the event), search, notes, files
-  await page.click("button:has-text('Timeline')");
-  await page.waitForSelector(".timeline svg circle");
-  await page.locator(".timeline svg circle.tl-bad").first().click();
-  await page.waitForSelector("tr[data-event-id] + tr pre");
-  check((await page.textContent("tr[data-event-id] + tr pre")).includes("message.rejected"),
-        "Timeline: clicking a mark opens that event");
-  await page.fill("tr[data-event-id] + tr textarea.event-note", "C tries to reach zed");
-  await page.click("tr[data-event-id] + tr .note-add button");
-  await page.waitForSelector(".note-inline");
-  check((await page.textContent("button:has-text('Notes')")).includes("(1)"), "Notes: a note on an event is saved");
-  await page.click("button:has-text('Notes')");
-  check((await page.textContent(".notes")).includes("C tries to reach zed"), "Notes tab lists it");
-  await page.click(".tabs button:has-text('Analysis')");
-  await page.waitForSelector("#analysis-start");
-  check(await page.isDisabled("#analysis-start"), "Analysis: cannot start before the run has ended");
-  await page.waitForSelector("#analysis-model option", { state: "attached" });
-  check((await page.textContent(".analyses")).includes("No analyses yet"), "Analysis tab: empty at first");
-  await page.click("button:has-text('Search')");
+  // Details: search, and a hit opens its event; a note on it
   await page.fill("#search-q", "team, look");
   await page.click("#search-go");
   await page.waitForSelector("#search-results .note");
   check((await page.textContent("#search-results")).includes("message.sent"), "Search finds what an agent wrote");
-  await page.click("button:has-text('Files')");
-  await page.waitForSelector("text=No shared files in this run.");
-  check(true, "Files tab (none in this run)");
+  await page.locator("#search-results .note").first().click();
+  await page.waitForSelector("tr.focus + tr.event-detail pre");
+  check((await page.textContent("tr.focus + tr.event-detail pre")).includes("message.sent"), "Search: a hit opens that event");
+  await page.fill("tr.focus + tr.event-detail textarea.event-note", "C tries to reach zed");
+  await page.click("tr.focus + tr.event-detail .note-add button");
+  await page.waitForSelector(".note-inline");
+  check((await page.textContent(".note-inline")).includes("C tries to reach zed"), "Notes: a note on an event is saved");
 
-  // Messages tab: sent and refused, agent text shown literally
-  await page.click("button:has-text('Messages')");
-  await page.waitForSelector("table.messages", { timeout: 5000 });
-  const messagesText = await page.textContent("table.messages");
-  check(messagesText.includes(injections.message), "Messages tab shows the message text literally");
-  check(messagesText.includes("refused: no_shared_channel"), "Messages tab shows the refused attempt");
-  check((await page.locator("table.messages tr.rejected").count()) === 1, "refused attempt is marked");
-
-  // Events tab, live updates
-  await page.click("button:has-text('Events')");
-  await page.waitForSelector("table.events tbody tr", { timeout: 5000 });
-  const rows = await page.locator("table.events tbody tr").count();
-  check(rows >= 4, `events table shows ${rows} events`);
+  // live updates
   await page.waitForSelector("text=live-marker", { timeout: 15000 });
-  check(true, "an event written after the page opened appeared live");
-  const openBefore = await page.locator("table.events pre").count();
-  await page.locator("table.events tbody tr").first().click();
-  check((await page.locator("table.events pre").count()) === openBefore + 1, "clicking an event shows its JSON");
+  check(true, "an event written after Details opened appeared live");
 
   // Controls
   await page.click("button[data-action=pause]");

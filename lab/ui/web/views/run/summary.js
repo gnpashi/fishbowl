@@ -5,7 +5,7 @@ import { invalidate, post } from "../../lib/api.js";
 import { clock, usd } from "../../lib/format.js";
 import { attempt, toast, Card, Empty, ErrorBox, EvalBadge, Loading, Mono } from "../../components/ui.js";
 
-function Evaluation({ run }) {
+export function Evaluation({ run }) {
   const ev = run.evaluation;
   if (!ev) return null;
   const aggregate = ev.aggregate === "mean" ? "scores the agents' mean" : ev.aggregate === "all" ? "needs every agent to pass" : "succeeds if any agent passes";

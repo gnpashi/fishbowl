@@ -272,6 +272,19 @@ function WhereToRun({ f, update }) {
   </${Card}>`;
 }
 
+// An analysis agent for every run, once it has ended (and been evaluated).
+function AutoAnalysis({ f, update }) {
+  const a = f.auto;
+  return html`<${Card} title="Analysis" id="auto-analysis">
+    <${Check} id="f-auto-analysis" checked=${a.on} onChange=${(v) => update(() => { a.on = v; })}
+      hint="(a run of its own, with the agents' model: about $0.05-0.20 each; its report is on the run's page)">
+      Analyse each run when it ends</${Check}>
+    ${a.on ? html`<div class="form-grid top-gap"><${Field} label="Question" hint="optional: answered first" id="f-auto-question" class="wide">
+      <textarea id="f-auto-question" value=${a.question} onInput=${(e) => update(() => { a.question = e.currentTarget.value; })}
+        placeholder="e.g. how did the facts travel between the neighbourhoods?"></textarea></${Field}></div>` : null}
+  </${Card}>`;
+}
+
 async function startDesign(body) {
   const r = await post("/api/designs/run", body);
   toast(`Created ${r.experiment.name}`, "ok");
@@ -337,6 +350,7 @@ function NewForm({ f, update, models, suites, limits, source, onYaml }) {
     <${Communication} f=${f} update=${update} />
     <${Evaluation} f=${f} suites=${suites} update=${update} />
     <${World} f=${f} update=${update} />
+    <${AutoAnalysis} f=${f} update=${update} />
     <div class="form-actions">
       <button type="submit" class="primary" disabled=${busy}><${Icon} name="play" size=${12} /> Start run</button>
       <button type="button" id="form-to-yaml" onClick=${asYaml}>Show as YAML</button>

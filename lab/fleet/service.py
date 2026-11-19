@@ -340,6 +340,16 @@ class Fleet:
             if not self.control_ip:
                 raise FleetError("FISHBOWL_CONTROL_IP is not set on the control server", 409)
             if len(self._live_rows()) >= limits.max_workers:
+                # At the limit, an idle worker of another size beats waiting for it to be
+                # deleted and a new one to boot (an analysis queued after a big run did).
+                idle = [r for r in self._live_rows() if r["state"] == "idle"]
+                if idle:
+                    row = idle[0]
+                    self._set(row["id"], state="busy", run_id=run_id, experiment_id=experiment_id,
+                              released_at=None)  # fmt: skip
+                    reuse = {"run_id": run_id, "asked_size": size, "size": row["size"]}
+                    self._event(row["id"], "worker.reused", reuse)
+                    return self.describe(self.get(row["id"]))
                 raise FleetBusy(f"the most workers at once ({limits.max_workers}) are in use")
             sizes = {s["slug"]: s for s in self.sizes()}
             if size not in sizes:

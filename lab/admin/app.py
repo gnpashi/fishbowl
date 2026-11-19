@@ -379,6 +379,7 @@ class ExperimentIn(BaseModel):
     world: dict[str, Any] | None = None
     evaluation: dict[str, Any] | None = None
     worker: dict[str, Any] | None = None
+    auto_analysis: dict[str, Any] | bool | None = None
 
 
 class SeriesIn(BaseModel):
@@ -424,6 +425,7 @@ def create_experiment(body: ExperimentIn, manager: Mgr) -> dict[str, Any]:
         body.world,
         body.evaluation,
         worker=body.worker,
+        auto_analysis=body.auto_analysis,
     )
 
 

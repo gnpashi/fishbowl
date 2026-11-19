@@ -319,3 +319,49 @@ def test_the_analysis_agent_gets_task_md(lab, db_file):
         readme = tar.extractfile("workspace/run/README.md").read().decode()
     assert "> Count to ten, then stop." in text and "No automatic evaluation" in text
     assert "task.md" in readme
+
+
+def test_an_experiment_can_ask_for_an_analysis_of_each_run(db_file, tmp_path, monkeypatch):
+    monkeypatch.setenv("FISHBOWL_ARTIFACTS", str(tmp_path / "artifacts"))
+    runner = FakeRunner()
+    manager = Manager(runner, db_path=db_file, background_eval=False)
+    spec = manager.create_spec("w", {"goal": "count to ten", "model": "mock-model"})["id"]
+    exp = manager.create_experiment(
+        "counting", [{"agent_id": "a1", "spec_id": spec}], 60, 1.0,
+        auto_analysis={"question": "Did it count?", "budget_usd": 0.05},
+    )  # fmt: skip
+    assert exp["config"]["auto_analysis"] == {"question": "Did it count?", "budget_usd": 0.05}
+    run = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    assert not manager.list_analyses(run)  # not while it runs
+    end(manager, runner, db_file, run, "a1")
+    analyses = manager.list_analyses(run)
+    assert len(analyses) == 1 and analyses[0]["question"] == "Did it count?"
+    assert analyses[0]["model"] == "mock-model"  # the agents' model, when none is named
+    manager.tick()
+    assert len(manager.list_analyses(run)) == 1  # once per run
+    # the analysis run is itself not analysed again
+    analysis_run = analyses[0]["run_id"]
+    assert not manager.get_experiment(manager.get_run(analysis_run)["experiment_id"])["config"].get(
+        "auto_analysis"
+    )
+
+
+def test_an_automatic_analysis_that_cannot_start_says_why(db_file, tmp_path, monkeypatch):
+    monkeypatch.setenv("FISHBOWL_ARTIFACTS", str(tmp_path / "artifacts"))
+    runner = FakeRunner()
+    manager = Manager(runner, db_path=db_file, background_eval=False)
+    spec = manager.create_spec("w", {"goal": "x", "model": "mock-model"})["id"]
+    exp = manager.create_experiment("e", [{"agent_id": "a1", "spec_id": spec}], 60, 1.0,
+                                    auto_analysis={"model": "no-such-model"})  # fmt: skip
+    run = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    end(manager, runner, db_file, run, "a1")
+    conn = connect(db_file)
+    rows = conn.execute("SELECT payload FROM events WHERE run_id = ? AND type = 'run.auto_analysis'",
+                        (run,)).fetchall()  # fmt: skip
+    conn.close()
+    assert len(rows) == 1 and "unknown model" in rows[0]["payload"]
+    with pytest.raises(ManagerError):
+        manager.create_experiment("e2", [{"agent_id": "a1", "spec_id": spec}], 60, 1.0,
+                                  auto_analysis={"budget_usd": 50})  # fmt: skip

@@ -39,7 +39,8 @@ from lab.runner.docker_runner import ID_PATTERN
 
 MAX_DESIGN_BYTES = 200_000
 TOP_KEYS = ("name", "duration", "budget_usd", "repetitions", "mode", "inherit", "seed", "dm_policy",
-            "channels", "groups", "world", "evaluation", "worker", "cloned_from")  # fmt: skip
+            "channels", "groups", "world", "evaluation", "worker", "auto_analysis",
+            "cloned_from")  # fmt: skip
 GROUP_KEYS = ("name", "count", "agents", *SPEC_DEFAULTS)
 DURATION = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(s|sec|m|min|h|hours?)?\s*$")
 
@@ -118,6 +119,8 @@ def design_of(manager: Manager, experiment_id: str) -> dict[str, Any]:
     for key in ("world", "evaluation", "worker", "cloned_from"):
         if config.get(key):
             design[key] = config[key]
+    if config.get("auto_analysis") is not None:  # {} is on, with the defaults
+        design["auto_analysis"] = config["auto_analysis"] or True
     return design
 
 
@@ -325,6 +328,11 @@ def parse(source: str | dict[str, Any]) -> dict[str, Any]:
             out["worker"] = Manager._check_worker(data["worker"])
         except ManagerError as exc:
             errors.append(str(exc))
+    if data.get("auto_analysis") not in (None, False):  # {} or true: on, with defaults
+        try:
+            out["auto_analysis"] = Manager._check_auto_analysis(data["auto_analysis"])
+        except ManagerError as exc:
+            errors.append(str(exc))
     if errors:
         raise DesignError(errors)
     return out
@@ -345,7 +353,7 @@ def create(manager: Manager, design: dict[str, Any], start: bool = True) -> dict
         design["name"], agents, design["duration_s"], design["budget_usd"], design["channels"],
         design["dm_policy"], design.get("seed"), design.get("cloned_from"),
         design.get("world") or None, design.get("evaluation"),
-        worker=design.get("worker"),
+        worker=design.get("worker"), auto_analysis=design.get("auto_analysis"),
     )  # fmt: skip
     runs = (
         manager.create_runs(exp["id"], design["repetitions"], design["mode"],

@@ -23,7 +23,7 @@ page.on("console", (msg) => { if (msg.type() === "error") errors.push(`console: 
 try {
   await page.goto(`${base}/#/runs/${process.env.ANALYSIS_RUN_ID}`);
   await page.waitForSelector("#report-tab .analysis-report h3");
-  check((await page.textContent(".tabs button.active")).trim() === "Report", "Analysis run: opens on the Report tab");
+  check(await page.locator(".tabs").count() === 0, "Analysis run: the report is on the page itself, no tabs");
   check((await page.textContent("#report-tab")).includes("the agent is still working"), "Analysis run: says the report is live");
   check(await page.locator(".analysis-report h3", { hasText: "Findings" }).count() === 1, "Report: headings are rendered");
   check(await page.locator(".analysis-report li").count() === 4, "Report: list items are rendered");
@@ -45,7 +45,7 @@ try {
         && (await page.textContent(".analysis-report")).includes(" in the runs"), "Report: words after the ids in a citation list are kept");
   check((await page.textContent("#report-tab")).includes("1 of 2 cited events do not exist"), "Report: the lab's citation check is shown");
   check(await page.getAttribute("#report-tab a[href$='/report.md']", "href") === `/api/runs/${process.env.ANALYSIS_RUN_ID}/report.md`, "Report: a link to the plain Markdown");
-  check(await page.locator(".tabs button", { hasText: /^Analysis/ }).count() === 0, "Analysis run: no Analysis tab of its own");
+  check(await page.locator("#analysis-start").count() === 0, "Analysis run: cannot itself be analysed");
 
 
   // Redrawing must not throw the reader back to the start: a scrolled table stays scrolled.

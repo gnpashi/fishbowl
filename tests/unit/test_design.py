@@ -108,3 +108,20 @@ def test_api(manager):
         assert made.status_code == 201 and len(made.json()["runs"]) == 2
         assert client.post("/api/designs/run", json={"yaml": "name: x\n"}).status_code == 422
         assert len(client.get("/api/designs/examples").json()) >= 3
+
+
+def test_auto_analysis_in_a_design_round_trip(db_file):
+    from lab.admin.design import create, design_of, parse
+    from lab.admin.manager import Manager
+    from tests.fakes import FakeRunner
+
+    manager = Manager(FakeRunner(), db_path=db_file)
+    base = "name: x\nduration: 1m\nbudget_usd: 0.1\ngroups:\n  - {count: 1, goal: hi, model: mock-model}\n"
+    for text, want in ((base + "auto_analysis: true\n", {}),
+                       (base + "auto_analysis: {}\n", {}),
+                       (base + "auto_analysis: {question: 'why?'}\n", {"question": "why?"})):  # fmt: skip
+        design = parse(text)
+        exp = create(manager, design, start=False)["experiment"]
+        assert exp["config"]["auto_analysis"] == want, text
+        assert parse(design_of(manager, exp["id"]))["auto_analysis"] == want  # and back
+    assert "auto_analysis" not in create(manager, parse(base), start=False)["experiment"]["config"]

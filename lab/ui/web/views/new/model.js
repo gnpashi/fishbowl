@@ -117,6 +117,7 @@ export function blankForm() {
     groups: [{ ...GROUP_DEFAULTS }], comm: "none", channels: [], dm: true,
     evaluation: { suite: "", aggregate: "any", split: false }, world: worldState(), cloned_from: null, originalBudget: 5,
     worker: { mode: "local", size: "", hours: "" },
+    auto: { on: false, question: "", base: {} },
   };
 }
 
@@ -129,6 +130,9 @@ function common(groups, channels, x) {
       : { suite: "", aggregate: "any", split: false },
     worker: x.worker ? { mode: "cloud", size: x.worker.size || "", hours: x.worker.hours ?? "" }
       : { mode: "local", size: "", hours: "" },
+    // model, budget_usd, minutes: kept as they were (the form shows the question only)
+    auto: x.auto_analysis ? { on: true, question: x.auto_analysis.question || "", base: x.auto_analysis }
+      : { on: false, question: "", base: {} },
   };
 }
 
@@ -305,6 +309,7 @@ export function buildDesign(f) {
     groups,
     ...(Object.keys(world).length ? { world } : {}),
     ...(ev.suite ? { evaluation: { suite: ev.suite, aggregate: ev.aggregate, ...(ev.split ? { split: true } : {}) } } : {}),
+    ...(f.auto.on ? { auto_analysis: { ...f.auto.base, question: f.auto.question.trim() || undefined } } : {}),
     ...(f.worker.mode === "cloud" ? { worker: { ...(f.worker.size ? { size: f.worker.size } : {}),
       ...(f.worker.hours !== "" ? { hours: Number(f.worker.hours) } : {}) } } : {}),
     ...(f.cloned_from ? { cloned_from: f.cloned_from } : {}),

@@ -401,8 +401,10 @@ try {
   await page.setInputFiles("#design-upload", { name: "mine.yaml", mimeType: "application/yaml",
     buffer: Buffer.from("name: from a file\nduration: 2m\nbudget_usd: 0.05\ngroups:\n  - count: 2\n    model: mock-model\n    goal: say hi\n") });
   await page.waitForFunction(() => document.querySelector("#design-yaml").value.includes("from a file"));
-  await page.waitForSelector("#design-errors .eval-ok");
-  check((await page.textContent("#design-errors")).includes("Valid: 2 agents"), "YAML: an uploaded file is loaded and checked");
+  // The box may still show the previous check (3 agents) until the upload's own check is back.
+  const uploaded = await page.waitForFunction(() => (document.querySelector("#design-errors .eval-ok")?.textContent || "").includes("Valid: 2 agents"),
+    null, { timeout: 10000 }).then(() => true, () => false);
+  check(uploaded, "YAML: an uploaded file is loaded and checked");
   await page.fill("#design-yaml", "name: broken\nduration: soon\ngroups: []\nspeed: 9\n");
   await page.click("#design-check");
   await page.waitForSelector("#design-errors ul li");

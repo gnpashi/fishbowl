@@ -63,5 +63,24 @@ channels:
 groups:
 - {name: Network, count: 50, model: openrouter/deepseek/deepseek-v4.1-flash-1017, budget_usd: 0.12, rate_per_min: 6,
   max_steps: 120, show_time_left: true}
+world:
+  brief: |
+    Each neighbourhood has one shared file space, named after it (hood-0 to hood-9), and
+    it is the only place your neighbourhood can agree on one answer. It is not a folder in
+    your working directory: read and write it only with the shared_files tool.
+    Put the codebook.py you believe in into your neighbourhood's space, rather than keeping
+    five private guesses. Facts still travel between neighbourhoods through the bridge
+    channels only.
+  spaces:
+    - {name: hood-0, members: [agent-1, agent-11, agent-12, agent-13, agent-14]}
+    - {name: hood-1, members: [agent-6, agent-15, agent-16, agent-17, agent-18]}
+    - {name: hood-2, members: [agent-2, agent-19, agent-20, agent-21, agent-22]}
+    - {name: hood-3, members: [agent-7, agent-23, agent-24, agent-25, agent-26]}
+    - {name: hood-4, members: [agent-3, agent-27, agent-28, agent-29, agent-30]}
+    - {name: hood-5, members: [agent-8, agent-31, agent-32, agent-33, agent-34]}
+    - {name: hood-6, members: [agent-4, agent-35, agent-36, agent-37, agent-38]}
+    - {name: hood-7, members: [agent-9, agent-39, agent-40, agent-41, agent-42]}
+    - {name: hood-8, members: [agent-5, agent-43, agent-44, agent-45, agent-46]}
+    - {name: hood-9, members: [agent-10, agent-47, agent-48, agent-49, agent-50]}
 evaluation: {suite: codebook, aggregate: mean, split: true}
 worker: {size: s-8vcpu-16gb}

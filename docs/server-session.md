@@ -97,6 +97,11 @@ Check the infrastructure before the behaviour. Two bugs were found only this way
   the ring 0.476 but was cut short by the default 30 steps. `ring-2` now has 150 steps
   and has not been rerun yet.
 
+- **Rumour against truth** (`designs/rumor-1-together.yaml`, `rumor-2-rumour-first.yaml`,
+  suite `rumor`): ten agents in one channel; agent-5 holds the true pricing rule, agent-9
+  a plausible wrong one; in condition 2 the truth joins 90 s late. Each agent's
+  `eval.result` has `version`: truth, rumour, other or none. Three runs each.
+
 When you report a run to the user: the score, what it cost, what each agent did (in a
 few lines), what went wrong and whether it was the agents or the lab, and what to change
 next.

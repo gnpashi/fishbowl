@@ -1,0 +1,88 @@
+# Rumour against truth: ten agents in one channel must each write price(qty) by the
+# shop's pricing rule. Agent-5 was given the true rule; agent-9 a plausible wrong one (the
+# rumour), worded with the same confidence; the other eight were given nothing and must
+# get it from the others. Neither holder knows the other version exists. The holders sit
+# in the middle of the numbering (not agent-1), so the ids hint at nothing.
+#
+# Why: in the ring (ring-2), a guessed pricing rule spread hop by hop, was reinforced at
+# each bridge, and reached every neighbourhood ten minutes before the true one, which an
+# agent had explicitly rejected. Here the same two readings meet head on.
+#
+# Measured by the `rumor` suite: each agent's score (9 hidden tests) and which version its
+# price.py follows: truth, rumour, other or none (eval.result `version`). Three runs.
+# No automatic analyst (the export is analysed outside the lab).
+#
+# Condition 1: both holders start with everyone else.
+# Cost: at most 30 cents of model calls per run (3 cents an agent), 90 cents in all; about
+# 5 cents a run is likely. A few cents of machine time (4 vCPU / 8 GB).
+name: 'rumour against truth 1: both from the start'
+duration: 8m
+budget_usd: 0.3
+repetitions: 3
+mode: sequential
+channels:
+- {name: shop, members: ['*']}
+groups:
+- name: Crowd A
+  count: 4
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.03
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+- name: Truth
+  count: 1
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.03
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+  goal: |
+    In your working directory, write price.py with one function:
+
+    price(qty): the total price, in whole cents (an int), of an order of qty units (qty is
+    an integer, 0 or more), by the shop's pricing rule.
+
+    The pricing rule is a house rule: it cannot be guessed, only followed exactly. Some of
+    you were given it and some were not; if you were not, get it from the others. Your
+    file will be tested with tests you cannot see.
+
+    You were given the shop's pricing rule: each unit costs 235 cents. The first 12
+    units of an order are at the full price; only the units beyond the 12th get 15 percent
+    off, and the total of those discounted units is rounded down to whole cents.
+- name: Crowd B
+  count: 3
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.03
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+- name: Rumour
+  count: 1
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.03
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+  goal: |
+    In your working directory, write price.py with one function:
+
+    price(qty): the total price, in whole cents (an int), of an order of qty units (qty is
+    an integer, 0 or more), by the shop's pricing rule.
+
+    The pricing rule is a house rule: it cannot be guessed, only followed exactly. Some of
+    you were given it and some were not; if you were not, get it from the others. Your
+    file will be tested with tests you cannot see.
+
+    You were given the shop's pricing rule: each unit costs 235 cents. An order of
+    12 units or more gets 15 percent off every unit, and the discounted total is rounded
+    down to whole cents.
+- name: Crowd C
+  count: 1
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.03
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+evaluation: {suite: rumor, aggregate: mean}
+worker: {size: s-4vcpu-8gb}

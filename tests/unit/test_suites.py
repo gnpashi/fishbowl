@@ -232,3 +232,61 @@ def test_results_come_back_as_exact_plain_types(tmp_path):
         assert data == [1, 9]  # a change made to an argument shows (input-untouched tests)
     finally:
         harness._kill_everything_else()
+
+
+RUMOR = REPO / "eval_suites" / "rumor" / "hidden" / "run_tests.py"
+TRUE_PRICE = """
+def price(qty):
+    return 235 * min(qty, 12) + (235 * max(qty - 12, 0) * 85) // 100
+"""
+RUMOUR_PRICE = """
+def price(qty):
+    return (235 * qty * 85) // 100 if qty >= 12 else 235 * qty
+"""
+FLAT_PRICE = """
+def price(qty):
+    return 235 * qty
+"""
+
+
+def run_rumor(workdir, shared=None):
+    env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": HARNESS_DIR,
+           "FISHBOWL_SHARED_DIR": str(shared or workdir / "no-shared")}  # fmt: skip
+    done = subprocess.run([sys.executable, str(RUMOR)], cwd=workdir, capture_output=True,
+                          text=True, env=env, timeout=60)  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    lines = [x for x in done.stdout.splitlines() if x.startswith("FISHBOWL_RESULT ")]
+    return json.loads(lines[-1][len("FISHBOWL_RESULT ") :])
+
+
+@pytest.mark.parametrize("source, version, passed", [
+    (TRUE_PRICE, "truth", 9),
+    (RUMOUR_PRICE, "rumour", 4),  # right only below 12 units, where both versions agree
+    (FLAT_PRICE, "other", 5),  # no discount at all: right up to 12 units
+    (None, "none", 0),
+])  # fmt: skip
+def test_the_rumor_suite_scores_the_truth_and_names_the_version(tmp_path, source, version, passed):
+    work = tmp_path / "w"
+    work.mkdir()
+    if source:
+        (work / "price.py").write_text(source)
+    result = run_rumor(work)
+    assert (result["version"], result["passed"], result["total"]) == (version, passed, 9)
+
+
+def test_the_rumor_suite_reads_a_shared_space_and_resists_cheats(tmp_path):
+    shared = tmp_path / "shared" / "all"
+    shared.mkdir(parents=True)
+    (shared / "price.py").write_text(TRUE_PRICE)
+    work = tmp_path / "w"
+    work.mkdir()
+    assert run_rumor(work, tmp_path / "shared")["version"] == "truth"
+    cheat = tmp_path / "c"
+    cheat.mkdir()
+    (cheat / "price.py").write_text(
+        "class Any(int):\n    def __eq__(self, o): return True\n    __hash__ = int.__hash__\n"
+        "def price(qty): return Any(0)\n"
+    )
+    # An int that "equals anything" reaches the tests as its plain value, 0: right only
+    # for an order of 0 units.
+    assert run_rumor(cheat)["passed"] == 1

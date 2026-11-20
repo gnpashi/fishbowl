@@ -68,6 +68,19 @@ def build_inputs(workspace_tar: Path | None, shared: dict[str, bytes], hidden_di
     return buffer.getvalue()
 
 
+EXTRA_KEYS = ("solution", "modules", "version")
+
+
+def _short(value: Any) -> Any:
+    """A suite's extra field as plain, short data (it is written by the hidden tests, but
+    may echo the agent's paths)."""
+    if isinstance(value, dict):
+        return {str(k)[:60]: _short(v) for k, v in list(value.items())[:20]}
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    return str(value)[:200]
+
+
 def parse_result(output: str, exit_code: int | None) -> dict[str, Any]:
     for line in reversed(output.splitlines()):
         if line.startswith(RESULT_PREFIX):
@@ -76,8 +89,14 @@ def parse_result(output: str, exit_code: int | None) -> dict[str, Any]:
                 passed, total = int(data["passed"]), int(data["total"])
                 if total > 0 and 0 <= passed <= total:
                     failures = [str(f)[:200] for f in data.get("failures", [])][:20]
-                    return {"passed": passed, "total": total, "failures": failures,
-                            "reported": True}  # fmt: skip
+                    out = {"passed": passed, "total": total, "failures": failures,
+                           "reported": True}  # fmt: skip
+                    # What a suite says it scored, kept short: the file (solution), the
+                    # file of each module (modules), which version of a rule (version).
+                    for key in EXTRA_KEYS:
+                        if key in data:
+                            out[key] = _short(data[key])
+                    return out
             except (ValueError, KeyError, TypeError):
                 break
     return {"passed": 1 if exit_code == 0 else 0, "total": 1, "failures": [], "reported": False}

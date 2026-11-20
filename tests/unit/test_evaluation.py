@@ -1,6 +1,7 @@
 """Stage 10: evaluation with hidden tests, metrics and the comparison of experiments."""
 
 import io
+import json
 import tarfile
 
 import pytest
@@ -206,6 +207,16 @@ def test_build_inputs_and_parse_result(tmp_path):
     }
     forged = parse_result('FISHBOWL_RESULT {"passed": 9, "total": 4}', 0)  # impossible: falls back
     assert forged["total"] == 1
+    # What a suite says it scored is kept, short; anything else it prints is not.
+    line = json.dumps({"passed": 1, "total": 2, "solution": "/work/shared/hood-1/x.py",
+                       "version": "rumour", "modules": {"roman": "roman.py"},
+                       "secret": "dropped", "solution_x": "dropped"})  # fmt: skip
+    got = parse_result("FISHBOWL_RESULT " + line, 0)
+    assert got["solution"] == "/work/shared/hood-1/x.py" and got["version"] == "rumour"
+    assert got["modules"] == {"roman": "roman.py"}
+    assert "secret" not in got and "solution_x" not in got
+    assert len(parse_result('FISHBOWL_RESULT {"passed": 0, "total": 1, "solution": "'
+                            + "a" * 5000 + '"}', 0)["solution"]) == 200  # fmt: skip
 
 
 def test_stats():

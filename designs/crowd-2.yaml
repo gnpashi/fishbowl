@@ -25,5 +25,3 @@ groups:
   max_steps: 150, show_time_left: true}
 evaluation: {suite: codebook, aggregate: mean, split: true}
 worker: {size: s-8vcpu-16gb}
-auto_analysis: {question: 'How far did each fact travel, by which agents, and did it arrive unchanged?
-    Which functions did agents get right, and why did the others fail?'}

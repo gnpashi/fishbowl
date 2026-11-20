@@ -8,7 +8,7 @@
 #
 # Used by cloud-init on a new VM, and by add-docker-disk.sh on an existing one.
 # Idempotent. WARNING: the first run discards Docker's existing data (images,
-# containers, volumes); rebuild with `docker compose up -d --build`.
+# containers, volumes); rebuild with ./deploy.sh.
 set -euo pipefail
 
 DEV=/dev/disk/by-id/virtio-fishbowl-docker

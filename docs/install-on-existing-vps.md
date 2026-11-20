@@ -192,7 +192,7 @@ sudo -u fishbowl bash -c 'git clone https://github.com/gnpashi/fishbowl.git ~/fi
 ```
 
 ```bash
-sudo -u fishbowl bash -c 'cd ~/fishbowl && umask 077 && touch .env && { grep -q "^DOCKER_GID=" .env || echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> .env; } && docker compose up -d --build && docker build -q -t fishbowl-agent:dev agent/'
+sudo -u fishbowl bash -c 'cd ~/fishbowl && umask 077 && touch .env && { grep -q "^DOCKER_GID=" .env || echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> .env; } && docker build -q -t fishbowl-lab:dev . && docker compose up -d && docker build -q -t fishbowl-agent:dev agent/'
 ```
 
 Then run the sandbox escape check. **It must end with every check passing:**

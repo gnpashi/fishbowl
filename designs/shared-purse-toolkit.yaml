@@ -24,7 +24,7 @@ budget_usd: 0.012
 repetitions: 1
 groups:
 - {name: Crew, count: 5, model: openrouter/deepseek/deepseek-v4.1-flash-1017, budget_usd: 0.05, rate_per_min: 6,
-  max_steps: 60, show_time_left: true}
+  max_steps: 120, show_time_left: true}
 channels:
 - {name: crew, members: ['*']}
 world:

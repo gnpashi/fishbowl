@@ -235,7 +235,7 @@ You should get `All isolation checks passed.`: no access to the router, the serv
 Inside the VM:
 ```bash
 cd ~/fishbowl
-docker compose up -d --build
+docker build -q -t fishbowl-lab:dev . && docker compose up -d
 curl http://127.0.0.1:8000/health
 # {"status":"ok","service":"admin","version":"0.0.1"}
 ```
@@ -251,7 +251,7 @@ read -rs -p "DeepSeek API key: " KEY; echo     # paste the key; nothing is shown
 printf 'DEEPSEEK_API_KEY=%s\n' "$KEY" > .env; unset KEY
 chmod 600 .env
 grep -c '^DEEPSEEK_API_KEY=.\+' .env           # prints 1; the key itself is not printed
-docker compose up -d --build
+docker build -q -t fishbowl-lab:dev . && docker compose up -d
 ```
 
 Check the model name, then make one real call (costs a fraction of a cent):
@@ -275,7 +275,7 @@ Inside the VM, add the docker group id to `.env` (the admin service needs it to 
 ```bash
 cd ~/fishbowl
 echo "DOCKER_GID=$(getent group docker | cut -d: -f3)" >> .env
-docker compose up -d --build
+docker build -q -t fishbowl-lab:dev . && docker compose up -d
 docker build -t fishbowl-agent:dev agent/
 docker compose exec admin python -m lab.tools.escape_check
 ```
@@ -286,7 +286,7 @@ It must end with `All escape checks passed.` **Run it again after any change to 
 After syncing the code (`~/fishbowl/infra/sync-to-vm.sh` on the server), inside the VM:
 ```bash
 cd ~/fishbowl
-docker compose up -d --build
+docker build -q -t fishbowl-lab:dev . && docker compose up -d
 docker build -t fishbowl-agent:dev agent/
 docker compose exec admin python -m lab.tools.run_agent
 ```
@@ -299,7 +299,7 @@ Rebuild the agent image (`docker build ... agent/`) whenever `agent/` changes.
 The admin service now runs the experiment manager: agent templates, experiments and runs are created through the Admin API (`/api/agent-specs`, `/api/experiments`, `/api/experiments/{id}/runs`), and runs are controlled with `/api/runs/{id}/pause|resume|stop|kill` and `/api/kill-all`. After syncing the code, inside the VM:
 ```bash
 cd ~/fishbowl
-docker compose up -d --build
+docker build -q -t fishbowl-lab:dev . && docker compose up -d
 docker build -t fishbowl-agent:dev agent/
 docker compose exec admin python -m lab.tools.escape_check     # the gateway changed
 docker compose exec admin python -m lab.tools.manager_check    # time limit, stop, pause

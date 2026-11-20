@@ -55,7 +55,12 @@ if ! grep -q '^FISHBOWL_GATEWAY_THREADS=' .env; then
         else if (mb >= 5000) print "FISHBOWL_ADMIN_MEM=384m\nFISHBOWL_GATEWAY_MEM=512m\nFISHBOWL_GATEWAY_THREADS=150" }' \
         /proc/meminfo >> .env
 fi
-docker compose up -d --build
+# admin, gateway and fleet all declare `build: .` with the same image, so `compose up
+# --build` builds it three times in parallel and two builds collide ("image ... already
+# exists"). Build it once (the layer cache makes this quick when nothing changed), then
+# start the services: compose recreates those whose image changed.
+docker build -q -t fishbowl-lab:dev .
+docker compose up -d
 docker build -q -t fishbowl-agent:dev agent/
 if [[ "$CHECKS" == 1 ]]; then
     port="$(grep -E '^FISHBOWL_ADMIN_PORT=' .env | cut -d= -f2)"

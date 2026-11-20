@@ -6,6 +6,7 @@ input tokens than its prompt has bytes (byte-level tokenizers emit at most one
 token per byte), plus a fixed allowance for the chat template.
 """
 
+import hashlib
 import json
 import math
 import time
@@ -30,6 +31,69 @@ def input_tokens_upper_bound(body: dict[str, Any]) -> int:
     encoded = json.dumps(prompt_parts, ensure_ascii=False).encode("utf-8")
     messages = body.get("messages") or []
     return len(encoded) + TEMPLATE_TOKENS_BASE + TEMPLATE_TOKENS_PER_MESSAGE * len(messages)
+
+
+def prompt_shape(body: dict[str, Any]) -> str:
+    """What besides the messages makes up a prompt (the upstream model, the tools): two
+    calls with the same shape tokenize the same messages the same way."""
+    shape = {k: body.get(k) for k in ("model", "tools", "tool_choice")}
+    return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def input_tokens_bound(
+    body: dict[str, Any],
+    previous: dict[str, Any] | None = None,
+) -> tuple[int, str]:
+    """An upper bound on prompt tokens, and what it rests on.
+
+    "bytes": every byte of the prompt as a token (input_tokens_upper_bound): always safe,
+    but about four times the real count, and it grows with the conversation, so the last
+    calls of a long one were refused with a third to a half of the budget unspent.
+
+    "previous_call": when this agent's previous call had the same prompt shape and its
+    messages are exactly the start of these, the provider's own count for that prompt
+    plus the bytes bound for what is new. The same text in the same template is the same
+    tokens, so the bound still holds; it is never above the bytes bound.
+    `previous`: {"hashes": [...], "prompt_tokens": int, "shape": str}."""
+    full = input_tokens_upper_bound(body)
+    messages = body.get("messages") or []
+    if not previous or not previous.get("prompt_tokens") or not previous.get("hashes"):
+        return full, "bytes"
+    hashes = previous["hashes"]
+    if previous.get("shape") != prompt_shape(body) or len(messages) <= len(hashes):
+        return full, "bytes"
+    from lab.store.conversation import message_hash
+
+    if [message_hash(m) for m in messages[: len(hashes)]] != hashes:
+        return full, "bytes"
+    new = messages[len(hashes) :]
+    new_bytes = len(json.dumps(new, ensure_ascii=False).encode("utf-8"))
+    bound = (
+        int(previous["prompt_tokens"])
+        + new_bytes
+        + TEMPLATE_TOKENS_PER_MESSAGE * len(new)
+        + TEMPLATE_TOKENS_BASE
+    )
+    if bound >= full:
+        return full, "bytes"
+    return bound, "previous_call"
+
+
+def output_tokens_that_fit(
+    model: Model,
+    input_tokens: int,
+    available_nusd: int,
+    safety_margin: Decimal = DEFAULT_SAFETY_MARGIN,
+) -> int:
+    """The most output tokens a call with this input can be reserved for within
+    `available_nusd` (0 if not even the input fits)."""
+    budget = Decimal(available_nusd) / (1 + safety_margin) - _nusd(
+        input_tokens, model.price_in_per_m
+    )
+    per_token = _nusd(1, model.price_out_per_m)
+    if budget <= 0 or per_token <= 0:
+        return 0
+    return int(budget // per_token)
 
 
 def reservation_nusd(

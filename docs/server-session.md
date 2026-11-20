@@ -70,6 +70,12 @@ Check the infrastructure before the behaviour. Two bugs were found only this way
 - DeepSeek Flash (via OpenRouter) is cheap and quick: `intervals` costs an agent about
   0.4 cents in 4-11 calls; `toolkit` a lone agent did in 5-10 calls. Each call is
   reserved at its worst case (about 0.4 cents with 4096 output tokens) while in flight.
+- Before Nov 20, 2026 a call was reserved at about four times its real prompt size (one
+  token per byte), and agents in long conversations were stopped with 37-54% of their
+  budget unspent. Now a call that continues the previous one is bounded by the previous
+  call's real token count (`llm.request` `input_bound`: previous_call or bytes), and the
+  last call is cut to fewer output tokens to fit (`max_tokens_cut_from`). Runs from
+  before and after are not comparable on how far budgets went.
 - A shared file space is not a folder: agents write to it only with the `shared_files`
   tool. Say so in the brief; in "shared purse 2" all five wrote to a local `code/` folder
   and scored 0.

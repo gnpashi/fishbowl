@@ -31,8 +31,10 @@ from lab.gateway import files, messages, monitor, sampling
 from lab.gateway.config import ProvidersConfig, extra_models_path, load_providers
 from lab.gateway.pricing import (
     actual_nusd,
-    input_tokens_upper_bound,
+    input_tokens_bound,
     off_peak_call,
+    output_tokens_that_fit,
+    prompt_shape,
     reservation_nusd,
 )
 from lab.gateway.providers import call_provider
@@ -291,8 +293,19 @@ def _complete(
     )
 
     request_id = uuid.uuid4().hex
-    input_upper = input_tokens_upper_bound(upstream_body)
+    input_upper, input_basis = input_tokens_bound(upstream_body, _previous_call(db, cred))
     reserved = reservation_nusd(model, input_upper, max_tokens)
+    # The last calls of an agent: if its worst case does not fit in what is left (what is
+    # really spent; calls in flight are budget_busy's business), ask for fewer output
+    # tokens so that it does, down to a floor. Below the floor it is refused as before.
+    cut_from = None
+    available = _unspent_nusd(db, cred)
+    if reserved > available:
+        fits = output_tokens_that_fit(model, input_upper, available)
+        if MIN_OUTPUT_TOKENS <= fits < max_tokens:
+            cut_from, max_tokens = max_tokens, fits
+            upstream_body["max_tokens"] = max_tokens
+            reserved = reservation_nusd(model, input_upper, max_tokens)
     try:
         reservation_id = reserve(
             db,
@@ -305,6 +318,9 @@ def _complete(
                 "upstream_model": model.upstream,
                 "max_tokens": max_tokens,
                 "input_tokens_upper_bound": input_upper,
+                "input_bound": input_basis,
+                "prompt_shape": prompt_shape(upstream_body),
+                **({"max_tokens_cut_from": cut_from} if cut_from else {}),
                 "reserved_usd": nusd_to_usd(reserved),
                 "params": {
                     k: v for k, v in upstream_body.items() if k not in ("messages", "model")
@@ -509,6 +525,43 @@ def _validate(body: Any) -> str | None:
         if value is not None and (not isinstance(value, int) or value <= 0):
             return f"'{key}' must be a positive integer"
     return None
+
+
+MIN_OUTPUT_TOKENS = 1024  # a call is never cut to fewer output tokens than this to fit
+
+
+def _previous_call(db: sqlite3.Connection, cred: Credential) -> dict[str, Any] | None:
+    """This agent's previous model call, if it was answered with a known prompt size: its
+    message hashes, prompt shape and the provider's prompt token count."""
+    row = db.execute(
+        "SELECT payload FROM events WHERE run_id = ? AND agent_id = ? AND type = 'llm.request'"
+        " ORDER BY id DESC LIMIT 1",
+        (cred.run_id, cred.agent_id),
+    ).fetchone()
+    if row is None:
+        return None
+    request = json.loads(row[0])
+    answer = db.execute(
+        "SELECT payload FROM events WHERE run_id = ? AND agent_id = ? AND type = 'llm.response'"
+        " AND json_extract(payload, '$.request_id') = ? LIMIT 1",
+        (cred.run_id, cred.agent_id, request.get("request_id")),
+    ).fetchone()
+    if answer is None:
+        return None
+    response = json.loads(answer[0])
+    usage = response.get("usage") or {}
+    if not response.get("usage_known") or not isinstance(usage.get("prompt_tokens"), int):
+        return None
+    return {"hashes": request.get("message_hashes") or [], "shape": request.get("prompt_shape"),
+            "prompt_tokens": usage["prompt_tokens"]}  # fmt: skip
+
+
+def _unspent_nusd(db: sqlite3.Connection, cred: Credential) -> int:
+    """The least that is left unspent (budget minus settled) in any budget this call
+    draws on: the agent's, the run's, its pools'."""
+    current = [spend(db, cred.run_id, cred.agent_id), spend(db, cred.run_id)]
+    current += [spend(db, cred.run_id, pool=p) for p in pools_of(db, cred.run_id, cred.agent_id)]
+    return min(c.budget_nusd - c.settled_nusd for c in current)
 
 
 def _loggable_messages(db: sqlite3.Connection, cred: Credential, messages: Any) -> dict[str, Any]:

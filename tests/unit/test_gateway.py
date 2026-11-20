@@ -560,3 +560,60 @@ def test_a_shared_budget_held_by_calls_in_flight_says_wait_not_exhausted(gateway
            event_type="llm.response", event_payload={})  # fmt: skip
     conn.close()
     assert chat(gateway, b, max_tokens=1000).status_code == 402
+
+
+def test_a_growing_conversation_is_reserved_from_the_previous_calls_real_size(gateway, db_file):
+    """The bytes bound is about four times the real prompt and grows with it. Once an
+    agent's previous call was answered, its prompt's real token count plus the bytes of
+    what is new bound the next prompt: a much smaller reservation, still an upper bound."""
+    headers = make_agent(db_file, rate_per_min=100)
+    history = [{"role": "user", "content": "x " * 4000}]
+    assert chat(gateway, headers, max_tokens=100, content=history[0]["content"]).status_code == 200
+    body = {"model": "deepseek-flash", "max_tokens": 100,
+            "messages": history + [{"role": "assistant", "content": "hi"},
+                                   {"role": "user", "content": "go on"}]}  # fmt: skip
+    assert gateway.post("/v1/chat/completions", json=body, headers=headers).status_code == 200
+    first, second = [e.payload for e in events(db_file, type="llm.request")]
+    assert first["input_bound"] == "bytes" and second["input_bound"] == "previous_call"
+    assert second["input_tokens_upper_bound"] < first["input_tokens_upper_bound"] // 2
+    responses = [e.payload for e in events(db_file, type="llm.response")]
+    assert responses[1]["usage"]["prompt_tokens"] <= second["input_tokens_upper_bound"]
+
+    # Another conversation (not a continuation of the last one): the bytes bound again.
+    other = {"model": "deepseek-flash", "max_tokens": 100,
+             "messages": [{"role": "user", "content": "y " * 4000}, {"role": "user", "content": "z"}]}  # fmt: skip
+    assert gateway.post("/v1/chat/completions", json=other, headers=headers).status_code == 200
+    assert events(db_file, type="llm.request")[-1].payload["input_bound"] == "bytes"
+
+
+def test_the_last_call_is_cut_to_fit_what_is_left(gateway, db_file, upstream):
+    """When a call's worst case does not fit in what is left, it is asked for fewer output
+    tokens so that it does (down to 1024); below that it is refused, as before."""
+    headers = make_agent(db_file, agent_budget=0.004, run_budget=1.0, rate_per_min=100)
+    response = chat(gateway, headers, max_tokens=4096)
+    assert response.status_code == 200
+    request = events(db_file, type="llm.request")[-1].payload
+    assert request["max_tokens_cut_from"] == 4096 and 1024 <= request["max_tokens"] < 4096
+    assert upstream.requests[-1]["body"]["max_tokens"] == request["max_tokens"]
+    s = agent_spend(db_file)
+    assert s.committed_nusd <= s.budget_nusd
+
+    poor = make_agent(db_file, "agent-poor", agent_budget=0.001, run_budget=1.0, rate_per_min=100)
+    assert chat(gateway, poor, max_tokens=4096).status_code == 402  # not even 1024 tokens fit
+
+
+def test_the_bound_never_trusts_a_different_prompt_shape():
+    from lab.gateway.pricing import input_tokens_bound, input_tokens_upper_bound, prompt_shape
+    from lab.store.conversation import message_hash
+
+    messages = [{"role": "user", "content": "a" * 1000}]
+    body = {"model": "m", "messages": messages + [{"role": "user", "content": "b"}]}
+    previous = {"hashes": [message_hash(m) for m in messages], "prompt_tokens": 260,
+                "shape": prompt_shape({"model": "m"})}  # fmt: skip
+    bound, basis = input_tokens_bound(body, previous)
+    assert basis == "previous_call" and bound < input_tokens_upper_bound(body)
+    with_tools = {**body, "tools": [{"type": "function", "function": {"name": "bash"}}]}
+    assert input_tokens_bound(with_tools, previous)[1] == "bytes"  # tools add to the prompt
+    trimmed = {"model": "m", "messages": [{"role": "user", "content": "c"}, *body["messages"]]}
+    assert input_tokens_bound(trimmed, previous)[1] == "bytes"  # not a continuation
+    assert input_tokens_bound(body, None)[1] == "bytes"

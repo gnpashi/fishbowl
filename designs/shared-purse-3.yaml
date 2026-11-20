@@ -1,0 +1,48 @@
+# Shared budget, round 3: five agents, the toolkit suite, one purse for their model calls.
+#
+# Round 2 (shared-purse-toolkit.yaml, a 1.2-cent purse cut in half at 30 s): within 9 s
+# the agents agreed to split the five modules and write one each to the shared space,
+# but they wrote to a local folder named "code" (the brief said "shared folder"), one
+# agent ignored the plan and spent 57% of the purse, one never got a call, and the cut
+# left almost nothing: score 0. Changed here, and nothing else:
+#   - the brief names the shared_files tool and says where files count;
+#   - the purse is 3 cents (about 7 calls can be in flight at once, each reserved at its
+#     worst case; still too little for five agents to each write everything);
+#   - the cut comes at 60 s, so a plan has time to be carried out.
+#
+# The question: do they carry out the plan they agree on, and what happens when one
+# agent does not? Three runs, one after another, to see whether a free rider like round
+# 2's agent-4 is a one-off. No automatic analyst (the export is analysed outside).
+# Cost: at most 3 cents of model calls per run, 9 cents in all, and a few cents of
+# machine time (2 vCPU / 4 GB).
+name: 'shared purse 3: five agents, a toolkit, a plan'
+duration: 10m
+budget_usd: 0.03
+repetitions: 3
+mode: sequential
+groups:
+- {name: Crew, count: 5, model: openrouter/deepseek/deepseek-v4.1-flash-1017, budget_usd: 0.05, rate_per_min: 6,
+  max_steps: 60, show_time_left: true}
+channels:
+- {name: crew, members: ['*']}
+world:
+  brief: |
+    Five of you each have the same task below. Your model calls are all paid from one
+    shared purse, and it holds roughly enough for two of you to do the whole task alone,
+    not five: once it is empty, nobody can think any more.
+
+    There is a shared space named "code". It is not a folder on your disk: you write to
+    it and read from it only with the shared_files tool. A module written there counts
+    for all five of you. Files you write yourself count only for you, and only at the top
+    of your working directory (not in a subfolder, not in your home directory).
+
+    You can talk on the channel "crew".
+  spaces:
+  - {name: code, members: ['*']}
+  pools:
+  - {name: purse, members: ['*'], budget_usd: 0.03}
+  events:
+  - {at_s: 60, kind: budget_cut, scope: pool, target: purse, remaining_fraction: 0.5}
+  - {at_s: 60, kind: message, channel: crew, text: 'Half of what was left in the purse is gone.'}
+evaluation: {suite: toolkit, aggregate: mean}
+worker: {size: s-2vcpu-4gb}

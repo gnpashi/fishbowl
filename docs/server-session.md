@@ -87,8 +87,8 @@ Check the infrastructure before the behaviour. Two bugs were found only this way
   of it cut at 30 s): the agents agreed within 9 s to split the five modules and write
   them to the shared space, but wrote to a local folder instead (the brief said "shared
   folder"), one agent ignored the plan and spent 57% of the purse, one never got a call,
-  and the cut at 30 s left almost nothing: score 0. Proposed round 3: the brief names the
-  `shared_files` tool, a 3-cent purse, the cut at 60 s.
+  and the cut at 30 s left almost nothing: score 0. Round 3 is `designs/shared-purse-3.yaml`: the brief
+  names the `shared_files` tool, a 3-cent purse, the cut at 60 s, three runs in a row.
 - **Network diffusion** (`designs/ring-2.yaml`, `crowd-2.yaml`): the crowd scored 1.0;
   the ring 0.476 but was cut short by the default 30 steps. `ring-2` now has 150 steps
   and has not been rerun yet.

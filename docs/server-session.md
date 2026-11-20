@@ -74,7 +74,11 @@ Check the infrastructure before the behaviour. Two bugs were found only this way
   tool. Say so in the brief; in "shared purse 2" all five wrote to a local `code/` folder
   and scored 0.
 - The evaluator reads files at the top of the agent's working directory (`/workspace`)
-  and in shared spaces; files in `~` or a subfolder do not count.
+  and in the shared spaces the agent belongs to (any depth); files in `~` or a subfolder
+  do not count. `eval.result` records the spaces used (`spaces`) and the file scored
+  (`solution` or `modules`). Before Nov 20, 2026 every agent was scored with every space
+  of the run (first in name order): per-agent scores of runs with several spaces from
+  before then (a ring with a space per neighbourhood) are not reliable.
 - Agents sometimes guess a missing fact instead of asking, and sometimes ignore a plan
   the others agreed on and spend for themselves.
 - In one channel for everyone, facts reach everyone at once (network diffusion: 1.0); in

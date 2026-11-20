@@ -114,6 +114,16 @@ TASK_FIELDS = ("goal", "system_prompt", "model", "max_tokens", "max_steps", "max
                "allow_finish")  # fmt: skip
 
 
+def _spaces_of(spaces: list[dict[str, Any]], agent_id: str, everyone: list[str]) -> set[str]:
+    """The shared spaces an agent belongs to (members ["*"]: every agent of the run), by
+    the same rule as the gateway's (lab.gateway.files.spaces_of)."""
+    return {
+        s["name"]
+        for s in spaces
+        if agent_id in (everyone if s.get("members") == ["*"] else s.get("members") or [])
+    }
+
+
 class ManagerError(Exception):
     def __init__(self, message: str, status: int = 409):
         super().__init__(message)
@@ -2122,20 +2132,30 @@ class Manager:
                 ):
                     if not r["deleted"]:
                         shared[f"{r['space']}/{r['path']}"] = bytes(r["content"])
+                everyone = [a["agent_id"] for a in config["agents"]]
+                spaces = (config.get("world") or {}).get("spaces") or []
                 scores = []
                 for agent in config["agents"]:
                     agent_id = agent["agent_id"]
                     image = snapshot["specs"][agent["spec_id"]]["config"]["image"]
+                    # Only the spaces this agent belongs to count for it, as its task says
+                    # ("a file there counts for everyone in it"). Every agent used to get
+                    # every space of the run, and the suites take the first copy that
+                    # imports in name order: in a ring with one space per neighbourhood,
+                    # 30 of 50 agents were scored on hood-0's file.
+                    mine = _spaces_of(spaces, agent_id, everyone)
+                    own_shared = {k: v for k, v in shared.items() if k.split("/", 1)[0] in mine}
                     try:
                         result = self.runner.evaluate(
                             run_id, agent_id, image=image, suite=suite,
-                            workspace_tar=workspaces.get(agent_id), shared=shared,
+                            workspace_tar=workspaces.get(agent_id), shared=own_shared,
                         )  # fmt: skip
                     except Exception as exc:
                         logger.exception("evaluating %s/%s failed", run_id, agent_id)
                         result = {"passed": 0, "total": 1, "score": 0.0, "success": False,
                                   "error": f"{type(exc).__name__}: {exc}"[:500]}  # fmt: skip
                     result["had_workspace"] = agent_id in workspaces
+                    result["spaces"] = sorted(mine)  # the shared spaces it was scored with
                     scores.append(result)
                     self._event(conn, run["experiment_id"], run_id, "eval.result",
                                 {"agent_id": agent_id, "suite": suite.name, **result},

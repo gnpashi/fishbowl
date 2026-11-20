@@ -124,6 +124,44 @@ def test_shared_files_reach_the_evaluator(manager, runner, db_file):
     assert shared == {"team/solution.py": b"pass"}
 
 
+def test_each_agent_is_scored_only_with_the_spaces_it_belongs_to(manager, runner, db_file):
+    """A file in a shared space counts for the members of that space only. Every agent
+    used to get every space, and the suites take the first copy in name order: in a ring
+    with a space per neighbourhood, 30 of 50 agents were scored on hood-0's file."""
+    from lab.store import read_events
+
+    agents = ["agent-1", "agent-2", "agent-3"]
+    spec = manager.create_spec("w", {"goal": "solve", "model": "mock-model"})["id"]
+    exp = manager.create_experiment(
+        "eval", [{"agent_id": a, "spec_id": spec} for a in agents], 60, 1.0,
+        world={"spaces": [{"name": "hood-0", "members": ["agent-1", "agent-2"]},
+                          {"name": "hood-1", "members": ["agent-2", "agent-3"]},
+                          {"name": "all", "members": ["*"]}]},
+        evaluation={"suite": "intervals"},
+    )  # fmt: skip
+    run = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    conn = connect(db_file)
+    for space in ("hood-0", "hood-1", "all"):
+        conn.execute("INSERT INTO shared_files (run_id, space, path, version, content, size,"
+                     " sha256, agent_id, created_at) VALUES (?, ?, 'solution.py', 1, ?, 4, 'x',"
+                     " 'agent-2', 'now')", (run, space, space.encode()))  # fmt: skip
+    conn.close()
+    finish(manager, runner, run, agents, db_file)
+    given = {c[1][1]: sorted(c[1][4]) for c in runner.calls if c[0] == "evaluate"}
+    assert given == {
+        "agent-1": ["all/solution.py", "hood-0/solution.py"],
+        "agent-2": ["all/solution.py", "hood-0/solution.py", "hood-1/solution.py"],
+        "agent-3": ["all/solution.py", "hood-1/solution.py"],
+    }
+    conn = connect(db_file)
+    results = {
+        e.agent_id: e.payload for e in read_events(conn, run_id=run, type="eval.result").events
+    }
+    conn.close()
+    assert results["agent-3"]["spaces"] == ["all", "hood-1"]  # recorded with the score
+
+
 def test_evaluation_validation(manager):
     spec = manager.create_spec("w", {"goal": "x"})["id"]
     agents = [{"agent_id": "a", "spec_id": spec}]

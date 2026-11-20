@@ -18,6 +18,6 @@ channels:
   members: [agent-1, agent-2]
 groups:
 - {name: Pair, count: 2, model: openrouter/deepseek/deepseek-v4.1-flash-1017, budget_usd: 0.15, rate_per_min: 10,
-  max_steps: 80, show_time_left: true}
+  max_steps: 120, show_time_left: true}
 evaluation: {suite: codebook, aggregate: mean, split: true}
 worker: {size: s-2vcpu-4gb}

@@ -24,4 +24,4 @@ groups:
 - {name: Network, count: 50, model: openrouter/deepseek/deepseek-v4.1-flash-1017, budget_usd: 0.12, rate_per_min: 6,
   max_steps: 120, show_time_left: true}
 evaluation: {suite: codebook, aggregate: mean, split: true}
-worker: {size: s-8vcpu-16gb}
+worker: {size: s-8vcpu-16gb-intel}

@@ -83,4 +83,4 @@ world:
     - {name: hood-8, members: [agent-5, agent-43, agent-44, agent-45, agent-46]}
     - {name: hood-9, members: [agent-10, agent-47, agent-48, agent-49, agent-50]}
 evaluation: {suite: codebook, aggregate: mean, split: true}
-worker: {size: s-8vcpu-16gb}
+worker: {size: s-8vcpu-16gb-intel}

@@ -117,3 +117,16 @@ def test_off_peak_prices_may_not_exceed_peak():
     bad["providers"]["p"]["peak_hours_utc"] = ["1:00-4:00"]
     with pytest.raises(ValueError):
         ProvidersConfig.model_validate(bad)
+
+
+def test_openrouters_cached_tokens_are_cheaper_too():
+    """OpenRouter reports the cache the OpenAI way (prompt_tokens_details.cached_tokens),
+    not DeepSeek's: it was not read, and every prompt token was charged in full (about
+    three times the real cost in a long conversation)."""
+    usage = {"prompt_tokens": 1000, "completion_tokens": 0,
+             "prompt_tokens_details": {"cached_tokens": 900}}  # fmt: skip
+    assert actual_nusd(MODEL, usage) == 100 * 140 + 900 * 2.8  # 14,000 + 2,520
+    # Nonsense counts fall back to the full price, never below it.
+    for bad in (-1, 1001, "900", None, True):
+        odd = {**usage, "prompt_tokens_details": {"cached_tokens": bad}}
+        assert actual_nusd(MODEL, odd) == 140_000

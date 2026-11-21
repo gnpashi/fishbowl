@@ -152,8 +152,13 @@ def actual_nusd(model: Model, usage: dict[str, Any], off_peak: bool = False) -> 
         return None
     if prompt < 0 or completion < 0:
         return None
-    hit = usage.get("prompt_cache_hit_tokens")
+    hit = usage.get("prompt_cache_hit_tokens")  # DeepSeek's own API
     miss = usage.get("prompt_cache_miss_tokens")
+    details = usage.get("prompt_tokens_details")  # OpenAI's format, used by OpenRouter
+    if not isinstance(hit, int) and isinstance(details, dict):
+        cached = details.get("cached_tokens")
+        if isinstance(cached, int) and not isinstance(cached, bool) and 0 <= cached <= prompt:
+            hit, miss = cached, prompt - cached
     if isinstance(hit, int) and isinstance(miss, int) and hit >= 0 and miss >= 0:
         cost_in = _nusd(miss, prices.price_in_per_m) + _nusd(hit, prices.price_in_cached_per_m)
     else:  # no cache breakdown: charge every prompt token at the full price

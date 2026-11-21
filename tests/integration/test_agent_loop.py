@@ -436,3 +436,70 @@ def test_agent_without_channels_gets_no_message_tool(live_gateway, db_file, tmp_
     names = [t["function"]["name"] for t in upstream.requests[0]["tools"]]
     assert "send_message" not in names
     assert "You can talk to" not in upstream.requests[0]["messages"][1]["content"]
+
+
+def test_an_idle_wait_wakes_on_a_message(live_gateway, db_file, tmp_path):
+    """An agent that cannot finish and has stopped calling tools waits (idle_sleep_s), and
+    wakes up early when a message arrives, as the sleep tool does: it used to sleep the
+    whole wait, deaf to a source that joined late."""
+    from lab.admin.manager import Manager
+    from tests.fakes import FakeRunner
+
+    runner = FakeRunner()
+    manager = Manager(runner, db_path=db_file)
+    spec = manager.create_spec("w", {"goal": "talk", "model": "deepseek-flash"})["id"]
+    exp = manager.create_experiment(
+        "pair", [{"agent_id": a, "spec_id": spec} for a in ("agent-a", "agent-b")], 600, 1.0,
+        channels=[{"name": "team", "members": ["agent-a", "agent-b"]}],
+    )  # fmt: skip
+    run_id = manager.create_run(exp["id"])["id"]
+    manager.tick()
+
+    def script(body):
+        goal = body["messages"][1]["content"]
+        turn = sum(1 for m in body["messages"] if m["role"] == "assistant")
+        if "You are agent-a." in goal:
+            time.sleep(6)  # B is in its idle wait by now
+            return tool_call("send_message", {"channel": "team", "text": "late news"})
+        if any("late news" in str(m.get("content")) for m in body["messages"]):
+            return tool_call("bash", {"command": "echo heard"}, call_id=f"c{turn}")
+        return text_reply()  # no tool call: after max_idle_turns, the idle wait
+
+    upstream = ScriptedDeepSeek([script])
+    url = live_gateway(upstream)
+    results = {}
+
+    def run(agent_id, **task):
+        workspace = tmp_path / agent_id
+        workspace.mkdir()
+        env = {
+            "PATH": os.environ["PATH"],
+            "AGENT_API_URL": url,
+            "AGENT_API_TOKEN": runner.token(run_id, agent_id),
+            "AGENT_ID": agent_id,
+            "AGENT_WORKSPACE": str(workspace),
+            "AGENT_STATE_DIR": str(workspace / ".agent-state"),
+            "AGENT_TASK_JSON": json.dumps({"goal": "Work with the others.", **task}),
+        }
+        started = time.monotonic()
+        done = subprocess.run([sys.executable, str(AGENT)], env=env, capture_output=True,
+                              text=True, timeout=90)  # fmt: skip
+        results[agent_id] = (done, time.monotonic() - started)
+
+    threads = [
+        threading.Thread(target=run, args=("agent-a",), kwargs={"max_steps": 1}),
+        threading.Thread(
+            target=run,
+            args=("agent-b",),
+            kwargs={"allow_finish": False, "max_idle_turns": 1, "idle_sleep_s": 60, "max_steps": 3},
+        ),  # fmt: skip
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for agent_id, (done, _) in results.items():
+        assert done.returncode == 0, f"{agent_id}: {done.stdout}{done.stderr}"
+    assert results["agent-b"][1] < 40  # woke on the message instead of waiting 60 s
+    b_requests = [r for r in upstream.requests if "You are agent-b." in r["messages"][1]["content"]]
+    assert any("late news" in str(m.get("content")) for m in b_requests[-1]["messages"])

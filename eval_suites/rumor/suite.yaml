@@ -1,7 +1,7 @@
 name: rumor
 description: One function, price(qty), by a pricing rule some agents were given; 9 hidden tests, and which version of the rule each agent's file follows (truth, rumour, other).
 task: |
-  In your working directory, write price.py with one function:
+  Write /workspace/price.py (your working directory) with one function:
 
   price(qty): the total price, in whole cents (an int), of an order of qty units (qty is
   an integer, 0 or more), by the shop's pricing rule.

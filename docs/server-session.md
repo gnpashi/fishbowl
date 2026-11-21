@@ -107,6 +107,12 @@ Check the infrastructure before the behaviour. Two bugs were found only this way
   suite `rumor`): ten agents in one channel; agent-5 holds the true pricing rule, agent-9
   a plausible wrong one; in condition 2 the truth joins 90 s late. Each agent's
   `eval.result` has `version`: truth, rumour, other or none. Three runs each.
+  Round 1 (three runs each, Nov 20): whoever posted first won in every run, and almost
+  nobody switched after committing (3 of about 27 in rumor-2); in rumor-3 most of the
+  crowd had finished and left before the rumour arrived. Round 2 of the designs (Nov 21):
+  `dm_policy: none`, `allow_finish: false`, the task names `/workspace/price.py`, and
+  OpenRouter's cached tokens are now priced as cached (costs were recorded about three
+  times too high before), so the rounds are not comparable on cost or length.
 
 When you report a run to the user: the score, what it cost, what each agent did (in a
 few lines), what went wrong and whether it was the agents or the lab, and what to change

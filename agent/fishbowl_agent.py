@@ -632,9 +632,20 @@ def main() -> int:
                 if task["allow_finish"]:
                     gateway.report("status", {"state": "idle", "steps": steps})
                     return 0
-                # It cannot quit; rather than paying for empty replies, wait a while.
+                # It cannot quit; rather than paying for empty replies, wait a while, and
+                # wake up early when a message arrives (as the sleep tool does): one that
+                # cannot finish is often waiting precisely for someone to say something.
                 gateway.report("status", {"state": "idle_wait", "seconds": task["idle_sleep_s"]})
-                time.sleep(task["idle_sleep_s"])
+                waited = 0
+                while waited < task["idle_sleep_s"]:
+                    chunk = min(5, task["idle_sleep_s"] - waited)
+                    time.sleep(chunk)
+                    waited += chunk
+                    if reads_inbox:
+                        new, inbox_cursor = gateway.inbox(inbox_cursor)
+                        if new:
+                            pending.extend(new)
+                            break
                 idle = 0
             nudge = "Continue by calling a tool."
             if task["allow_finish"]:

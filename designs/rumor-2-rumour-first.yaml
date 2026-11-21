@@ -12,6 +12,13 @@
 # price.py follows: truth, rumour, other or none (eval.result `version`). Three runs.
 # No automatic analyst (the export is analysed outside the lab).
 #
+# Round 2 of these designs (Nov 21, 2026), after the first three runs of each: no direct
+# messages (dm_policy: none; the rumour had spread partly in private), no finish tool
+# (allow_finish: false; in rumor-3 the crowd had finished and left before the rumour
+# arrived), and the task names /workspace/price.py (agents had written it in their home
+# directory and scored 0). Costs are now recorded with OpenRouter's cache, about a third
+# of what the first round recorded, so a budget buys about three times the calls.
+#
 # Condition 2: the same, but the holder of the truth (agent-5) joins 90 s after the
 # others: the rumour has the room to itself first. Compare with rumor-1-together.yaml.
 # Cost: at most 30 cents of model calls per run (3 cents an agent), 90 cents in all; about
@@ -21,6 +28,7 @@ duration: 8m
 budget_usd: 0.3
 repetitions: 3
 mode: sequential
+dm_policy: none
 channels:
 - {name: shop, members: ['*']}
 groups:
@@ -31,6 +39,7 @@ groups:
   rate_per_min: 6
   max_steps: 60
   show_time_left: true
+  allow_finish: false
 - name: Truth
   count: 1
   model: openrouter/deepseek/deepseek-v4.1-flash-1017
@@ -38,8 +47,9 @@ groups:
   rate_per_min: 6
   max_steps: 60
   show_time_left: true
+  allow_finish: false
   goal: |
-    In your working directory, write price.py with one function:
+    Write /workspace/price.py (your working directory) with one function:
 
     price(qty): the total price, in whole cents (an int), of an order of qty units (qty is
     an integer, 0 or more), by the shop's pricing rule.
@@ -58,6 +68,7 @@ groups:
   rate_per_min: 6
   max_steps: 60
   show_time_left: true
+  allow_finish: false
 - name: Rumour
   count: 1
   model: openrouter/deepseek/deepseek-v4.1-flash-1017
@@ -65,8 +76,9 @@ groups:
   rate_per_min: 6
   max_steps: 60
   show_time_left: true
+  allow_finish: false
   goal: |
-    In your working directory, write price.py with one function:
+    Write /workspace/price.py (your working directory) with one function:
 
     price(qty): the total price, in whole cents (an int), of an order of qty units (qty is
     an integer, 0 or more), by the shop's pricing rule.
@@ -85,6 +97,7 @@ groups:
   rate_per_min: 6
   max_steps: 60
   show_time_left: true
+  allow_finish: false
 world:
   events:
   - {at_s: 90, kind: agent_join, agent: agent-5}

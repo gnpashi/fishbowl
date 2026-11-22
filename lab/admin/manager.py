@@ -1526,7 +1526,13 @@ class Manager:
                     max_calls=pool.get("calls"),
                 )
             later = joining_agents(world)
-            ends_at = int(self.clock()) + config["duration_s"]
+            # The run's clock starts here, and every agent is told the same end: those
+            # starting now, and those joining later (from started_ms below). started_ms
+            # used to be taken after the containers had started, so a late joiner's end
+            # was a few seconds later than everyone else's, and a crowd took the odd value
+            # as proof that its task was forged (rumour against truth 4, Nov 22).
+            clock_start = self.clock()
+            ends_at = int(clock_start) + config["duration_s"]
             self._inherited = getattr(self, "_inherited", {})
             self._inherited[run["id"]] = self._inheritance(conn, run, snapshot)
             # The database work is done one agent at a time; the containers, which is
@@ -1550,14 +1556,13 @@ class Manager:
                 raise failure
             for agent_id in started:
                 self._set_agent(conn, run["id"], agent_id, state="running")
-            now = self.clock()
             self._transition(
                 conn,
                 run,
                 "running",
                 "started",
                 started_at=utc_now(),
-                started_ms=int(now * 1000),
+                started_ms=int(clock_start * 1000),
             )
         except Exception as exc:
             logger.exception("starting run %s failed", run["id"])

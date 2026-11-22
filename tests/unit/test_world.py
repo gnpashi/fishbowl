@@ -180,6 +180,26 @@ def test_agent_join_starts_later_and_reads_the_board(lab, db_file):
     assert [m["text"] for m in board] == ["before you came"]
 
 
+def test_an_agent_that_joins_later_is_told_the_same_end_as_everyone(lab, db_file):
+    """Starting the containers takes time. The run's clock used to start after them, so
+    a late joiner's end (from the run's start) was seconds later than the others', and a
+    crowd took the odd value as proof that the late agent's task was forged."""
+    manager, runner, clock, client, start, headers = lab
+    real_start = runner.start
+
+    def slow_start(spec):  # each container takes 2 s to start
+        clock.now += 2
+        return real_start(spec)
+
+    runner.start = slow_start
+    world = {"events": [{"at_s": 30, "kind": "agent_join", "agent": "agent-3"}]}
+    run = start(world=world)
+    clock.now += 31
+    manager.tick()
+    ends = {a: runner.containers[(run, a)]["spec"].task["ends_at"] for a in AGENTS}
+    assert len(set(ends.values())) == 1, ends
+
+
 def test_message_budget(lab, db_file):
     manager, runner, clock, client, start, headers = lab
     channels = [{"name": "all", "members": ["*"]}]

@@ -38,6 +38,24 @@ python3 lab/tools/lab_cli.py runs                        # the latest runs
 The Admin API is at `http://127.0.0.1:8100` (set `FISHBOWL_ADMIN_URL` if not). A run
 waits 3-4 minutes for a cloud worker to boot when none is idle.
 
+## Delivering a batch (always with its exports)
+
+Results go to the data repository, `gnpashi/fishbowl-data` (clone it next to this one,
+e.g. `~/fishbowl-data`), never to this repository: exports in this one's history would
+stay there forever. Every batch carries its exports; a report alone cannot be checked.
+
+```
+cd ~/fishbowl-data && git pull
+python3 ~/Fishbowl/lab/tools/lab_cli.py bundle batches/<YYYY-MM-DD>-<short-name> \
+    --experiment exp-... --experiment exp-...      # every ended run of these experiments
+```
+
+`bundle` writes each run's export (`<experiment-name>/<run-id>.tar.gz`), `index.json` and
+`INDEX.md` (each run's score, cost, length; each agent's last status, version, file
+scored, cost and calls), all read from the exports. Write your analysis as
+`REPORT.md` in the same folder, then `git add batches && git commit && git push`. Say in
+the report which lab commit ran (`/health` gives it) and which designs.
+
 ## Reading an export
 
 An export folder holds `task.md` (what each agent was told, how it is scored: read it

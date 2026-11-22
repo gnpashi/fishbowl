@@ -6,6 +6,8 @@
     python3 lab/tools/lab_cli.py wait run-1234abcd                    # until ended and scored
     python3 lab/tools/lab_cli.py export run-1234abcd -o ~/exports     # downloads and unpacks
     python3 lab/tools/lab_cli.py runs                                 # the latest runs
+    python3 lab/tools/lab_cli.py bundle ../fishbowl-data/batches/2026-11-22-x \
+        --experiment exp-1234abcd --experiment exp-5678ef01             # a batch, with its index
 
 Standard library only, so it runs as any user with python3 (no Docker, no lab code): it
 only calls the Admin API on this machine (FISHBOWL_ADMIN_URL, default
@@ -16,8 +18,10 @@ the design's agents, budget, length and machine first, for the person to approve
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
+import re
 import sys
 import tarfile
 import time
@@ -146,6 +150,101 @@ def cmd_export(args) -> int:
     return 0
 
 
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:60] or "experiment"
+
+
+def summarize_export(data: bytes) -> dict:
+    """What an export says about its run, from its own files: each agent's last status,
+    its evaluation (score, version, the file scored) and what its calls cost."""
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        events_member = next((m for m in tar if m.name.endswith("/events.jsonl")), None)
+        if events_member is None:
+            return {}
+        raw = tar.extractfile(events_member).read().decode("utf-8", errors="replace")
+    agents: dict[str, dict] = {}
+    cost = 0.0
+    for line in raw.splitlines():
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        a, p = e.get("agent_id"), e.get("payload") or {}
+        if e.get("type") == "agent.report" and a and p.get("kind") == "status":
+            agents.setdefault(a, {})["last_status"] = (p.get("data") or {}).get("state")
+        elif e.get("type") == "eval.result" and a:
+            agents.setdefault(a, {}).update(
+                {k: p[k] for k in ("score", "passed", "total", "version", "solution") if k in p}
+            )
+        elif e.get("type") == "budget.settled":
+            cost += p.get("actual_usd") or 0
+            if a:
+                info = agents.setdefault(a, {})
+                info["cost_usd"] = round(info.get("cost_usd", 0) + (p.get("actual_usd") or 0), 6)
+                info["calls"] = info.get("calls", 0) + 1
+    return {"cost_usd": round(cost, 6), "agents": dict(sorted(agents.items()))}
+
+
+def cmd_bundle(args) -> int:
+    """Download the exports of a batch of ended runs into OUT, one folder per experiment,
+    with index.json and INDEX.md: each run's result, cost and length, and each agent's
+    last status and evaluation, read from the exports themselves."""
+    out = Path(args.out).expanduser()
+    runs = call("GET", "/api/runs?view=list")
+    wanted = [r for r in runs if r["id"] in set(args.runs or [])
+              or r["experiment_id"] in set(args.experiment or [])]  # fmt: skip
+    if not wanted:
+        print("no runs match")
+        return 1
+    index = []
+    for run in wanted:
+        if run["state"] not in ENDED:
+            print(f"skipped {run['id']}: it has not ended ({run['state']})")
+            continue
+        full = call("GET", f"/api/runs/{run['id']}")
+        folder = out / slug(full.get("experiment_name") or run["experiment_id"])
+        folder.mkdir(parents=True, exist_ok=True)
+        data = call("GET", f"/api/runs/{run['id']}/export", raw=True, timeout=600)
+        (folder / f"{run['id']}.tar.gz").write_bytes(data)
+        evaluation = full.get("evaluation") or {}
+        entry = {
+            "run": run["id"], "experiment": run["experiment_id"],
+            "experiment_name": full.get("experiment_name"), "state": full["state"],
+            "end_reason": full.get("end_reason"), "started_at": full.get("started_at"),
+            "elapsed_s": full.get("elapsed_s"), "score": evaluation.get("score"),
+            "export": f"{folder.name}/{run['id']}.tar.gz", "export_kb": len(data) // 1024,
+            **summarize_export(data),
+        }  # fmt: skip
+        index.append(entry)
+        print(f"{entry['export']}  score {entry['score']}  ${entry.get('cost_usd', 0):.4f}")
+    (out / "index.json").write_text(json.dumps({"runs": index}, indent=1) + "\n")
+    lines = ["| experiment | run | score | cost | elapsed | agents: last status | versions |",
+             "|---|---|---|---|---|---|---|"]  # fmt: skip
+    for e in index:
+        agents = e.get("agents") or {}
+        statuses = ", ".join(
+            f"{k} {v}"
+            for k, v in sorted(_count(a.get("last_status") for a in agents.values()).items())
+        )
+        versions = ", ".join(
+            f"{k} {v}" for k, v in sorted(_count(a.get("version") for a in agents.values()).items())
+        )
+        cost = e.get("cost_usd", 0)
+        lines.append(f"| {e['experiment_name']} | `{e['run']}` | {e['score']} | ${cost:.4f}"
+                     f" | {e['elapsed_s']} s | {statuses} | {versions or '-'} |")  # fmt: skip
+    (out / "INDEX.md").write_text("# Runs in this batch\n\n" + "\n".join(lines) + "\n")
+    print(f"\n{len(index)} runs in {out} (index.json, INDEX.md)")
+    return 0
+
+
+def _count(values) -> dict:
+    out: dict[str, int] = {}
+    for v in values:
+        if v is not None:
+            out[str(v)] = out.get(str(v), 0) + 1
+    return out
+
+
 def cmd_runs(args) -> int:
     runs = call("GET", "/api/runs?view=list")
     for run in runs[-args.last :]:
@@ -176,6 +275,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("run")
     p.add_argument("-o", "--out", default="~/fishbowl-exports")
     p.set_defaults(fn=cmd_export)
+    p = sub.add_parser("bundle", help="a batch's exports and an index, e.g. for fishbowl-data")
+    p.add_argument("out", help="the batch's folder, e.g. ../fishbowl-data/batches/2026-11-22-x")
+    p.add_argument("--experiment", action="append", help="every ended run of it (repeatable)")
+    p.add_argument("--runs", nargs="*", help="these runs")
+    p.set_defaults(fn=cmd_bundle)
     p = sub.add_parser("runs", help="the latest runs")
     p.add_argument("--last", type=int, default=15)
     p.set_defaults(fn=cmd_runs)

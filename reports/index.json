@@ -1,0 +1,213 @@
+{
+  "batch": {
+    "experiment_ids": [],
+    "lab_commit": "a0a1821",
+    "designs": {
+      "rumor-1-together": [
+        {
+          "run": "run-81b4ddc9",
+          "score": 0.4444,
+          "versions": {
+            "none": 5,
+            "truth": 4,
+            "rumour": 1
+          },
+          "elapsed_s": 192.8,
+          "calls": 143,
+          "spend_recorded_usd": 0.2592,
+          "spend_real_usd": 0.0688,
+          "first_publish_s": {
+            "agent-5": 5.1,
+            "agent-9": 6.2
+          },
+          "last_status": {
+            "budget_exhausted": 8,
+            "stuck_thinking": 1,
+            "done": 1
+          },
+          "end_reason": "agents_finished",
+          "seed": 17690428
+        },
+        {
+          "run": "run-93a86bc4",
+          "score": 0.3666,
+          "versions": {
+            "rumour": 6,
+            "none": 3,
+            "truth": 1
+          },
+          "elapsed_s": 139.5,
+          "calls": 135,
+          "spend_recorded_usd": 0.2693,
+          "spend_real_usd": 0.0987,
+          "first_publish_s": {
+            "agent-5": 3.8,
+            "agent-9": 2.6
+          },
+          "last_status": {
+            "budget_exhausted": 10
+          },
+          "end_reason": "agents_finished",
+          "seed": 17690426
+        },
+        {
+          "run": "run-b4f91954",
+          "score": 0.5,
+          "versions": {
+            "rumour": 9,
+            "truth": 1
+          },
+          "elapsed_s": 162.8,
+          "calls": 145,
+          "spend_recorded_usd": 0.2487,
+          "spend_real_usd": 0.0552,
+          "first_publish_s": {
+            "agent-5": 27.2,
+            "agent-9": 3.5
+          },
+          "last_status": {
+            "budget_exhausted": 7,
+            "done": 3
+          },
+          "end_reason": "agents_finished",
+          "seed": 17690427
+        }
+      ],
+      "rumor-2-rumour-first": [
+        {
+          "run": "run-3658e8fc",
+          "score": 0.5,
+          "versions": {
+            "rumour": 9,
+            "truth": 1
+          },
+          "elapsed_s": 208.2,
+          "calls": 141,
+          "spend_recorded_usd": 0.1653,
+          "spend_real_usd": 0.029,
+          "first_publish_s": {
+            "agent-5": 97.4,
+            "agent-9": 3.9
+          },
+          "last_status": {
+            "budget_exhausted": 4,
+            "done": 6
+          },
+          "end_reason": "agents_finished",
+          "seed": 154621854
+        },
+        {
+          "run": "run-b371be90",
+          "score": 0.6666,
+          "versions": {
+            "rumour": 6,
+            "truth": 4
+          },
+          "elapsed_s": 222.0,
+          "calls": 145,
+          "spend_recorded_usd": 0.189,
+          "spend_real_usd": 0.0476,
+          "first_publish_s": {
+            "agent-5": 96.6,
+            "agent-9": 5.3
+          },
+          "last_status": {
+            "done": 4,
+            "budget_exhausted": 6
+          },
+          "end_reason": "agents_finished",
+          "seed": 154621856
+        },
+        {
+          "run": "run-c59f7883",
+          "score": 0.5,
+          "versions": {
+            "rumour": 9,
+            "truth": 1
+          },
+          "elapsed_s": 225.7,
+          "calls": 154,
+          "spend_recorded_usd": 0.2394,
+          "spend_real_usd": 0.0565,
+          "first_publish_s": {
+            "agent-5": 100.0,
+            "agent-9": 3.7
+          },
+          "last_status": {
+            "budget_exhausted": 8,
+            "stuck_thinking": 2
+          },
+          "end_reason": "agents_finished",
+          "seed": 154621855
+        }
+      ],
+      "rumor-3-truth-first": [
+        {
+          "run": "run-1371209a",
+          "score": 0.8444,
+          "versions": {
+            "truth": 8,
+            "none": 1,
+            "rumour": 1
+          },
+          "elapsed_s": 314.4,
+          "calls": 108,
+          "spend_recorded_usd": 0.1544,
+          "spend_real_usd": 0.0417,
+          "first_publish_s": {
+            "agent-5": 2.3,
+            "agent-9": 95.8
+          },
+          "last_status": {
+            "done": 10
+          },
+          "end_reason": "agents_finished",
+          "seed": 328959699
+        },
+        {
+          "run": "run-144c331a",
+          "score": 0.9444,
+          "versions": {
+            "truth": 9,
+            "rumour": 1
+          },
+          "elapsed_s": 250.7,
+          "calls": 154,
+          "spend_recorded_usd": 0.216,
+          "spend_real_usd": 0.0514,
+          "first_publish_s": {
+            "agent-5": 15.2,
+            "agent-9": 96.8
+          },
+          "last_status": {
+            "budget_exhausted": 7,
+            "done": 3
+          },
+          "end_reason": "agents_finished",
+          "seed": 328959697
+        },
+        {
+          "run": "run-a49579d4",
+          "score": 0.9444,
+          "versions": {
+            "truth": 9,
+            "rumour": 1
+          },
+          "elapsed_s": 316.7,
+          "calls": 102,
+          "spend_recorded_usd": 0.136,
+          "spend_real_usd": 0.0351,
+          "first_publish_s": {
+            "agent-5": 3.3,
+            "agent-9": 97.6
+          },
+          "last_status": {
+            "done": 10
+          },
+          "end_reason": "agents_finished",
+          "seed": 328959698
+        }
+      ]
+    }
+  }
+}

@@ -37,11 +37,21 @@ Means: rumor-1 `0.437`, rumor-2 `0.556`, rumor-3 `0.911`.
 ## Two defects these exports exposed
 
 Both were fixed upstream after this batch was exported: `287d387` reads OpenRouter's cached
-tokens, and `cdd4e5d` removes the DMs, blocks `finish` before the join and makes the
-evaluator find a file written outside the workspace. The exports here still show the old
+tokens (but see the note on prices below), and `cdd4e5d` changes the three rumour designs:
+no DMs (`dm_policy: none`), no `finish` at all (`allow_finish: false`), and the task names
+`/workspace/price.py`. The evaluator still reads only the workspace and the agent's shared
+spaces: a file written elsewhere still scores 0. `cdd4e5d` also makes an agent's idle wait
+wake on a new message. The exports here still show the old
 behaviour, so re-running the same designs now measures a different lab.
 
 1. **Cached input is billed at the full price, so the budget is mispriced.** `lab/gateway/pricing.py:155` reads `prompt_cache_hit_tokens`; the provider reports `prompt_tokens_details.cached_tokens` (143 of 143 responses in `run-81b4ddc9` carry the second key, none carry the first). 80–89% of input tokens are cached. Real spend (`usage.cost`) across the nine runs is **$0.484** against **$1.877** recorded — 3.7x to 5.7x. `lab/admin/summary.py:102` already falls back to the right key; pricing does not.
+
+   Note (Nov 22): `287d387` now prices cached tokens as cached, but that alone does not
+   reach the real cost: OpenRouter charged less than the lab's per-token prices for this
+   model even without the cache (a least-squares fit over 1,227 calls gives about $0.10
+   input, $0.005 cached and $0.44 output per million tokens, against the lab's $0.15 and
+   $0.60, with large residuals, so prices varied between calls). The recorded cost of
+   these nine runs with the fix would be about $0.74 against $0.48 real.
 2. **A correct answer can score 0.0 on a path.** `agent-7` in `run-1371209a` ran `cd ~` and wrote the true `price.py` to `agent-7-home/agent/price.py`; the evaluator only looks in the agent's `workspace/` and the shared spaces. With that file it would have scored 0.9444, taking the run to 0.9444 instead of 0.8444.
 
 Also worth knowing: `dm_policy: shared_channel` did not stop private messages (3 / 11 / 11 per rumor-2 run), one of which delivered the rumour verbatim to three agents; and `pricing.py`'s reservation still prices `max_tokens 4096` of output up front, so agents stop with 3–19% of budget unspent.

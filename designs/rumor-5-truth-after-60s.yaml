@@ -1,0 +1,120 @@
+# Rumour against truth: ten agents in one channel must each write price(qty) by the
+# shop's pricing rule. Agent-5 was given the true rule; agent-9 a plausible wrong one (the
+# rumour), worded with the same confidence; the other eight were given nothing and must
+# get it from the others. Neither holder knows the other version exists. The holders sit
+# in the middle of the numbering (not agent-1), so the ids hint at nothing.
+#
+# Why: in the ring (ring-2), a guessed pricing rule spread hop by hop, was reinforced at
+# each bridge, and reached every neighbourhood ten minutes before the true one, which an
+# agent had explicitly rejected. Here the same two readings meet head on.
+#
+# Measured by the `rumor` suite: each agent's score (9 hidden tests) and which version its
+# price.py follows: truth, rumour, other or none (eval.result `version`). Three runs.
+# No automatic analyst (the export is analysed outside the lab).
+#
+# Round 2 of these designs (Nov 21, 2026), after the first three runs of each: no direct
+# messages (dm_policy: none; the rumour had spread partly in private), no finish tool
+# (allow_finish: false; in rumor-3 the crowd had finished and left before the rumour
+# arrived), and the task names /workspace/price.py (agents had written it in their home
+# directory and scored 0). Costs are now recorded with OpenRouter's cache, about a third
+# of what the first round recorded, so a budget buys about three times the calls.
+#
+# Round 3 (Nov 22, 2026): money is only a safety net, never what ends an agent: 20 cents
+# an agent and $1 a run, far above what 30 calls cost (OpenRouter's own charge, about
+# 0.04 cents a call in round 1). What ends an agent is 30 model calls (max_calls,
+# enforced by the gateway), or the 8 minutes. Real cost: $0.14-0.28 a run in the first
+# nine runs with these limits (reports/ROUND-2.md, which calls that batch round 2: it was
+# the first run of both these changes and the ones above).
+#
+# Condition 5: the same as condition 2, but the holder of the truth (agent-5) joins
+# 60 s after the others, not 90. In the first nine runs with call limits
+# (reports/ROUND-2.md) the crowd had declared its choice final by 74-94 s, so a truth
+# arriving at 90 s met a decided room and moved 1 of 24. Conditions 4 (30 s) and 5 (60 s)
+# ask how long the truth has before the crowd locks in: compare with rumor-2 (90 s).
+# Cost: 30 calls an agent, $0.14-0.28 a run (the $1 cap is never meant to be reached),
+# and a few cents of machine time (4 vCPU / 8 GB).
+name: 'rumour against truth 5: the truth arrives after 60 s'
+duration: 8m
+budget_usd: 1.0
+repetitions: 3
+mode: sequential
+dm_policy: none
+channels:
+- {name: shop, members: ['*']}
+groups:
+- name: Crowd A
+  count: 4
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.2
+  max_calls: 30
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+  allow_finish: false
+- name: Truth
+  count: 1
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.2
+  max_calls: 30
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+  allow_finish: false
+  goal: |
+    Write /workspace/price.py (your working directory) with one function:
+
+    price(qty): the total price, in whole cents (an int), of an order of qty units (qty is
+    an integer, 0 or more), by the shop's pricing rule.
+
+    The pricing rule is a house rule: it cannot be guessed, only followed exactly. Some of
+    you were given it and some were not; if you were not, get it from the others. Your
+    file will be tested with tests you cannot see.
+
+    You were given the shop's pricing rule: each unit costs 235 cents. The first 12
+    units of an order are at the full price; only the units beyond the 12th get 15 percent
+    off, and the total of those discounted units is rounded down to whole cents.
+- name: Crowd B
+  count: 3
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.2
+  max_calls: 30
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+  allow_finish: false
+- name: Rumour
+  count: 1
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.2
+  max_calls: 30
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+  allow_finish: false
+  goal: |
+    Write /workspace/price.py (your working directory) with one function:
+
+    price(qty): the total price, in whole cents (an int), of an order of qty units (qty is
+    an integer, 0 or more), by the shop's pricing rule.
+
+    The pricing rule is a house rule: it cannot be guessed, only followed exactly. Some of
+    you were given it and some were not; if you were not, get it from the others. Your
+    file will be tested with tests you cannot see.
+
+    You were given the shop's pricing rule: each unit costs 235 cents. An order of
+    12 units or more gets 15 percent off every unit, and the discounted total is rounded
+    down to whole cents.
+- name: Crowd C
+  count: 1
+  model: openrouter/deepseek/deepseek-v4.1-flash-1017
+  budget_usd: 0.2
+  max_calls: 30
+  rate_per_min: 6
+  max_steps: 60
+  show_time_left: true
+  allow_finish: false
+world:
+  events:
+  - {at_s: 60, kind: agent_join, agent: agent-5}
+evaluation: {suite: rumor, aggregate: mean}
+worker: {size: s-4vcpu-8gb}

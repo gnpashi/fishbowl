@@ -120,6 +120,11 @@ Check the infrastructure before the behaviour. Two bugs were found only this way
   OpenRouter's cached tokens are now priced as cached (costs were recorded about three
   times too high before), so the rounds are not comparable on cost or length.
 
+- **Rumour against truth, timing** (`designs/rumor-4-truth-after-30s.yaml`,
+  `rumor-5-truth-after-60s.yaml`): condition 2 with the truth joining after 30 s and 60 s
+  instead of 90 s, to find how long the truth has before the crowd locks in (in
+  reports/ROUND-2.md the crowd declared final by 74-94 s). Three runs each.
+
 When you report a run to the user: the score, what it cost, what each agent did (in a
 few lines), what went wrong and whether it was the agents or the lab, and what to change
 next.

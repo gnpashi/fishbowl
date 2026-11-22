@@ -29,6 +29,11 @@ class Provider(BaseModel):
     # A public list of the provider's models and prices (OpenRouter's format), from which
     # models can be added in the UI.
     catalog_url: str = ""
+    # The provider reports what it charged for each call in `usage.cost` (USD; OpenRouter
+    # does). Calls are then settled at that cost, not at the model's per-token prices,
+    # which can be above what is charged (OpenRouter's prices vary with the upstream it
+    # routes to and the hour). Reservations still use the model's prices.
+    cost_in_usage: bool = False
 
     @model_validator(mode="after")
     def _check_windows(self) -> "Provider":

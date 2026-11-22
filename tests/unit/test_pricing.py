@@ -1,7 +1,12 @@
 import pytest
 
 from lab.gateway.config import Model, load_providers
-from lab.gateway.pricing import actual_nusd, input_tokens_upper_bound, reservation_nusd
+from lab.gateway.pricing import (
+    actual_nusd,
+    input_tokens_upper_bound,
+    reported_nusd,
+    reservation_nusd,
+)
 
 MODEL = Model(
     provider="x",
@@ -130,3 +135,11 @@ def test_openrouters_cached_tokens_are_cheaper_too():
     for bad in (-1, 1001, "900", None, True):
         odd = {**usage, "prompt_tokens_details": {"cached_tokens": bad}}
         assert actual_nusd(MODEL, odd) == 140_000
+
+
+def test_a_reported_charge_in_nano_dollars():
+    assert reported_nusd({"cost": 0.000165648}) == 165_648
+    assert reported_nusd({"cost": 0}) == 0
+    for bad in ({"cost": -0.1}, {"cost": "1"}, {"cost": True}, {"cost": float("nan")},
+                {"cost": float("inf")}, {}, None):  # fmt: skip
+        assert reported_nusd(bad) is None

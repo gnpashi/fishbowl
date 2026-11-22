@@ -35,6 +35,7 @@ from lab.gateway.pricing import (
     off_peak_call,
     output_tokens_that_fit,
     prompt_shape,
+    reported_nusd,
     reservation_nusd,
 )
 from lab.gateway.providers import call_provider
@@ -359,7 +360,13 @@ def _complete(
     off_peak = off_peak_call(provider, model, started, wall_clock())
 
     if result.ok:
-        cost = actual_nusd(model, result.body.get("usage") or {}, off_peak=off_peak)
+        usage = result.body.get("usage") or {}
+        by_tokens = actual_nusd(model, usage, off_peak=off_peak)
+        reported = reported_nusd(usage) if provider.cost_in_usage else None
+        # The provider's own charge when it reports one (and the token count is known:
+        # the conversation's bound for the next call rests on it); else from tokens.
+        cost = reported if reported is not None and by_tokens is not None else by_tokens
+        cost_source = "provider" if cost is not None and cost == reported else "tokens"
         usage_known = cost is not None
         after = settle(
             db,
@@ -372,6 +379,12 @@ def _complete(
                 "choices": result.body.get("choices"),
                 "usage": result.body.get("usage"),
                 "usage_known": usage_known,
+                "cost_source": cost_source,
+                **(
+                    {"tokens_usd": nusd_to_usd(by_tokens)}
+                    if by_tokens is not None and cost_source == "provider"
+                    else {}
+                ),
                 "price_period": "off_peak" if off_peak else "peak",
                 "actual_usd": nusd_to_usd(cost if usage_known else reserved),
                 "latency_ms": result.latency_ms,

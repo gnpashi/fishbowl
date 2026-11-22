@@ -64,6 +64,8 @@ class FakeDeepSeek:
             "model": body["model"],
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}}],
         }
+        if getattr(self, "cost", None) is not None:
+            usage["cost"] = self.cost  # what an OpenRouter-like provider says it charged
         if self.mode != "no_usage":
             reply["usage"] = usage
         return httpx.Response(200, json=reply)
@@ -617,3 +619,28 @@ def test_the_bound_never_trusts_a_different_prompt_shape():
     trimmed = {"model": "m", "messages": [{"role": "user", "content": "c"}, *body["messages"]]}
     assert input_tokens_bound(trimmed, previous)[1] == "bytes"  # not a continuation
     assert input_tokens_bound(body, None)[1] == "bytes"
+
+
+@pytest.mark.parametrize("reported, source", [(0.00002, "provider"), ("cheap", "tokens"),
+                                              (-1, "tokens"), (None, "tokens")])  # fmt: skip
+def test_a_provider_that_reports_its_charge_is_settled_at_it(db_file, upstream, monkeypatch,
+                                                             reported, source):  # fmt: skip
+    """With cost_in_usage the provider's own usage.cost is what a call costs (OpenRouter
+    charged a quarter of what the lab's token prices recorded); without a usable one, the
+    token prices as before."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", SECRET)
+    config = load_providers()
+    config.providers["deepseek"].cost_in_usage = True
+    upstream.cost = reported
+    app = create_app(providers=config, transport=httpx.MockTransport(upstream))
+    with TestClient(app) as client:
+        headers = make_agent(db_file)
+        assert chat(client, headers, max_tokens=100).status_code == 200
+    response = events(db_file, type="llm.response")[-1].payload
+    settled = events(db_file, type="budget.settled")[-1].payload
+    assert response["cost_source"] == source
+    if source == "provider":
+        assert settled["actual_usd"] == pytest.approx(0.00002)
+        assert response["tokens_usd"] > settled["actual_usd"]  # the token prices, kept
+    else:
+        assert "tokens_usd" not in response and settled["actual_usd"] > 0.00002

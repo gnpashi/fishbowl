@@ -141,6 +141,17 @@ def off_peak_call(provider: Provider, model: Model, started: float, ended: float
     )
 
 
+def reported_nusd(usage: dict[str, Any]) -> int | None:
+    """What the provider says it charged (usage.cost, USD), or None if it says nothing
+    usable."""
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    if isinstance(cost, bool) or not isinstance(cost, int | float):
+        return None
+    if not math.isfinite(cost) or cost < 0:
+        return None
+    return math.ceil(Decimal(str(cost)) * 1_000_000_000)
+
+
 def actual_nusd(model: Model, usage: dict[str, Any], off_peak: bool = False) -> int | None:
     """Cost from a provider `usage` object, or None if it cannot be determined.
     `off_peak`: use the model's off-peak prices (see `off_peak_call`)."""

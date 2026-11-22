@@ -27,6 +27,10 @@ providers:
     balance_url: https://openrouter.ai/api/v1/credits
     balance_format: openrouter
     catalog_url: https://openrouter.ai/api/v1/models   # public; prices per token
+    # Each response's usage.cost is what OpenRouter charged: settle at it. In nine
+    # rumour runs (Nov 21, 2026) the lab recorded $1.88 for $0.48 of real cost: cached
+    # tokens were priced in full, and its per-token prices were above what was charged.
+    cost_in_usage: true
   mock:
     kind: mock              # in-process fake provider: no network, no cost to anyone
     base_url: ""

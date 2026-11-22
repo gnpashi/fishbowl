@@ -313,3 +313,18 @@ def test_confidence_intervals_and_permutation_tests():
     assert score["difference"] == -1 and score["p"] == pytest.approx(2 / 252, abs=1e-6)
     assert score["p_adjusted"] >= score["p"]
     assert not any(t["metric"] == "success" for t in tests)  # no values on either side
+
+
+def test_a_run_whose_evaluation_just_ended_is_not_evaluated_again(manager, runner, db_file):
+    """The runs to evaluate are read first; an evaluation thread records eval.done and
+    then lets go of its run. A run caught between the two looked unclaimed and not done,
+    and was evaluated twice. Claiming it checks again."""
+    exp = experiment(manager, agents=("agent-1",))
+    run = manager.create_run(exp["id"])["id"]
+    manager.tick()
+    finish(manager, runner, run, ["agent-1"], db_file)  # evaluated once, inline
+    assert not manager._claim_evaluation(run)  # done: not claimed again
+    assert run not in manager._evaluating
+    evaluations = [c for c in runner.calls if c[0] == "evaluate"]
+    manager.tick()
+    assert [c for c in runner.calls if c[0] == "evaluate"] == evaluations

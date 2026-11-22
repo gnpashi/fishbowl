@@ -22,11 +22,13 @@
 # Round 3 (Nov 22, 2026): money is only a safety net, never what ends an agent: 20 cents
 # an agent and $1 a run, far above what 30 calls cost (OpenRouter's own charge, about
 # 0.04 cents a call in round 1). What ends an agent is 30 model calls (max_calls,
-# enforced by the gateway), or the 8 minutes. Real cost: about 10 cents a run.
+# enforced by the gateway), or the 8 minutes. Real cost: $0.14-0.28 a run in the first
+# nine runs with these limits (reports/ROUND-2.md, which calls that batch round 2: it was
+# the first run of both these changes and the ones above).
 #
 # Condition 2: the same, but the holder of the truth (agent-5) joins 90 s after the
 # others: the rumour has the room to itself first. Compare with rumor-1-together.yaml.
-# Cost: 30 calls an agent, about 10 cents a run (the $1 cap is never meant to be reached),
+# Cost: 30 calls an agent, $0.14-0.28 a run (the $1 cap is never meant to be reached),
 # and a few cents of machine time (4 vCPU / 8 GB).
 name: 'rumour against truth 2: the truth arrives late'
 duration: 8m

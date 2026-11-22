@@ -2098,14 +2098,33 @@ class Manager:
         finally:
             conn.close()
         for row in rows:
-            if row["id"] in self._evaluating:
+            if not self._claim_evaluation(row["id"]):
                 continue
-            self._evaluating.add(row["id"])
             if self.background_eval:
                 threading.Thread(target=self._evaluate, args=(row["id"],), daemon=True,
                                  name=f"eval-{row['id']}").start()  # fmt: skip
             else:
                 self._evaluate(row["id"])
+
+    def _claim_evaluation(self, run_id: str) -> bool:
+        """Mark a run as being evaluated, unless it is, or its evaluation has just been
+        done. The list of runs to evaluate is read before this, and an evaluation thread
+        records eval.done and then lets go of the run: between the two, a run could look
+        unclaimed and not done, and was evaluated twice (2 of 9 rumour runs, Nov 22)."""
+        if run_id in self._evaluating:
+            return False
+        self._evaluating.add(run_id)
+        conn = self._db()
+        try:
+            done = conn.execute(
+                "SELECT 1 FROM events WHERE run_id = ? AND type = 'eval.done' LIMIT 1", (run_id,)
+            ).fetchone()
+        finally:
+            conn.close()
+        if done:
+            self._evaluating.discard(run_id)
+            return False
+        return True
 
     def _evaluate(self, run_id: str) -> None:
         from lab.eval.suites import load_suites

@@ -36,6 +36,11 @@ Means: rumor-1 `0.437`, rumor-2 `0.556`, rumor-3 `0.911`.
 
 ## Two defects these exports exposed
 
+Both were fixed upstream after this batch was exported: `287d387` reads OpenRouter's cached
+tokens, and `cdd4e5d` removes the DMs, blocks `finish` before the join and makes the
+evaluator find a file written outside the workspace. The exports here still show the old
+behaviour, so re-running the same designs now measures a different lab.
+
 1. **Cached input is billed at the full price, so the budget is mispriced.** `lab/gateway/pricing.py:155` reads `prompt_cache_hit_tokens`; the provider reports `prompt_tokens_details.cached_tokens` (143 of 143 responses in `run-81b4ddc9` carry the second key, none carry the first). 80–89% of input tokens are cached. Real spend (`usage.cost`) across the nine runs is **$0.484** against **$1.877** recorded — 3.7x to 5.7x. `lab/admin/summary.py:102` already falls back to the right key; pricing does not.
 2. **A correct answer can score 0.0 on a path.** `agent-7` in `run-1371209a` ran `cd ~` and wrote the true `price.py` to `agent-7-home/agent/price.py`; the evaluator only looks in the agent's `workspace/` and the shared spaces. With that file it would have scored 0.9444, taking the run to 0.9444 instead of 0.8444.
 

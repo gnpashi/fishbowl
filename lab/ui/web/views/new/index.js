@@ -67,6 +67,8 @@ function GroupCard({ f, g, gi, models, update }) {
     </div>
     <details class="advanced"><summary>Advanced</summary>
       <div class="form-grid">
+        <${Field} label="Model calls per agent" hint="enforced by the gateway; empty: no limit" id=${id("max_calls")}>
+          <input type="number" min="1" placeholder="no limit" ...${bind("max_calls")} /></${Field}>
         <${Field} label="Max steps" id=${id("max_steps")}><input type="number" min="1" ...${bind("max_steps")} /></${Field}>
         <${Field} label="Max tokens per call" hint="reasoning + answer" id=${id("max_tokens")}><input type="number" min="16" ...${bind("max_tokens")} /></${Field}>
         <${Field} label="Model calls per minute" id=${id("rate_per_min")}><input type="number" min="1" ...${bind("rate_per_min")} /></${Field}>

@@ -49,6 +49,15 @@ class BudgetExceeded(BudgetError):
         self.remaining_nusd = remaining_nusd
 
 
+class CallsExhausted(BudgetError):
+    """The agent (or a pool it draws on) has made all the model calls it may make."""
+
+    def __init__(self, scope: str, limit: int):
+        super().__init__(f"{scope} calls exhausted: all {limit} model calls are used")
+        self.scope = scope
+        self.limit = limit
+
+
 class RateLimited(BudgetError):
     def __init__(self, message: str, retry_after_s: int):
         super().__init__(message)
@@ -86,6 +95,7 @@ class Credential:
     allowed_models: tuple[str, ...]
     max_output_tokens: int
     rate_per_min: int
+    max_calls: int | None = None  # model calls this agent may make in the run; None: any
 
 
 # --- setup (admin side) -----------------------------------------------------
@@ -129,17 +139,21 @@ def allocate_pool(
     pool: str,
     budget_usd: float,
     members: list[str],
+    max_calls: int | None = None,
 ) -> None:
     """A budget shared by `members`, checked on every call in addition to their own
-    budgets and the run's."""
+    budgets and the run's; with `max_calls`, also a number of model calls they share."""
     nusd = usd_to_nusd(budget_usd)
     if nusd < 0 or not members:
         raise BudgetError("a pool needs a budget >= 0 and at least one member")
+    if max_calls is not None and (not isinstance(max_calls, int) or max_calls <= 0):
+        raise BudgetError("a pool's max_calls must be a whole number > 0")
     conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute(
-            "INSERT INTO budget_pools (run_id, pool, budget_nusd, created_at) VALUES (?, ?, ?, ?)",
-            (run_id, pool, nusd, utc_now()),
+            "INSERT INTO budget_pools (run_id, pool, budget_nusd, max_calls, created_at)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (run_id, pool, nusd, max_calls, utc_now()),
         )
         conn.executemany(
             "INSERT INTO budget_pool_members (run_id, pool, agent_id) VALUES (?, ?, ?)",
@@ -156,6 +170,7 @@ def allocate_pool(
                 "pool": pool,
                 "members": members,
                 "budget_usd": nusd_to_usd(nusd),
+                **({"max_calls": max_calls} if max_calls else {}),
             },  # fmt: skip
         )
         conn.execute("COMMIT")
@@ -240,12 +255,16 @@ def issue_credential(
     allowed_models: list[str],
     max_output_tokens: int = 4096,
     rate_per_min: int = 10,
+    max_calls: int | None = None,
 ) -> str:
-    """Create an agent's gateway token. Returns the token; only its hash is stored."""
+    """Create an agent's gateway token. Returns the token; only its hash is stored.
+    `max_calls`: the model calls it may make in the run (None: any number)."""
     if not allowed_models:
         raise BudgetError("allowed_models must not be empty")
     if max_output_tokens <= 0 or rate_per_min <= 0:
         raise BudgetError("max_output_tokens and rate_per_min must be > 0")
+    if max_calls is not None and (not isinstance(max_calls, int) or max_calls <= 0):
+        raise BudgetError("max_calls must be a whole number > 0")
     nusd = usd_to_nusd(budget_usd)
     if nusd < 0:
         raise BudgetError("budget must be >= 0")
@@ -259,8 +278,8 @@ def issue_credential(
             raise BudgetError(f"run {run_id} has no budget; allocate one first")
         conn.execute(
             "INSERT INTO agent_credentials (token_sha256, experiment_id, run_id, agent_id,"
-            " budget_nusd, allowed_models, max_output_tokens, rate_per_min, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " budget_nusd, allowed_models, max_output_tokens, rate_per_min, max_calls,"
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 hash_token(token),
                 run["experiment_id"],
@@ -270,6 +289,7 @@ def issue_credential(
                 json.dumps(sorted(set(allowed_models))),
                 max_output_tokens,
                 rate_per_min,
+                max_calls,
                 utc_now(),
             ),
         )
@@ -344,6 +364,7 @@ def lookup_credential(conn: sqlite3.Connection, token: str) -> Credential | None
         allowed_models=tuple(json.loads(row["allowed_models"])),
         max_output_tokens=row["max_output_tokens"],
         rate_per_min=row["rate_per_min"],
+        max_calls=row["max_calls"],
     )
 
 
@@ -442,6 +463,39 @@ def spend(
     )
 
 
+def _call_limits(conn: sqlite3.Connection, cred: Credential) -> list[tuple[str, int, int]]:
+    """(scope, limit, calls made) for each call limit this agent's calls count against:
+    its own, and each of its pools that has one. A call counts once it is reserved."""
+    out = []
+    if cred.max_calls:
+        used = conn.execute(
+            "SELECT COUNT(*) FROM budget_ledger WHERE run_id = ? AND agent_id = ?"
+            " AND kind = 'reserve'",
+            (cred.run_id, cred.agent_id),
+        ).fetchone()[0]
+        out.append(("agent", cred.max_calls, used))
+    for row in conn.execute(
+        "SELECT p.pool, p.max_calls FROM budget_pools p JOIN budget_pool_members m"
+        " ON m.run_id = p.run_id AND m.pool = p.pool"
+        " WHERE p.run_id = ? AND m.agent_id = ? AND p.max_calls IS NOT NULL",
+        (cred.run_id, cred.agent_id),
+    ).fetchall():
+        used = conn.execute(
+            "SELECT COUNT(*) FROM budget_ledger WHERE run_id = ? AND kind = 'reserve'"
+            " AND agent_id IN (SELECT agent_id FROM budget_pool_members"
+            " WHERE run_id = ? AND pool = ?)",
+            (cred.run_id, cred.run_id, row["pool"]),
+        ).fetchone()[0]
+        out.append((f"pool:{row['pool']}", row["max_calls"], used))
+    return out
+
+
+def calls_left(conn: sqlite3.Connection, cred: Credential) -> int | None:
+    """The fewest model calls left under any limit this agent has (None: no limit)."""
+    limits = _call_limits(conn, cred)
+    return min((limit - used for _, limit, used in limits), default=None)
+
+
 def reserve(
     conn: sqlite3.Connection,
     cred: Credential,
@@ -472,6 +526,9 @@ def reserve(
                 f"rate limit: {cred.rate_per_min} calls per minute; retry in {retry_after}s",
                 retry_after,
             )
+        for scope, limit, used in _call_limits(conn, cred):
+            if used >= limit:
+                raise CallsExhausted(scope, limit)
         checks = [
             ("agent", spend(conn, cred.run_id, cred.agent_id)),
             ("run", spend(conn, cred.run_id)),

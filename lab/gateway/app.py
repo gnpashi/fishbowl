@@ -43,8 +43,10 @@ from lab.store import append_event, connect, conversation, migrate
 from lab.store.budget import (
     BudgetBusy,
     BudgetExceeded,
+    CallsExhausted,
     Credential,
     RateLimited,
+    calls_left,
     lookup_credential,
     nusd_to_usd,
     pools_of,
@@ -330,6 +332,10 @@ def _complete(
                 **_loggable_messages(db, cred, upstream_body.get("messages")),
             },
         )
+    except CallsExhausted as exc:
+        return _reject(
+            db, cred, 402, "calls", str(exc), extra={"scope": exc.scope, "max_calls": exc.limit}
+        )
     except BudgetBusy as exc:  # (a RateLimited: the agent waits, as for the rate)
         response = _reject(
             db, cred, 429, "budget_busy", str(exc),
@@ -392,6 +398,9 @@ def _complete(
         )
         response = JSONResponse(result.body)
         response.headers["x-remaining-usd"] = f"{nusd_to_usd(after.remaining_nusd):.9f}"
+        left = calls_left(db, cred)
+        if left is not None:
+            response.headers["x-remaining-calls"] = str(max(0, left))
         return response
 
     # Failure. A 4xx error response is the provider refusing the request, so nothing

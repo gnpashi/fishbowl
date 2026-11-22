@@ -64,6 +64,12 @@ Check the infrastructure before the behaviour. Two bugs were found only this way
 
 ## Lessons from the runs so far
 
+- Since Nov 22, 2026 the way to limit agents is the number of model calls (`max_calls` per
+  agent, a pool of `calls`), enforced by the gateway (`llm.rejected` reason `calls`, the
+  agent's status `calls_exhausted`). Money (`budget_usd`) is a safety net set well above
+  what the calls cost: if agents end on `budget_exhausted`, the design is wrong. OpenRouter
+  calls are recorded at the cost OpenRouter reports (`cost_source: provider`).
+
 - An agent stops at whichever comes first: `max_steps` (default 30), its budget, the
   run's budget, the shared pool, or the duration. Set `max_steps` well above the calls
   the budget pays for when the budget should be what ends an agent.

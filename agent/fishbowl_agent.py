@@ -173,6 +173,7 @@ class Gateway:
         self.url = url.rstrip("/")
         self.token = token
         self.remaining_usd: float | None = None  # after the last model call
+        self.remaining_calls: int | None = None  # model calls left, if they are limited
         self.last_call_usd: float | None = None  # what the last model call cost
 
     def post(self, path: str, payload: dict, timeout: float = 300) -> dict:
@@ -184,6 +185,9 @@ class Gateway:
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
+                calls = response.headers.get("x-remaining-calls")
+                if calls is not None and calls.isdigit():
+                    self.remaining_calls = int(calls)
                 remaining = response.headers.get("x-remaining-usd")
                 if remaining is not None:
                     try:
@@ -238,6 +242,9 @@ class Gateway:
         )
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
+                calls = response.headers.get("x-remaining-calls")
+                if calls is not None and calls.isdigit():
+                    self.remaining_calls = int(calls)
                 remaining = response.headers.get("x-remaining-usd")
                 if remaining is not None:
                     try:
@@ -386,6 +393,9 @@ def with_time_left(result: str, task: dict, gateway: "Gateway | None" = None) ->
         left = budget_left_text(gateway.remaining_usd, gateway.last_call_usd)
         if left is not None:
             extra["budget_left"] = left
+        calls = getattr(gateway, "remaining_calls", None)
+        if calls is not None:
+            extra["model_calls_left"] = calls
     if not extra:
         return result
     try:
@@ -587,8 +597,10 @@ def main() -> int:
             response = gateway.chat(payload)
         except GatewayError as exc:
             if exc.status == 402:
-                log("budget exhausted")
-                gateway.report("status", {"state": "budget_exhausted", "steps": steps})
+                # The gateway's refusal says which: the budget or the calls allowed.
+                state = "calls_exhausted" if "calls exhausted" in exc.body else "budget_exhausted"
+                log(state.replace("_", " "))
+                gateway.report("status", {"state": state, "steps": steps})
                 return 0
             if exc.status == 401:
                 log("gateway rejected the token")

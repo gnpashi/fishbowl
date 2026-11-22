@@ -644,3 +644,33 @@ def test_a_provider_that_reports_its_charge_is_settled_at_it(db_file, upstream, 
         assert response["tokens_usd"] > settled["actual_usd"]  # the token prices, kept
     else:
         assert "tokens_usd" not in response and settled["actual_usd"] > 0.00002
+
+
+def test_an_agents_model_calls_are_limited_by_the_gateway(gateway, db_file):
+    """max_calls is enforced where the agent cannot reach: its own loop's max_steps is
+    not, and agents have tried the gateway's address from the shell."""
+    headers = make_agent(db_file, max_calls=2, rate_per_min=100)
+    first = chat(gateway, headers, max_tokens=50)
+    assert first.status_code == 200 and first.headers["x-remaining-calls"] == "1"
+    assert chat(gateway, headers, max_tokens=50).headers["x-remaining-calls"] == "0"
+    refused = chat(gateway, headers, max_tokens=50)
+    assert refused.status_code == 402 and "calls exhausted" in refused.json()["error"]["message"]
+    rejected = [e.payload for e in events(db_file, type="llm.rejected")][-1]
+    assert rejected["reason"] == "calls" and rejected["max_calls"] == 2
+    assert "x-remaining-calls" not in chat(gateway, make_agent(db_file, "agent-free")).headers
+
+
+def test_a_pool_of_calls_is_shared_by_its_members(gateway, db_file):
+    from lab.store.budget import allocate_pool
+
+    a = make_agent(db_file, "agent-a", rate_per_min=100)
+    b = make_agent(db_file, "agent-b", rate_per_min=100)
+    conn = connect(db_file)
+    allocate_pool(conn, experiment_id="exp-1", run_id="run-1", pool="purse", budget_usd=1.0,
+                  members=["agent-a", "agent-b"], max_calls=3)  # fmt: skip
+    conn.close()
+    assert [chat(gateway, h, max_tokens=50).status_code for h in (a, b, a)] == [200] * 3
+    assert chat(gateway, b, max_tokens=50).status_code == 402  # the pool's 3 are used
+    assert chat(gateway, a, max_tokens=50).status_code == 402
+    rejected = [e.payload for e in events(db_file, type="llm.rejected")][-1]
+    assert rejected["reason"] == "calls" and rejected["scope"] == "pool:purse"

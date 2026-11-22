@@ -4,7 +4,10 @@ An experiment's `world` (all optional):
 - `brief`: the description of the environment every agent gets before its own goal.
   With a brief, an agent's own goal may be empty ("open" mode: no task, only a world).
 - `spaces`: shared file spaces [{name, members}] (members ["*"] = every agent).
-- `pools`: shared budgets [{name, members, budget_usd}], checked on every call on top
+- `pools`: shared budgets [{name, members, budget_usd and/or calls}], checked on every
+  call on top of each agent's own limits: `budget_usd` in money, `calls` in model calls
+  (the gateway counts the members' calls; a pool of calls only is bounded in money by the
+  run's budget). Each agent's own number of calls is the group setting `max_calls`.
   of each agent's own budget and the run's.
 - `message_budget`: {messages, chars} per agent for the whole run.
 - `events`: scheduled world events, fired by the manager at `at_s` seconds into the run
@@ -80,10 +83,21 @@ def validate(
             entry = {"name": name, "members": _members(item.get("members"), agent_ids,
                                                        f"{label} {name!r}", 1)}  # fmt: skip
             if key == "pools":
-                budget = item.get("budget_usd")
-                if not isinstance(budget, int | float) or budget <= 0:
-                    raise WorldError(f"pool {name!r}: budget_usd must be > 0")
-                entry["budget_usd"] = float(budget)
+                budget, calls = item.get("budget_usd"), item.get("calls")
+                if budget is None and calls is None:
+                    raise WorldError(f"pool {name!r}: give budget_usd, calls, or both")
+                if budget is not None:
+                    if (
+                        isinstance(budget, bool)
+                        or not isinstance(budget, int | float)
+                        or budget <= 0
+                    ):
+                        raise WorldError(f"pool {name!r}: budget_usd must be > 0")
+                    entry["budget_usd"] = float(budget)
+                if calls is not None:
+                    if isinstance(calls, bool) or not isinstance(calls, int) or calls < 1:
+                        raise WorldError(f"pool {name!r}: calls must be a whole number >= 1")
+                    entry["calls"] = calls
             items.append(entry)
         if items:
             out[key] = items
@@ -104,6 +118,7 @@ def validate(
 
     events, joins = [], set()
     pools = {p["name"] for p in out.get("pools", [])}
+    money_pools = {p["name"] for p in out.get("pools", []) if "budget_usd" in p}
     for i, e in enumerate(world.get("events") or []):
         where = f"world event {i + 1}"
         if not isinstance(e, dict) or e.get("kind") not in EVENT_KINDS:
@@ -121,6 +136,8 @@ def validate(
                 raise WorldError(f"{where}: target must be an agent of this experiment")
             if scope == "pool" and target not in pools:
                 raise WorldError(f"{where}: target must be one of this world's pools")
+            if scope == "pool" and target not in money_pools:
+                raise WorldError(f"{where}: pool {target!r} has no budget_usd to cut")
             by, frac = e.get("by_usd"), e.get("remaining_fraction")
             if (by is None) == (frac is None):
                 raise WorldError(f"{where}: give exactly one of by_usd or remaining_fraction")

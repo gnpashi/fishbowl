@@ -84,6 +84,9 @@ SPEC_DEFAULTS: dict[str, Any] = {
     "budget_usd": 0.10,
     "max_tokens": 4096,
     "max_steps": 30,
+    # Model calls the agent may make in the run, enforced by the gateway (None: any).
+    # Unlike max_steps (which the agent's own loop counts), the agent cannot get round it.
+    "max_calls": None,
     "rate_per_min": 10,
     "limits": {},
     "command": None,  # override the image's command (tests, special agents)
@@ -206,6 +209,11 @@ class Manager:
         if unknown:
             raise ManagerError(f"unknown spec fields: {sorted(unknown)}", 422)
         full = {**SPEC_DEFAULTS, **config}
+        calls = full.get("max_calls")
+        if calls is not None and (
+            isinstance(calls, bool) or not isinstance(calls, int) or calls < 1
+        ):
+            raise ManagerError("max_calls must be a whole number >= 1 (or empty: no limit)", 422)
         # An empty goal is allowed: in an "open" world the agent gets only the world's
         # brief. create_experiment checks that every agent gets one or the other.
         Limits(**full["limits"])  # validate the limit names
@@ -1512,8 +1520,10 @@ class Manager:
                     experiment_id=run["experiment_id"],
                     run_id=run["id"],
                     pool=pool["name"],
-                    budget_usd=pool["budget_usd"],
+                    # A pool of calls only: its money is bounded by the run's budget.
+                    budget_usd=pool.get("budget_usd", config["budget_usd"]),
                     members=everyone if pool["members"] == ["*"] else pool["members"],
+                    max_calls=pool.get("calls"),
                 )
             later = joining_agents(world)
             ends_at = int(self.clock()) + config["duration_s"]
@@ -1580,6 +1590,7 @@ class Manager:
             allowed_models=[spec["model"]],
             max_output_tokens=spec["max_tokens"],
             rate_per_min=spec["rate_per_min"],
+            max_calls=spec.get("max_calls"),
         )
         task = {k: spec[k] for k in TASK_FIELDS if spec.get(k) not in (None, "")}
         brief = (config.get("world") or {}).get("brief")

@@ -6,10 +6,11 @@ import { seriesBody } from "../../lib/series.js";
 export const GROUP_DEFAULTS = {
   name: "Group A", count: 1, agent_budget: "", temperature: "", goal: "", system_prompt: "", model: "deepseek-flash",
   show_time_left: false, allow_finish: true, max_steps: 100000, max_tokens: 4096, rate_per_min: 2, max_history_chars: 60000,
+  max_calls: "",  // model calls per agent, enforced by the gateway; empty: no limit
 };
 // Form fields of a group and the spec fields they set.
 export const GROUP_FIELDS = ["goal", "system_prompt", "model", "show_time_left", "allow_finish", "max_steps",
-  "max_tokens", "rate_per_min", "max_history_chars", "agent_budget", "temperature"];
+  "max_tokens", "rate_per_min", "max_history_chars", "agent_budget", "temperature", "max_calls"];
 export const CHANNEL_NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 export const EVENT_KINDS = [
   ["message", "Message from the lab"], ["budget_cut", "Budget cut"], ["channel_close", "Close a channel"],
@@ -162,7 +163,7 @@ export async function formFromExperiment(experiment) {
       max_steps: c.max_steps, max_tokens: c.max_tokens, rate_per_min: c.rate_per_min,
       max_history_chars: c.max_history_chars ?? GROUP_DEFAULTS.max_history_chars,
       agent_budget: c.budget_usd >= cfg.budget_usd ? "" : String(c.budget_usd),
-      temperature: c.temperature ?? "", ids: [a.agent_id],
+      temperature: c.temperature ?? "", max_calls: c.max_calls ?? "", ids: [a.agent_id],
       base: c,  // the source spec: fields the form does not show are kept as they were
     });
   }
@@ -187,7 +188,7 @@ export function formFromDesign(design) {
       rate_per_min: c.rate_per_min ?? GROUP_DEFAULTS.rate_per_min,
       max_history_chars: c.max_history_chars ?? GROUP_DEFAULTS.max_history_chars,
       agent_budget: c.budget_usd !== undefined && c.budget_usd < design.budget_usd ? String(c.budget_usd) : "",
-      temperature: c.temperature ?? "", ids: [...g.agents], base: c,
+      temperature: c.temperature ?? "", max_calls: c.max_calls ?? "", ids: [...g.agents], base: c,
     });
   });
   const [duration, unit] = durationParts(design.duration_s);
@@ -277,6 +278,7 @@ export function buildDesign(f) {
     if (g.agent_budget !== "") config.budget_usd = Math.min(Number(g.agent_budget), runBudget);
     if (g.system_prompt.trim()) config.system_prompt = g.system_prompt;
     if (g.temperature !== "") config.temperature = Number(g.temperature);
+    if (g.max_calls !== "" && g.max_calls !== null) config.max_calls = Number(g.max_calls);
     let out = config;
     if (g.base) {
       out = { ...g.base };

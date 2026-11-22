@@ -503,3 +503,24 @@ def test_an_idle_wait_wakes_on_a_message(live_gateway, db_file, tmp_path):
     assert results["agent-b"][1] < 40  # woke on the message instead of waiting 60 s
     b_requests = [r for r in upstream.requests if "You are agent-b." in r["messages"][1]["content"]]
     assert any("late news" in str(m.get("content")) for m in b_requests[-1]["messages"])
+
+
+def test_running_out_of_calls_ends_cleanly_and_says_so(live_gateway, db_file, tmp_path):
+    """The gateway's limit on model calls ends the agent like a spent budget, and the agent
+    reports which limit it was (calls_exhausted), seeing the calls left as it goes."""
+    upstream = ScriptedDeepSeek([lambda b: tool_call("bash", {"command": "echo hi"},
+                                                     call_id=f"c{len(b['messages'])}")])  # fmt: skip
+    url = live_gateway(upstream)
+    conn = connect(db_file)
+    allocate_run_budget(conn, experiment_id="exp-1", run_id="run-1", budget_usd=1.0)
+    token = issue_credential(conn, run_id="run-1", agent_id="agent-a", budget_usd=1.0,
+                             allowed_models=["deepseek-flash"], max_output_tokens=4096,
+                             rate_per_min=1000, max_calls=2)  # fmt: skip
+    conn.close()
+    done = run_agent(url, token, tmp_path, max_steps=10, show_budget_left=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert len(upstream.requests) == 2
+    tool_results = [m for m in upstream.requests[1]["messages"] if m["role"] == "tool"]
+    assert json.loads(tool_results[-1]["content"])["model_calls_left"] == 1
+    states = [e.payload["data"].get("state") for e in events(db_file) if e.type == "agent.report"]
+    assert states[-1] == "calls_exhausted"

@@ -91,8 +91,14 @@ Write `/workspace/design.yaml` and `/workspace/notes.md`.
 
 LESSONS = """## Lessons from earlier runs (read before choosing limits)
 
-- An agent stops at whichever comes first: its `max_steps` (default 30), its own
-  `budget_usd`, the run's `budget_usd`, or the run's `duration`. A step is one model call
+- Prefer limits that do not depend on prices: give each agent `max_calls` (model calls,
+  enforced by the gateway) and a `duration`, and set the budgets (`budget_usd`, the run's
+  and each agent's) well above what those calls cost, as a safety net that is never
+  reached. A budget that binds makes the result depend on token prices, the provider's
+  cache and the length of conversations. For a shared resource use a pool of `calls`.
+- An agent stops at whichever comes first: its `max_calls`, its `max_steps` (default
+  30, counted by the agent itself), its own `budget_usd`, the run's `budget_usd`, a
+  pool's limit, or the run's `duration`. A step is one model call
   and the tools it asks for. 30 steps is short: in a 50-agent ring that had to relay facts
   over three agents, 48 of 50 agents stopped on max_steps after 5 of 25 minutes with 40%
   of their budget left. When the budget should end an agent, set max_steps well above the

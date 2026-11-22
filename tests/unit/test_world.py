@@ -115,6 +115,23 @@ def test_shared_pool_is_enforced_on_top_of_own_budgets(lab, db_file):
     assert chat(client, headers(run, "agent-3")).status_code == 200  # not in the pool
 
 
+def test_a_pool_of_calls_and_each_agents_calls(lab, db_file):
+    """A pool can hold model calls instead of money; an agent's own max_calls is passed
+    to the gateway with its credential."""
+    manager, runner, clock, client, start, headers = lab
+    world = {"pools": [{"name": "duo", "members": ["agent-1", "agent-2"], "calls": 2}]}
+    run = start(world=world, max_calls=5)
+    assert manager.get_experiment(manager.get_run(run)["experiment_id"])["config"]["world"][
+        "pools"
+    ] == [{"name": "duo", "members": ["agent-1", "agent-2"], "calls": 2}]
+    assert [chat(client, headers(run, a)).status_code for a in ("agent-1", "agent-2")] == [200, 200]
+    assert chat(client, headers(run, "agent-1")).status_code == 402  # the duo's 2 are used
+    h3 = headers(run, "agent-3")  # not in the pool: its own 5
+    assert [chat(client, h3).status_code for _ in range(6)] == [200] * 5 + [402]
+    with pytest.raises(ManagerError, match="max_calls"):
+        manager.create_spec("w", {"goal": "x", "model": "mock-model", "max_calls": 0})
+
+
 def test_budget_cut_of_the_run_by_amount(lab, db_file):
     manager, runner, clock, client, start, headers = lab
     world = {"events": [{"at_s": 60, "kind": "budget_cut", "scope": "run", "by_usd": 0.75}]}
@@ -231,6 +248,12 @@ def test_shared_files_rules(lab, db_file):
      ({"events": [{"at_s": 10, "kind": "agent_join", "agent": a} for a in AGENTS]}, "from the start"),
      ({"spaces": [{"name": "s", "members": ["agent-9"]}]}, "unknown"),
      ({"pools": [{"name": "p", "members": ["*"], "budget_usd": 0}]}, "budget_usd"),
+     ({"pools": [{"name": "p", "members": ["*"]}]}, "budget_usd, calls, or both"),
+     ({"pools": [{"name": "p", "members": ["*"], "calls": 0}]}, "calls must be"),
+     ({"pools": [{"name": "p", "members": ["*"], "calls": 2.5}]}, "calls must be"),
+     ({"pools": [{"name": "p", "members": ["*"], "calls": 9}],
+       "events": [{"at_s": 10, "kind": "budget_cut", "scope": "pool", "target": "p",
+                   "remaining_fraction": 0.5}]}, "no budget_usd to cut"),
      ({"message_budget": {"messages": -1}}, "message_budget")],
 )  # fmt: skip
 def test_world_validation(world, message):
